@@ -1,0 +1,6 @@
+{
+  "synthetic": true,
+  "before": {"day": 9, "trigger": "day:10", "due": false, "state": "pending"},
+  "decision": {"source": "Synthetic GM verdict for #678", "day": 10},
+  "expected": {"day": 10, "due": true, "state": "pending"}
+}

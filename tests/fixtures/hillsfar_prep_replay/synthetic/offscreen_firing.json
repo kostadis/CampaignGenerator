@@ -1,0 +1,20 @@
+{
+  "synthetic": true,
+  "before": {
+    "day": 10,
+    "trigger": "day:10",
+    "commit": "committed",
+    "state": "pending"
+  },
+  "decision": {
+    "source": "Synthetic GM verdict for #678, confirming the ADVANCE report",
+    "overrule_offered": true,
+    "accept_reported_firing": true
+  },
+  "expected": {
+    "day": 10,
+    "commit": "committed",
+    "state": "fired offscreen Day 10",
+    "recorded_state": "fired offscreen Day 10 [losses] — synthetic losses [committed GM 2026-11-27]"
+  }
+}

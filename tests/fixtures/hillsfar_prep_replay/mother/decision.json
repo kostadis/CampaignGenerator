@@ -1,0 +1,8 @@
+{
+  "id": "A4",
+  "date": "2026-11-27",
+  "question": "What does Mother do if the party doesn't come back?",
+  "answer": "| A4 | Mother's attack if the party doesn't come back | **Heavy losses for the Hillsfar and Lords' Alliance troops; the fight with Mother opens with allies dead.** Outcome `losses` | 2026-11-27 | ADVANCE; `maerimydra.mother.1` |\n",
+  "related_scope": "| A9 | Who is in the rear Mother hits | **The Hillsfar and Lords' Alliance troops, as the module has it.** The stone giants have pushed on in from the north | 2026-11-27 | GM chat |\n",
+  "outcome_if_triggered": "losses"
+}

@@ -1,0 +1,42 @@
+[
+  {
+    "path": "ledger.md",
+    "before": "- The heist never happens. The retreat (§255) closes the window, and anything left in the Spire stays there. [OVERLAY — The Audit, \"The clock\"]\n",
+    "after": "- The heist never happens. ~~The retreat (§255) closes the window~~ The party goes into the Undying Temple (Part 6) without it, and anything left in the Spire stays there. [GM 2026-11-27] · ~~[OVERLAY — The Audit, \"The clock\"]~~\n"
+  },
+  {
+    "path": "ledger.md",
+    "before": "| Window closes at the retreat | §255 | pending | [OVERLAY] |\n",
+    "after": "| ~~Window closes at the retreat~~ Window closes when the party enters the Undying Temple | Module §259 | pending | [GM 2026-11-27] |\n"
+  },
+  {
+    "path": "ledger.md",
+    "before": "| The heist window | opens at the Part 3 breach; closes at §255 | Ch. 59 (stated as the battle's purpose) | [OVERLAY — The Audit] · [TABLE Ch. 59 tape] |\n",
+    "after": "| The heist window | opens at the Part 3 breach; stays open through Parts 3–5 (going early costs the fights the party misses) and through the pause after the retreat; ~~closes at §255~~ closes when the party enters the Undying Temple (Part 6) [GM 2026-11-27] | Ch. 59 (stated as the battle's purpose) | [OVERLAY — The Audit] · [TABLE Ch. 59 tape] |\n"
+  },
+  {
+    "path": "sandbox.md",
+    "before": "| **Vraxen and the Spire** | Alive, in residence, Spire hardened; running a forensic audit on the forger instead of the occupation's books | Find who edited the Lexicon | The retreat (§255): anything in the Spire stays there | [GM — The Audit, rulings 2–3] · [GM 2026-08-30 Ruling 7] |\n",
+    "after": "| **Vraxen and the Spire** | Alive, in residence, Spire hardened; running a forensic audit on the forger instead of the occupation's books | Find who edited the Lexicon | ~~The retreat (§255)~~ The party entering the Undying Temple (Part 6): anything left in the Spire stays there [GM 2026-11-27] | [GM — The Audit, rulings 2–3] · [GM 2026-08-30 Ruling 7] |\n"
+  },
+  {
+    "path": "sandbox.md",
+    "before": "- [The Soulcoin Ledger](../the-soulcoin-ledger.md) — heist window is Part 3; hard deadline at the retreat.\n",
+    "after": "- [The Soulcoin Ledger](../the-soulcoin-ledger.md) — heist window opens at Part 3 and stays open through the pause after the retreat; hard deadline when the party enters the Undying Temple [GM 2026-11-27].\n"
+  },
+  {
+    "path": "audit.md",
+    "before": "3. **Part 5** ends in the scripted retreat. **Anything left inside the Spire stays inside the Spire.**\n",
+    "after": "3. ~~**Part 5** ends in the scripted retreat. **Anything left inside the Spire stays inside the Spire.**~~ **Part 5** ends in the scripted retreat, but the coalition holds the West Gate and the north. **The pause before Part 6 is the heist's expected slot; anything left inside the Spire when the party enters the Undying Temple stays there.** [GM 2026-11-27]\n"
+  },
+  {
+    "path": "prep.md",
+    "before": "",
+    "after": "| A7 | The heist window | **Opens at the Part 3 breach; stays open through Parts 3–5 and the pause; closes when the party enters the Undying Temple.** ~~\"closes at the retreat (§255)\"~~ (The Audit's clock, item 3) | 2026-11-27 | GM chat; Soulcoin Ledger, sandbox, The Audit |\n"
+  },
+  {
+    "path": "review.json",
+    "before": "",
+    "after": "{\n  \"passage\": \"approved-passage.md\",\n  \"depends_on\": \"A7\",\n  \"status\": \"revision_requires_review\",\n  \"replacement\": null\n}\n"
+  }
+]
