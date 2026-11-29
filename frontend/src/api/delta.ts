@@ -6,7 +6,7 @@
  * `fetchStatus`. Sources are always an explicit list (Principle X); backend and model are
  * never sent from the page, the router resolves them from the owning config model.
  */
-import { apiFetch, apiPost } from './client'
+import { ApiError, apiFetch, apiPost } from './client'
 
 export const DELTA_BASE = '/api/summary-native/delta'
 
@@ -31,6 +31,7 @@ export interface DeltaStatus {
   next_action?: string
   recovery_command?: string
   message?: string
+  npc_publication?: NpcPublicationResult
   [key: string]: unknown
 }
 
@@ -153,6 +154,43 @@ export interface NpcPublishPreview {
   preview_sha256: string
   members: { subject: string; slug: string; [key: string]: unknown }[]
   published?: boolean
+  destination: NpcPublicationDestination
+  baseline: NpcPublicationBaseline
+}
+
+export interface NpcPublicationDestination {
+  campaign_id: string
+  campaign_prefix?: string
+  remote_alias: string
+  branch_ref: string
+  endpoint: string
+}
+
+interface NpcPublicationBaseline {
+  revision: string
+  entries?: Record<string, { published_sha256?: string }>
+}
+
+export interface NpcDestinationDetails {
+  destination: NpcPublicationDestination
+  baseline: NpcPublicationBaseline
+  designated: boolean
+  next_action?: string | null
+}
+
+export interface NpcPublicationResult {
+  publication_status: string
+  request_id?: string | null
+  remote_revision?: string | null
+  receipt_refs?: string[] | Record<string, string> | null
+  local_reconciliation_pending?: boolean
+  affected_inputs?: string[] | Record<string, unknown> | null
+  intervening_receipt?: string | Record<string, unknown> | null
+  message?: string
+  reason?: string
+  error?: string
+  exit_code?: number
+  members?: { subject: string; slug: string; outcome: string; reason?: string | null }[]
 }
 
 /**
@@ -165,11 +203,36 @@ export function previewNpcPublish(planId: string, members: string[]): Promise<Np
 }
 
 /** POST /plans/{id}/npc/publish — body `{members, preview_sha}`: an explicit list plus a previewed digest. */
-export function publishNpcs(planId: string, members: string[], previewSha: string, onLine?: (l: string) => void) {
+export function publishNpcs(planId: string, members: string[], previewSha: string) {
   if (!members.length) throw new Error('no members selected; npc publish needs an explicit member list.')
   if (!previewSha) throw new Error('preview the NPC publication first; publishing needs its sha.')
-  return streamStage(`/plans/${encodeURIComponent(planId)}/npc/publish`, { members, preview_sha: previewSha }, onLine)
+  return publicationResult(apiFetch(`${planPath(planId)}/npc/publish`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ members, preview_sha: previewSha }),
+  }))
 }
+
+async function publicationResult(request: Promise<NpcPublicationResult>): Promise<NpcPublicationResult> {
+  try {
+    return await request
+  } catch (error) {
+    if (error instanceof ApiError && error.data && typeof error.data === 'object'
+      && 'publication_status' in error.data && typeof error.data.publication_status === 'string') {
+      return error.data as NpcPublicationResult
+    }
+    throw error
+  }
+}
+
+const npcPath = `${DELTA_BASE}/npc`
+export const fetchNpcDestination = () => apiFetch<NpcDestinationDetails>(`${npcPath}/destination`)
+export const designateNpcDestination = (remote: string, branchRef: string) =>
+  apiPost<NpcDestinationDetails>(`${npcPath}/destination`, { remote, branch_ref: branchRef })
+export const fetchNpcPublicationStatus = (planId: string) =>
+  apiFetch<{ requests: NpcPublicationResult[] }>(`${npcPath}/publication/status?plan=${encodeURIComponent(planId)}`)
+export const retryNpcPublication = (requestId: string) =>
+  publicationResult(apiPost(`${npcPath}/publication/${encodeURIComponent(requestId)}/retry`, {}))
 
 /** POST /plans/{id}/grounding/apply — body `{preview_sha}`. */
 export function applyGrounding(planId: string, previewSha: string, onLine?: (l: string) => void) {

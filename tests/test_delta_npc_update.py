@@ -184,7 +184,7 @@ def test_crash_between_target_write_and_log_update_is_reconciled_not_rewritten(t
         return real(npc_root, log)
 
     monkeypatch.setattr(npc_publish, "write_publish_log", crash_on_first)
-    first = npc_update.publish(root, plan, members, pv)
+    first = npc_update._publish_legacy_locally(root, plan, members, pv)
     by = {r.slug: r for r in first}
     # independent members: the first failed after writing its target, the second still published
     assert by["tobin-fenwick"].outcome == "failed" and by["brannoc-ironvein"].outcome == "published"
@@ -207,7 +207,7 @@ def test_crash_between_target_write_and_log_update_is_reconciled_not_rewritten(t
 
     # publishing again changes nothing and still gives each member a receipt
     pv2 = npc_update.publish_preview(root, plan, members)["preview_sha256"]
-    again = npc_update.publish(root, plan, members, pv2)
+    again = npc_update._publish_legacy_locally(root, plan, members, pv2)
     assert [r.outcome for r in again] == ["published", "published"]
     assert tobin.read_bytes() == written
     assert all(r.receipt and r.receipt["idempotent"] for r in again)
@@ -231,7 +231,7 @@ def test_a_held_member_gets_a_held_receipt_with_hashes(tmp_path, monkeypatch, ca
     out = npc_update.draft(root, plan)
     handoff_only(root, capsys, plan)  # setup: the review binding publication requires; nothing is approved
     pv = npc_update.publish_preview(root, plan, ["Tobin Fenwick"])["preview_sha256"]
-    (res,) = npc_update.publish(root, plan, ["Tobin Fenwick"], pv)  # no sign-off was ever recorded
+    (res,) = npc_update._publish_legacy_locally(root, plan, ["Tobin Fenwick"], pv)  # no sign-off was ever recorded
     assert res.outcome == "held" and res.receipt["outcome"] == "held"
     assert res.receipt["draft_sha256"] and res.receipt["body_sha256"]
     assert not (root / "docs/npcs/tobin-fenwick.md").exists()

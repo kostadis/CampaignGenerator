@@ -173,11 +173,13 @@ def build_parser() -> argparse.ArgumentParser:
                                 "the real drafts are never touched (default selection: the edited NPCs)")
         if name == "npc-publish":
             p.add_argument("--name", nargs="+", action="extend", default=None, metavar="NAME", help="publish these NPCs")
-            p.add_argument("--all", dest="all_", action="store_true", help="every NPC with a GM dossier in range")
-            p.add_argument("--authored-all", action="store_true", help="every hand-built authored/<slug>.md")
-            p.add_argument("--source", choices=npc_publish.SOURCES, default=None,
-                           help="which source to publish when both a GM dossier and a hand-built file exist")
-            p.add_argument("--force", action="store_true", help="publish despite a failed verification or a hand-edited target")
+            p.add_argument("--plan", default=None, metavar="ID", help="the NPC delta plan with native review")
+            p.add_argument("--preview-sha", default=None, metavar="SHA", help="confirm the saved publication preview")
+            p.add_argument("--json", action="store_true", help="emit machine-readable output on stdout")
+            p.add_argument("--all", dest="all_", action="store_true", help=argparse.SUPPRESS)
+            p.add_argument("--authored-all", action="store_true", help=argparse.SUPPRESS)
+            p.add_argument("--source", choices=npc_publish.SOURCES, default=None, help=argparse.SUPPRESS)
+            p.add_argument("--force", action="store_true", help=argparse.SUPPRESS)
         if name == "npc-compose":
             p.add_argument("--name", nargs="+", default=None, metavar="NAME", help="compose GM dossiers for these NPCs")
             p.add_argument("--init", nargs="+", default=None, metavar="NAME",
@@ -368,6 +370,10 @@ def main(argv: list[str] | None = None) -> int:
         root = campaign_root_for_config(config_path)
     except ConfigLocationError as e:
         return _err(str(e))
+    if args.command == "npc-publish":
+        from pipelines.summary_native.delta.cli_npc_publish import direct_publish
+
+        return direct_publish(args, root)
     if args.command == "check-pointers":
         from pipelines.summary_native.pointers import check_paths
         document = _under(root, args.document)
@@ -399,7 +405,7 @@ def main(argv: list[str] | None = None) -> int:
     except resolve.PathRefusal as e:
         return _err(str(e))
     reg_obj = None
-    if registry_path is not None and args.command in ("validate", "build", "npc-link", "npc-draft", "npc-compose", "npc-verify", "npc-publish"):
+    if registry_path is not None and args.command in ("validate", "build", "npc-link", "npc-draft", "npc-compose", "npc-verify"):
         try:
             reg_obj = load_registry(registry_path)
         except Exception as e:  # yaml.YAMLError, KeyError, AttributeError, TypeError, ValueError, OSError
@@ -445,7 +451,7 @@ def _after_scan(args, root, config_path, cfg, report, range_dir, summaries_dir, 
         )
     if args.command == "compare":
         return _compare(args, root, range_dir)
-    if args.command in ("npc-draft", "npc-compose", "npc-verify", "npc-publish"):
+    if args.command in ("npc-draft", "npc-compose", "npc-verify"):
         return _npc_stage(args, root, config_path, cfg, report, range_dir, registry_path, canon_path)
     if args.command == "npc-link":
         return _npc_link(args, root, config_path, report, range_dir, summaries_dir, registry_path, canon_path)
@@ -608,8 +614,6 @@ def _npc_stage(args, root: Path, config_path: Path, cfg: dict, report, range_dir
     }
     if args.command == "npc-compose":
         return _npc_compose(args, root, report, npc_range_dir, registry_npcs)
-    if args.command == "npc-publish":
-        return _npc_publish(args, root, report, npc_range_dir, aliases, registry_npcs)
     if args.command == "npc-verify":
         return _npc_verify(args, root, report, npc_range_dir, aliases)
     if args.resume is not None and args.force:
@@ -837,24 +841,6 @@ def _npc_verify(args, root: Path, report, npc_range_dir: Path, aliases: dict[str
     journal["exit_code"] = schema.EXIT_VERIFY_FAILED if failed else 0
     atomic_write_text(run_path, json.dumps(journal, indent=2, sort_keys=True) + "\n")
     return journal["exit_code"]
-
-
-def _npc_publish(args, root: Path, report, npc_range_dir: Path, aliases: dict[str, str], registry_npcs) -> int:
-    """npc-publish: deterministic, explicit selection, the only writer of docs/npcs/<slug>.md."""
-    if report.blocking_count:
-        print(report.to_markdown(), end="", file=sys.stderr)
-        print("validation has blocking problems; fix the summaries, then build --force", file=sys.stderr)
-        return 1
-    try:
-        results = npc_publish.publish(
-            root, npc_range_dir, names=args.name or (), all_=args.all_, authored_all=args.authored_all,
-            source=args.source, force=args.force, aliases=aliases, registry_npcs=registry_npcs,
-        )
-    except npc_publish.PublishRefusal as e:
-        return _err(str(e))
-    for r in results:
-        print(r.line())
-    return 0 if all(r.published for r in results) else 2
 
 
 def _npc_compose(args, root: Path, report, npc_range_dir: Path, registry_npcs) -> int:

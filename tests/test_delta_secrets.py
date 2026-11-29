@@ -60,7 +60,7 @@ def test_canary_is_in_no_prompt_and_no_intermediate_artifact(tmp_path, monkeypat
                          {"npc_brannoc_ironvein": "Brannoc Ironvein", "npc_tobin_fenwick": "Tobin Fenwick"}, capsys)
     assert set(signed) == {"npc_brannoc_ironvein", "npc_tobin_fenwick"}
     pv = npc_update.publish_preview(root, plan, ["Brannoc Ironvein", "Tobin Fenwick"])
-    results = npc_update.publish(root, plan, ["Brannoc Ironvein", "Tobin Fenwick"], pv["preview_sha256"])
+    results = npc_update._publish_legacy_locally(root, plan, ["Brannoc Ironvein", "Tobin Fenwick"], pv["preview_sha256"])
     assert [r.outcome for r in results] == ["published", "published"]
 
     assert _leaks(root) == []

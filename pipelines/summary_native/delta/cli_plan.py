@@ -89,11 +89,7 @@ def campaign_identity(root: Path) -> str:
         return str(load_campaign_identity(root).campaign_id)
     except ReviewStoreError as exc:
         if str(exc).startswith("REVIEW_CAMPAIGN_MOVED"):
-            # FR-022: a moved copy (a worktree) is accepted only through a verified transfer binding;
-            # ``bound_identity`` refuses an unbound, tampered or stale copy. The guard itself is untouched.
-            from pipelines.summary_native.delta.transfer import bound_identity
-
-            return bound_identity(root)
+            raise DeltaRefusal(str(exc), EXIT_REFUSAL) from exc
         raise DeltaRefusal(f"the campaign has no identity yet ({exc}); initialise it with `summary_native review init`",
                            EXIT_REFUSAL) from exc
 

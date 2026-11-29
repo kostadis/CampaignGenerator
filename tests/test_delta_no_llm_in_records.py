@@ -37,6 +37,9 @@ ALLOWED_MODEL_FUNCTIONS: dict[str, frozenset[str]] = {
     "npc_update.py": frozenset(),  # the model call is npc_draft.run_draft's, reached through its hook
     "cli_npc_publish.py": frozenset(),
     "review_binding.py": frozenset(),
+    "publication_attempt.py": frozenset(),
+    "publication_remote.py": frozenset(),
+    "publication_service.py": frozenset(),
     "diff_view.py": frozenset(),
     "cli_review.py": frozenset(),
     "transfer.py": frozenset(),

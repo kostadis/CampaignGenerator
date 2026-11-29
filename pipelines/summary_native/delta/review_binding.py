@@ -408,7 +408,7 @@ def decisions_from_review(campaign_dir: Path | str, review_id: str, *, signoffs_
     return sorted(out, key=lambda d: d.id), reviewer
 
 
-def sync_from_review(campaign_dir: Path | str, binding: ReviewBinding) -> ReviewBinding:
+def sync_from_review(campaign_dir: Path | str, binding: ReviewBinding, *, persist: bool = True) -> ReviewBinding:
     """Refresh the binding's decisions from its review; bump ``decision_revision`` only on change."""
     if not binding.review_id:
         return binding
@@ -419,7 +419,8 @@ def sync_from_review(campaign_dir: Path | str, binding: ReviewBinding) -> Review
         return binding
     new = binding.model_copy(update={"decisions": decisions, "reviewer": reviewer or binding.reviewer,
                                      "decision_revision": binding.decision_revision + 1})
-    save_binding(campaign_dir, new)
+    if persist:
+        save_binding(campaign_dir, new)
     return new
 
 
@@ -428,7 +429,7 @@ def sync_from_review(campaign_dir: Path | str, binding: ReviewBinding) -> Review
 
 def require_fresh(campaign_dir: Path | str, plan: DeltaPlan, product: str, *, scope: str = "publication",
                   members: Iterable[str] | None = None, required: bool = False,
-                  enforce_decisions: bool = True) -> ReviewBinding | None:
+                  enforce_decisions: bool = True, persist: bool = True) -> ReviewBinding | None:
     """Refuse (exit 3) when a bound hash changed since the review; refuse (exit 1) on a blocking decision.
 
     With no binding recorded for ``scope`` the existing gates (sign-offs, preview digest) stand alone
@@ -464,7 +465,7 @@ def require_fresh(campaign_dir: Path | str, plan: DeltaPlan, product: str, *, sc
     if reasons:
         raise DeltaRefusal("the review is stale: " + "; ".join(reasons) + "; review again with `delta review handoff`",
                            EXIT_STALE)
-    binding = sync_from_review(root, binding)
+    binding = sync_from_review(root, binding, persist=persist)
     if not enforce_decisions:
         return binding  # the caller holds each unapproved member itself (FR-019)
     stops = blockers(binding, members=chosen if product == "npc" else None)

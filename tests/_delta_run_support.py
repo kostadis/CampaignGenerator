@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from _delta_npc_support import FakeModel, install_fake, sign_drafts  # noqa: F401
+from _delta_npc_support import FakeModel, install_fake, publication_branch, sign_drafts  # noqa: F401
 from _delta_us2 import copy_fixture, M  # noqa: F401
 from pipelines.summary_native import cli as sn_cli
 from pipelines.summary_native.delta import plan as dplan
@@ -15,7 +15,8 @@ RANGE = "docs/npcs/summary_native/ch001-003"
 
 
 def make_apply_plan(root: Path, chapters=("003-the-new-fire.md",), stop="apply", products=("npc",)):
-    p = dplan.create_plan(campaign_identity="delta-fixture", products=list(products), stopping_point=stop,
+    campaign_id, _ = publication_branch(root, root.parent / "publish.git") if "npc" in products else ("delta-fixture", None)
+    p = dplan.create_plan(campaign_identity=campaign_id, products=list(products), stopping_point=stop,
                           source_paths=[root / "docs" / "summaries" / c for c in chapters], models=M)
     dplan.save_plan(p, dplan.plans_dir(root))
     return p
@@ -59,10 +60,10 @@ def sign_stems(root: Path, capsys, stems: dict[str, str] | None = None) -> dict[
     return handoff_and_sign(root, capsys, STEMS if stems is None else stems)
 
 
-def gm_prep(root: Path, plan) -> None:
+def gm_prep(root: Path, plan, members: list[str] | None = None) -> None:
     """What the GM does before a publish stage can run: preview the drafted members (the preview record names
     the member set), and attest each mentioned-unchanged NPC (the census never infers it). Idempotent."""
-    from pipelines.summary_native.delta import attest as attest_mod, census as census_mod, npc_baseline, npc_update
+    from pipelines.summary_native.delta import attest as attest_mod, census as census_mod, npc_baseline, npc_update, run
 
     if census_mod.census_path(root, plan.plan_id).is_file():
         for e in census_mod.load_census(root, plan.plan_id).entries:
@@ -73,6 +74,12 @@ def gm_prep(root: Path, plan) -> None:
                               publication_sha256=bl.publication["published_sha256"],
                               added_sources=[{"path": s.path, "sha256": s.sha256} for s in plan.sources],
                               plan_id=plan.plan_id)
-    if npc_update._state_path(root, plan.plan_id).is_file() and npc_update.load_stored_preview(root, plan.plan_id) is None:
+    if members is not None:
+        npc_update.store_preview(root, plan, members)
+    elif run.run_path(root, plan.plan_id).is_file() and npc_update.load_stored_preview(root, plan.plan_id) is None:
+        verified = run.get_stage(run.load_run(run.run_path(root, plan.plan_id)), "verify")
+        if verified is None or verified.status is not run.StageStatus.succeeded:
+            return
         subjects = [m["subject"] for m in npc_update.load_state(root, plan.plan_id)["members"]]
-        npc_update.store_preview(root, plan, subjects)
+        if subjects:
+            npc_update.store_preview(root, plan, subjects)

@@ -35,7 +35,14 @@ def _load(path: Path, subject: str) -> dict | None:
     if not path.is_file():
         return None
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        return _parse(path.read_bytes(), path, subject)
+    except OSError as e:
+        raise AuthoredError(f"{path}: cannot read ({type(e).__name__})") from e
+
+
+def _parse(raw: bytes, path: Path, subject: str) -> dict:
+    try:
+        data = yaml.safe_load(raw.decode())
     except (OSError, UnicodeDecodeError) as e:
         raise AuthoredError(f"{path}: cannot read ({type(e).__name__})") from e
     except yaml.YAMLError as e:
@@ -75,6 +82,11 @@ def load_manual(path: Path, subject: str) -> list[str]:
     """
     data = _load(path, subject)
     return list(data.get("manual") or []) if data else []
+
+
+def parse_manual(raw: bytes | None, path: Path, subject: str) -> list[str]:
+    """Read Manual edits from already captured authored bytes."""
+    return list(_parse(raw, path, subject).get("manual") or []) if raw is not None else []
 
 
 def load_secrets(path: Path, subject: str) -> str:

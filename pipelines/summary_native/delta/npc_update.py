@@ -531,7 +531,8 @@ def _sparse_banner(sparse: SparseEvidence) -> str:
 
 
 def verify_text(draft_dir: Path, stem: str, subject: str, spans: list[EvidenceSpan], missing: list[str],
-                evidence_dossier: str, manual: list[str], *, full: bool = False):
+                evidence_dossier: str, manual: list[str], *, full: bool = False, persist: bool = True,
+                draft_text: str | None = None):
     """Run the real ``npc_verify.verify`` over sparse evidence and write ``<stem>.verify.md``.
 
     There is no verdict parameter: the result comes from the verifier. ``full=True`` asks for a
@@ -543,13 +544,14 @@ def verify_text(draft_dir: Path, stem: str, subject: str, spans: list[EvidenceSp
             require_full(sparse)
         except EvidenceKindError as e:
             raise DeltaRefusal(str(e), EXIT_REFUSAL) from None
-    text = (Path(draft_dir) / f"{stem}.md").read_text(encoding="utf-8")
+    text = (Path(draft_dir) / f"{stem}.md").read_text(encoding="utf-8") if draft_text is None else draft_text
     summaries = "\n".join(s.span for s in spans)
     result = npc_verify.verify(text, evidence_dossier, sparse, summaries, manual)
-    md = npc_verify.render_verify_md(result, subject)
-    head, sep, rest = md.partition("\n\n## Totals")
-    md = head + "\n" + _sparse_banner(sparse) + sep + rest if sep else md
-    atomic_write_text(Path(draft_dir) / f"{stem}.verify.md", md)
+    if persist:
+        md = npc_verify.render_verify_md(result, subject)
+        head, sep, rest = md.partition("\n\n## Totals")
+        md = head + "\n" + _sparse_banner(sparse) + sep + rest if sep else md
+        atomic_write_text(Path(draft_dir) / f"{stem}.verify.md", md)
     return result
 
 
@@ -609,12 +611,13 @@ def load_graph(campaign_dir: Path | str, plan_id: str) -> DependencyGraph:
     return DependencyGraph.from_dict(read_json(p))
 
 
-def current_digests(campaign_dir: Path | str, plan_id: str, graph: DependencyGraph) -> dict[DepNode, str]:
+def current_digests(campaign_dir: Path | str, plan_id: str, graph: DependencyGraph, *,
+                    items: Iterable[str] | None = None) -> dict[DepNode, str]:
     """The digest of every node's artifact as it is on disk now (a missing one is simply absent)."""
     root = Path(campaign_dir)
     assoc = {a.id: a for a in associations.load_store(root, plan_id).associations if a.decision == "approved"}
     out: dict[DepNode, str] = {}
-    for item in graph.items():
+    for item in graph.items() if items is None else items:
         for node in graph.dependencies(item):
             if node.kind == "association":
                 a = assoc.get(node.key.removeprefix("assoc:"))
@@ -826,7 +829,8 @@ def _members_for(root: Path, plan: DeltaPlan, subjects: Iterable[str]) -> tuple[
     return state, list({m["slug"]: m for m in chosen}.values())
 
 
-def publish_preview(campaign_dir: Path | str, plan: DeltaPlan, subjects: Iterable[str]) -> dict:
+def publish_preview(campaign_dir: Path | str, plan: DeltaPlan, subjects: Iterable[str], *,
+                    published_log=None, read_target=None, destination=None, approval_inputs=None) -> dict:
     """The digest a publication is bound to: the plan, and per member the exact draft, composition,
     evidence pack, current target and publish-log entry. Reads only; writes nothing."""
     from pipelines.summary_native import npc_publish
@@ -835,7 +839,7 @@ def publish_preview(campaign_dir: Path | str, plan: DeltaPlan, subjects: Iterabl
     root = Path(campaign_dir)
     state, members = _members_for(root, plan, subjects)
     rdir = npc_baseline.npc_root_for(root) / state["range"]
-    log = npc_publish.read_publish_log(root, npc_baseline.npc_root_for(root))
+    log = npc_publish.read_publish_log(root, npc_baseline.npc_root_for(root)) if published_log is None else published_log
     rows = []
     for m in members:
         stem, slug = m["stem"], m["slug"]
@@ -844,12 +848,24 @@ def publish_preview(campaign_dir: Path | str, plan: DeltaPlan, subjects: Iterabl
             "draft_sha256": _sha_file(rdir / "draft" / f"{stem}.md"),
             "composition_sha256": _sha_file(rdir / "gm" / f"{stem}.md"),
             "evidence_sha256": _sha_file(rdir / "evidence" / f"{stem}.md"),
-            "target_sha256": _sha_file(root / schema.NPCS_DIR / f"{slug}.md"),
+            "target_sha256": (_sha_file(root / schema.NPCS_DIR / f"{slug}.md") if read_target is None
+                              else _digest_or_none(read_target(f"{schema.NPCS_DIR}/{slug}.md"))),
             "log_entry_sha256": _sha_bytes(json.dumps(log.get(slug), sort_keys=True).encode("utf-8")),
         })
     body = {"plan": plan_digest(plan), "members": sorted(rows, key=lambda r: r["slug"])}
-    return {"plan_id": plan.plan_id, "members": body["members"],
-            "preview_sha256": _sha_bytes(json.dumps(body, sort_keys=True).encode("utf-8"))}
+    if destination is not None:
+        body["destination"] = destination
+    if approval_inputs is not None:
+        body["approval_inputs"] = approval_inputs
+    result = {"plan_id": plan.plan_id, "members": body["members"],
+              "preview_sha256": _sha_bytes(json.dumps(body, sort_keys=True).encode("utf-8"))}
+    if approval_inputs is not None:
+        result["approval_inputs"] = approval_inputs
+    return result
+
+
+def _digest_or_none(data: bytes | None) -> str | None:
+    return None if data is None else _sha_bytes(data)
 
 
 def preview_record_path(campaign_dir: Path | str, plan_id: str) -> Path:
@@ -862,10 +878,27 @@ def store_preview(campaign_dir: Path | str, plan: DeltaPlan, subjects: Iterable[
     ``delta run resume`` publishes only members named in this record, and only while their rows
     still equal the recorded ones (FR-020): a run never computes a preview and confirms it itself.
     """
-    pv = publish_preview(campaign_dir, plan, subjects)
-    if load_stored_preview(campaign_dir, plan.plan_id) != pv:  # an identical re-preview writes nothing
-        write_json(preview_record_path(campaign_dir, plan.plan_id), pv)
-    return pv
+    from .publication_service import store_preview as store_remote_preview
+
+    return store_remote_preview(Path(campaign_dir), plan, subjects)
+
+
+def confirm_publication(campaign_dir: Path | str, plan: DeltaPlan, subjects: Iterable[str], preview_sha: str, *, now=None):
+    from .publication_service import confirm_publication as confirm_remote_publication
+
+    return confirm_remote_publication(Path(campaign_dir), plan, subjects, preview_sha, now=now)
+
+
+def publication_status(campaign_dir: Path | str, plan_id: str | None = None, request_id: str | None = None) -> dict:
+    from .publication_service import publication_status as remote_publication_status
+
+    return remote_publication_status(Path(campaign_dir), plan_id, request_id)
+
+
+def retry_publication(campaign_dir: Path | str, request_id: str) -> dict:
+    from .publication_service import retry_publication as retry_remote_publication
+
+    return retry_remote_publication(Path(campaign_dir), request_id)
 
 
 def load_stored_preview(campaign_dir: Path | str, plan_id: str) -> dict | None:
@@ -873,8 +906,12 @@ def load_stored_preview(campaign_dir: Path | str, plan_id: str) -> dict | None:
     return read_json(p) if p.is_file() else None
 
 
-def publish(campaign_dir: Path | str, plan: DeltaPlan, subjects: Iterable[str], preview_sha: str, *, now=None):
-    """Publish the named members, each on its own, through ``npc_publish.publish``.
+publish = confirm_publication
+
+
+def _publish_legacy_locally(campaign_dir: Path | str, plan: DeltaPlan, subjects: Iterable[str], preview_sha: str, *,
+                            now=None):
+    """Exercise the legacy per-member receipt writer for existing receipt and recovery fixtures.
 
     Members are independent: one held or failed member does not stop or undo another, and nothing
     here claims group atomicity. Preconditions, in order: explicit members; the preview digest still

@@ -201,14 +201,14 @@ def load_campaign_identity(campaign_dir: Path) -> CampaignReviewIdentity:
     except (OSError, ValueError, TypeError, KeyError) as exc:
         raise ReviewStoreError("REVIEW_NOT_INITIALIZED: run review init") from exc
     if identity.canonical_root != str(root):
-        # A deliberate delta transfer retains canonical identity bytes. Review
-        # must consume its proof too, rather than accepting planning but refusing
-        # every subsequent review operation. Unbound/moved copies still refuse.
+        # Transferred reviews retain their original campaign identity. The
+        # designated NPC publication branch can prove the same identity and
+        # baseline when the original checkout is offline.
         from pipelines.summary_native.delta.errors import DeltaRefusal
-        from pipelines.summary_native.delta.transfer import bound_identity
+        from pipelines.summary_native.delta.transfer import npc_review_identity
 
         try:
-            cid = bound_identity(root)
+            cid = npc_review_identity(root)
             if cid != str(identity.campaign_id):
                 raise ValueError("transfer identity mismatch")
         except (DeltaRefusal, OSError, ValueError, KeyError, TypeError) as exc:
