@@ -17,6 +17,7 @@ are separate and skip cleanly when ``~/src/campaigns`` is absent.
 
 from __future__ import annotations
 
+import os
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -25,6 +26,12 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FIXTURE_WORKSPACE = REPO_ROOT / "tests" / "fixtures" / "provenance"
+
+# MemPalace resolves its default during import, before fixtures run. Its MCP
+# subprocesses inherit these settings. The explicit value also takes precedence
+# over backend settings in a developer's MemPalace config.
+os.environ["MEMPALACE_BACKEND"] = "turbovec"
+os.environ["MEMPALACE_BACKEND_EXPLICIT"] = "turbovec"
 
 # The suite must import the tree it lives in.
 #
