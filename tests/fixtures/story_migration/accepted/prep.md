@@ -1,0 +1,1 @@
+| A7 | The heist window | **Opens at the Part 3 breach; stays open through Parts 3–5 and the pause; closes when the party enters the Undying Temple.** ~~"closes at the retreat (§255)"~~ (The Audit's clock, item 3) | 2026-11-27 | GM chat; Soulcoin Ledger, sandbox, The Audit |

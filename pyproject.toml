@@ -27,6 +27,7 @@ dependencies = [
 Repository = "https://github.com/kostadis/CampaignGenerator"
 
 [project.scripts]
+story_migration = "pipelines.story.cli:main"
 migrate_wiring = "server.migrate_wiring:main"
 migrate_grounding_bundle = "server.migrate_grounding_bundle:main"
 library = "pipelines.library.cli:main"

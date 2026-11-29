@@ -1,0 +1,1 @@
+3. ~~**Part 5** ends in the scripted retreat. **Anything left inside the Spire stays inside the Spire.**~~ **Part 5** ends in the scripted retreat, but the coalition holds the West Gate and the north. **The pause before Part 6 is the heist's expected slot; anything left inside the Spire when the party enters the Undying Temple stays there.** [GM 2026-11-27]

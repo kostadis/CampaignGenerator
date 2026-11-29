@@ -290,6 +290,7 @@ const navGroups: NavGroup[] = [
       { label: 'Players', path: '/setup/players' },
       { label: 'D&D Sheet', path: '/setup/dnd-sheet' },
       { label: 'Make Tracking', path: '/setup/make-tracking' },
+      { label: 'Story Migration', path: '/setup/story-migration' },
     ],
   },
   {

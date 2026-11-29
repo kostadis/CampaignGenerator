@@ -202,6 +202,11 @@ const routes = [
         name: 'make-tracking',
         component: () => import('./views/setup/MakeTracking.vue'),
       },
+      {
+        path: 'story-migration',
+        name: 'story-migration',
+        component: () => import('./views/setup/StoryMigration.vue'),
+      },
     ],
   },
   {

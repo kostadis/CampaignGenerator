@@ -1,0 +1,2 @@
+| **Vraxen and the Spire** | Alive, in residence, Spire hardened; running a forensic audit on the forger instead of the occupation's books | Find who edited the Lexicon | ~~The retreat (§255)~~ The party entering the Undying Temple (Part 6): anything left in the Spire stays there [GM 2026-11-27] | [GM — The Audit, rulings 2–3] · [GM 2026-08-30 Ruling 7] |
+- [The Soulcoin Ledger](../the-soulcoin-ledger.md) — heist window opens at Part 3 and stays open through the pause after the retreat; hard deadline when the party enters the Undying Temple [GM 2026-11-27].

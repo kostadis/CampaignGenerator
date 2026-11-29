@@ -1,0 +1,3 @@
+- The heist never happens. ~~The retreat (§255) closes the window~~ The party goes into the Undying Temple (Part 6) without it, and anything left in the Spire stays there. [GM 2026-11-27] · ~~[OVERLAY — The Audit, "The clock"]~~
+| ~~Window closes at the retreat~~ Window closes when the party enters the Undying Temple | Module §259 | pending | [GM 2026-11-27] |
+| The heist window | opens at the Part 3 breach; stays open through Parts 3–5 (going early costs the fights the party misses) and through the pause after the retreat; ~~closes at §255~~ closes when the party enters the Undying Temple (Part 6) [GM 2026-11-27] | Ch. 59 (stated as the battle's purpose) | [OVERLAY — The Audit] · [TABLE Ch. 59 tape] |
