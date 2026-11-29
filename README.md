@@ -86,7 +86,16 @@ Then open `http://localhost:8000`.
 
 ### CLI only
 
-No build step needed — run scripts from a campaign workspace:
+Use `cg --help` to discover the installed CampaignGenerator commands, even outside a campaign workspace. Ask a command or nested action for its own help.
+
+```bash
+cg --help
+cg prep --help
+cg registry check --help
+cg story_decision answered --help
+```
+
+Existing standalone names such as `prep` and `registry` continue to work. The web Setup page also shows the command reference. Run campaign operations from your campaign workspace:
 
 ```bash
 new_workspace ~/campaigns/mycamp --name "My Campaign"

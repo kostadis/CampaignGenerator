@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import re
+from configparser import ConfigParser
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -110,3 +114,101 @@ def test_installed_migrator_moves_temporary_legacy_wiring(installed: InstalledDi
         env_extra={"MNEME_WIRING": str(target)},
     )
     assert result.stdout.strip() == "http://example.invalid:9000"
+
+
+def test_cg_index_matches_declared_and_installed_commands(
+    installed: InstalledDistribution, tmp_path: Path
+) -> None:
+    isolated = replace(installed, away=tmp_path)
+    pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    scripts = re.search(
+        r"^\[project\.scripts\][ \t]*\n[^\[]*", pyproject.read_text(encoding="utf-8"), re.MULTILINE
+    )
+    assert scripts is not None
+    # Read just the flat script declarations to keep the test compatible with
+    # Python 3.10 without adding a TOML dependency to the installed CLI.
+    declarations = ConfigParser(interpolation=None)
+    declarations.optionxform = str
+    declarations.read_string(scripts[0])
+    declared_names = sorted(name.strip("'\"") for name in declarations["project.scripts"])
+    assert "cg" in declared_names
+
+    probe = (
+        "from importlib.metadata import distribution; import json; "
+        "print(json.dumps(sorted(e.name for e in distribution('campaigngenerator').entry_points "
+        "if e.group == 'console_scripts')))"
+    )
+    installed_names = json.loads(isolated.run(str(isolated.python), "-c", probe).stdout)
+    assert installed_names == declared_names
+    assert all((isolated.scripts / name).is_file() for name in declared_names)
+
+    cg = str(isolated.scripts / "cg")
+    help_output = isolated.run(cg, "--help", timeout=10).stdout
+    assert isolated.run(cg, timeout=10).stdout == help_output
+    listed_names = re.findall(r"^  (\S+) {2,}\S", help_output, re.MULTILINE)
+    assert sorted(listed_names) == [name for name in declared_names if name != "cg"]
+
+
+@pytest.mark.parametrize(
+    "command, arguments",
+    [
+        ("prep", ("--help",)),
+        ("registry", ("check", "--help")),
+        ("story_decision", ("answered", "--help")),
+    ],
+)
+def test_cg_installed_help_matches_standalone(
+    installed: InstalledDistribution, command: str, arguments: tuple[str, ...]
+) -> None:
+    standalone = installed.run(str(installed.scripts / command), *arguments, timeout=10)
+    umbrella = installed.run(str(installed.scripts / "cg"), command, *arguments, timeout=10)
+    assert (umbrella.returncode, umbrella.stdout, umbrella.stderr) == (
+        standalone.returncode, standalone.stdout, standalone.stderr
+    )
+
+
+def test_cg_installed_execution_and_rejected_arguments_match_standalone(
+    installed: InstalledDistribution, tmp_path: Path
+) -> None:
+    isolated = replace(installed, away=tmp_path)
+    registry = str(isolated.scripts / "registry")
+    cg = str(isolated.scripts / "cg")
+    campaign = "campaign with spaces"
+    isolated.run(registry, "init", campaign)
+
+    standalone = isolated.run(registry, "check", campaign)
+    umbrella = isolated.run(cg, "registry", "check", campaign)
+    assert "Summary:" in standalone.stdout
+    assert (umbrella.returncode, umbrella.stdout, umbrella.stderr) == (
+        standalone.returncode, standalone.stdout, standalone.stderr
+    )
+
+    arguments = (
+        "answered", "--campaign-dir", campaign, "--move-id", "m1",
+        "--prep-date", "2026-11-28", "--unknown-flag",
+    )
+    standalone = isolated.run(str(isolated.scripts / "story_decision"), *arguments, check=False)
+    umbrella = isolated.run(cg, "story_decision", *arguments, check=False)
+    assert standalone.returncode == 2
+    assert "unrecognized arguments: --unknown-flag" in standalone.stderr
+    assert (umbrella.returncode, umbrella.stdout, umbrella.stderr) == (
+        standalone.returncode, standalone.stdout, standalone.stderr
+    )
+
+
+@pytest.mark.parametrize("command", ["registry_mcp", "provenance_mcp", "mcp_server", "kanka_mcp"])
+def test_cg_installed_mcp_help_returns_without_starting_server(
+    installed: InstalledDistribution, command: str
+) -> None:
+    result = installed.run(str(installed.scripts / "cg"), command, "--help", timeout=10)
+    assert f"cg {command}" in result.stdout
+    assert "MCP" in result.stdout
+
+
+def test_cg_installed_unknown_command_points_to_index(installed: InstalledDistribution) -> None:
+    cg = str(installed.scripts / "cg")
+    result = installed.run(cg, "does-not-exist", check=False, timeout=10)
+    assert result.returncode != 0
+    assert "does-not-exist" in result.stderr
+    assert "cg --help" in result.stderr
+    assert "registry" in installed.run(cg, "--help", timeout=10).stdout

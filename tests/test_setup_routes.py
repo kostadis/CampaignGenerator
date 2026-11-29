@@ -123,3 +123,43 @@ def test_the_router_contains_no_path_literals():
             break
     else:  # pragma: no cover
         pytest.fail("run_dnd_sheet not found in server/routers/setup.py")
+
+
+@pytest.fixture
+def command_reference(monkeypatch):
+    calls = []
+
+    async def fake_stream_subprocess(cmd, *, cwd, save_run_log):
+        calls.append((cmd, cwd, save_run_log))
+        yield 'data: "Available CampaignGenerator commands\\n"\n\n'
+        yield 'event: done\ndata: {"returncode":0}\n\n'
+
+    monkeypatch.setattr("server.routers.setup.console_script", lambda name: f"/installed/{name}")
+    monkeypatch.setattr("server.routers.setup.stream_subprocess", fake_stream_subprocess)
+    return calls
+
+
+def test_command_index_streams_fixed_cg_help_without_platform(monkeypatch, command_reference):
+    monkeypatch.delattr(app.state, "platform", raising=False)
+    response = client.get("/api/setup/command-index")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert "Available CampaignGenerator commands" in response.text
+    assert 'event: done\ndata: {"returncode":0}' in response.text
+    assert command_reference == [(["/installed/cg", "--help"], str(Path.cwd()), False)]
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"params": {"command": "prep"}},
+        {"params": {"args": "--output /tmp/unexpected"}},
+        {"json": {"command": "prep"}},
+    ],
+)
+def test_command_index_rejects_invocation_overrides(command_reference, options):
+    response = client.request("GET", "/api/setup/command-index", **options)
+
+    assert response.status_code == 400
+    assert not command_reference
