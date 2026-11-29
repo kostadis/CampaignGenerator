@@ -227,6 +227,25 @@ def _mempalace_available() -> bool:
     return True
 
 
+def test_live_palace_uses_turbovec(tmp_path):
+    pytest.importorskip("mempalace")
+    pytest.importorskip("turbovecdb")
+    from mempalace.palace import get_backend_for_palace, get_collection, resolve_backend_name
+
+    palace_path = str(tmp_path / "palace")
+    assert resolve_backend_name(palace_path) == "turbovec"
+    backend = get_backend_for_palace(palace_path)
+    try:
+        collection = get_collection(palace_path)
+        embedding = [1.0] + [0.0] * 7
+        collection.add(documents=["test drawer"], ids=["drawer"], embeddings=[embedding])
+        result = collection.query(query_embeddings=[embedding], n_results=1)
+        assert result.ids == [["drawer"]]
+        assert (tmp_path / "palace" / "turbovec").is_dir()
+    finally:
+        backend.close_palace(palace_path)
+
+
 @pytest.mark.skipif(
     not _mempalace_available(),
     reason="mempalace package not installed in this venv",
