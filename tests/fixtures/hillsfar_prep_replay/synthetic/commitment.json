@@ -1,0 +1,6 @@
+{
+  "synthetic": true,
+  "before": {"day": 9, "trigger": "day:10", "commit": "ask", "state": "pending"},
+  "decision": {"source": "Synthetic GM verdict for #678", "date": "2026-11-27", "commit": true},
+  "expected": {"day": 9, "commit": "committed", "state": "pending"}
+}

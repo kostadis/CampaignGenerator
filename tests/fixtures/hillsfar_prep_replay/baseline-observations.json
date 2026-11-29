@@ -1,0 +1,90 @@
+{
+  "workflow": "bounded existing-skill walkthrough, with recorded A4 and A7 verdicts",
+  "questions": [
+    "A4",
+    "A7"
+  ],
+  "repeated_asks": 0,
+  "reads": [
+    "fixture:mother/edits.json",
+    "docs/arcs/sandboxes/maerimydra-moves.md",
+    "docs/arcs/sandboxes/maerimydra-moves.md",
+    "fixture:heist_window/edits.json",
+    "docs/arcs/the-soulcoin-ledger.md",
+    "docs/arcs/sandboxes/maerimydra.md",
+    "notes/maerimydra_the_audit.md",
+    "docs/arcs/the-soulcoin-ledger.md",
+    "docs/arcs/sandboxes/maerimydra.md",
+    "notes/maerimydra_the_audit.md",
+    "notes/session_prep/20261127_chapter_62.md"
+  ],
+  "writes": [
+    "docs/arcs/sandboxes/maerimydra-moves.md",
+    "docs/arcs/the-soulcoin-ledger.md",
+    "docs/arcs/sandboxes/maerimydra.md",
+    "notes/maerimydra_the_audit.md",
+    "notes/session_prep/20261127_chapter_62.md"
+  ],
+  "calls": [
+    {
+      "tool": "moves.py at f124d072a",
+      "args": [
+        "due",
+        "--day",
+        "9",
+        "--after",
+        "maerimydra.elanil.1"
+      ],
+      "code": 0,
+      "result": "Fired on its own (committed)\nDue now\n  maerimydra.elanil.1 — Elanil Elassidil: The coalition breaks the West Gate and holds it while the party pushes into the city (elsewhere)\nHorizon\n  maerimydra.quasit.1 — Quasit (wave two): A quasit leads 4 ogres and 6 orcs from the city centre to reinforce the gate, and joins any fight it meets on the way (elsewhere)\n  maerimydra.mother.1 — Mother: Mother and the derro of Ravagestone crash into the lightly defended rear of the coalition behind the North Gate, flinging egg-pods that burst into gas and new spawn (elsewhere)\nConditions\n  maerimydra.verix.4 — Verix: Verix's slaves crate thousands of everyday goods carrying Graz'zt's madness, addressed to towns across the Moonsea (elsewhere)\n  maerimydra.squallocks.1 — Squallocks: The city's demons try to kill the gaunt drow woman (Dorina T'sarran) and her drider on sight, on Squallocks's order (elsewhere)\n"
+    },
+    {
+      "tool": "moves.py at f124d072a",
+      "args": [
+        "check",
+        "--asked",
+        "maerimydra.mother.1",
+        "--asked-on",
+        "2026-11-27"
+      ],
+      "code": 0,
+      "result": "16 moves, 1 files\nPASS\n"
+    },
+    {
+      "tool": "moves.py at f124d072a^",
+      "args": [
+        "check",
+        "--asked",
+        "maerimydra.mother.1",
+        "--asked-on",
+        "2026-11-27"
+      ],
+      "code": 1,
+      "result": "16 moves, 1 files\n  docs/arcs/sandboxes/maerimydra-moves.md:52: asked but still pending 'maerimydra.mother.1'\nFAIL (1)\n"
+    },
+    {
+      "tool": "moves.py at f124d072a",
+      "args": [
+        "check",
+        "--asked",
+        "maerimydra.mother.1",
+        "--asked-on",
+        "2026-11-28"
+      ],
+      "code": 1,
+      "result": "16 moves, 1 files\n  docs/arcs/sandboxes/maerimydra-moves.md:52: asked but still pending 'maerimydra.mother.1'; fire it, hold it, or (horizon) stamp its elsewhere or commit [GM 2026-11-28]\nFAIL (1)\n"
+    }
+  ],
+  "verified_replacements": [
+    "docs/arcs/sandboxes/maerimydra-moves.md",
+    "docs/arcs/the-soulcoin-ledger.md",
+    "docs/arcs/the-soulcoin-ledger.md",
+    "docs/arcs/the-soulcoin-ledger.md",
+    "docs/arcs/sandboxes/maerimydra.md",
+    "docs/arcs/sandboxes/maerimydra.md",
+    "notes/maerimydra_the_audit.md",
+    "notes/session_prep/20261127_chapter_62.md"
+  ],
+  "elapsed_seconds": 0.278,
+  "tokens": null
+}
