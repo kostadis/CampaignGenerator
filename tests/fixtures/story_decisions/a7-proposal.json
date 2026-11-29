@@ -1,0 +1,19 @@
+{
+  "campaign": "hillsfar",
+  "operation_id": "ch62-a7",
+  "kind": "ruling_change",
+  "target": "heist-window",
+  "affected": [
+    "heist-window",
+    "heist-if-nobody-intervenes",
+    "heist-deadline-beat",
+    "heist-clock",
+    "heist-vraxen-roster",
+    "heist-sandbox-arc",
+    "heist-audit-clock",
+    "heist-approved-passage"
+  ],
+  "question": "When does the heist window close?",
+  "change": {"value": "undying_temple"},
+  "evidence": {"kind": "gm_ruling", "reference": "Ch. 62 prep, A7 (2026-11-27)"}
+}

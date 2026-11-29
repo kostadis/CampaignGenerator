@@ -3,6 +3,9 @@ import { computed, onBeforeUnmount, ref } from 'vue'
 import { streamPostSSE } from '../../api/sse'
 import PathField from '../../components/shared/PathField.vue'
 import StreamOutput from '../../components/shared/StreamOutput.vue'
+import StoryDecisions from './StoryDecisions.vue'
+
+const panel = ref<'migration' | 'decisions'>('migration')
 
 const operations = [
   { id: 'preview', label: 'Preview legacy records' },
@@ -73,37 +76,50 @@ onBeforeUnmount(() => controller?.abort())
 <template>
   <div class="page">
     <h2>Story Migration</h2>
-    <form class="migration-form" @submit.prevent="run">
-      <fieldset :disabled="running">
-        <label for="story-operation">Operation</label>
-        <select id="story-operation" v-model="operation">
-          <option v-for="item in operations" :key="item.id" :value="item.id">{{ item.label }}</option>
-        </select>
-        <PathField v-if="operation === 'preview' || operation === 'prepare'"
-          v-model="campaignDir" label="Campaign directory" required absolute />
-        <PathField v-if="operation === 'preview'"
-          v-model="selection" label="Selection manifest" required absolute />
-        <template v-if="operation === 'prepare'">
-          <PathField v-model="preview" label="Frozen preview file" required absolute />
-          <PathField v-model="dispositions" label="Recorded GM decisions file" absolute />
-        </template>
-        <PathField v-if="operation === 'rebuild' || operation === 'rehearse'"
-          v-model="snapshot" label="Candidate snapshot directory" required absolute />
-        <PathField v-if="operation === 'rehearse'"
-          v-model="sandboxDir" label="Disposable workspace directory"
-          help="Use a workspace created for rehearsal." required absolute />
-        <PathField v-else v-model="output" label="Output directory" required absolute is-output />
-      </fieldset>
-      <button type="submit" :disabled="!ready || running">{{ running ? 'Running…' : 'Run' }}</button>
-    </form>
-    <p v-if="error" role="alert" class="error">{{ error }}</p>
-    <StreamOutput v-if="result" :text="result" />
+    <div class="story-panels" role="group" aria-label="Story tools">
+      <button type="button" :aria-pressed="panel === 'migration'" :disabled="running"
+        @click="panel = 'migration'">Legacy migration</button>
+      <button type="button" :aria-pressed="panel === 'decisions'" :disabled="running"
+        @click="panel = 'decisions'">Story decisions</button>
+    </div>
+    <div v-show="panel === 'decisions'">
+      <StoryDecisions />
+    </div>
+    <div v-show="panel === 'migration'">
+      <form class="migration-form" @submit.prevent="run">
+        <fieldset :disabled="running">
+          <label for="story-operation">Operation</label>
+          <select id="story-operation" v-model="operation">
+            <option v-for="item in operations" :key="item.id" :value="item.id">{{ item.label }}</option>
+          </select>
+          <PathField v-if="operation === 'preview' || operation === 'prepare'"
+            v-model="campaignDir" label="Campaign directory" required absolute />
+          <PathField v-if="operation === 'preview'"
+            v-model="selection" label="Selection manifest" required absolute />
+          <template v-if="operation === 'prepare'">
+            <PathField v-model="preview" label="Frozen preview file" required absolute />
+            <PathField v-model="dispositions" label="Recorded GM decisions file" absolute />
+          </template>
+          <PathField v-if="operation === 'rebuild' || operation === 'rehearse'"
+            v-model="snapshot" label="Candidate snapshot directory" required absolute />
+          <PathField v-if="operation === 'rehearse'"
+            v-model="sandboxDir" label="Disposable workspace directory"
+            help="Use a workspace created for rehearsal." required absolute />
+          <PathField v-else v-model="output" label="Output directory" required absolute is-output />
+        </fieldset>
+        <button type="submit" :disabled="!ready || running">{{ running ? 'Running…' : 'Run' }}</button>
+      </form>
+      <p v-if="error" role="alert" class="error">{{ error }}</p>
+      <StreamOutput v-if="result" :text="result" />
+    </div>
   </div>
 </template>
 
 <style scoped>
 .page { padding: 20px 24px; max-width: 800px; }
 h2 { font-size: 16px; margin: 0 0 16px; }
+.story-panels { display: flex; gap: 8px; margin-bottom: 16px; }
+.story-panels button[aria-pressed='true'] { font-weight: 700; }
 .migration-form { margin-bottom: 16px; }
 fieldset { border: 0; padding: 0; margin: 0; }
 label { display: block; color: var(--text-sub); font-size: 11px; font-weight: 600; }
