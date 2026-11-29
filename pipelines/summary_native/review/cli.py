@@ -19,6 +19,7 @@ from campaignlib.review_config import (
 from pipelines.summary_native import noise as noise_classes
 from pipelines.summary_native.authority import AuthorityError
 from pipelines.summary_native.authority_apply import recover_transaction
+from pipelines.summary_native.review.decision_state import current_decision, index_events
 from pipelines.summary_native.review.migrate import apply_authority_migration, plan_authority_migration
 from pipelines.summary_native.review.models import canonicalize, parse_json_strict, model_from_json, IdentityProposal, IdentityReceipt, ReviewItem, ReviewManifest, SourceCustodyGeneration
 from pipelines.summary_native.review.store import (
@@ -275,21 +276,6 @@ def _exit_for(code: str) -> int:
     return 2
 
 
-def _latest(events: list[dict], item_id: str) -> dict | None:
-    matches = [event for event in events if event.get("item_id") == item_id]
-    return matches[-1] if matches else None
-
-
-def _fresh_decision(event: dict | None, item) -> bool:
-    return bool(
-        event
-        and event.get("kind") != "withdrawal"
-        and event.get("item_revision") == item.revision
-        and event.get("review_digest") == item.review_digest
-        and event.get("verdict") in {"approve", "reject", "discuss"}
-    )
-
-
 def _stale_decision(event: dict | None, item) -> bool:
     return bool(
         event
@@ -333,14 +319,14 @@ def _document_section(root: Path, item, offset: int) -> dict:
 
 def _show_review(root: Path, review_id: str, *, item_id: str | None, cursor: str | None, limit: int | None, section_offset: int | None = None) -> dict:
     manifest, items, events, stale_ids = read_review_state(root, review_id)
+    index = index_events(events)
     if item_id is not None:
         item = next((candidate for candidate in items if candidate.item_id == item_id), None)
         if item is None:
             raise ReviewStoreError(
                 "REVIEW_UNKNOWN_ITEM: item does not exist", "REVIEW_UNKNOWN_ITEM"
             )
-        event = _latest(events, item.item_id)
-        fresh = _fresh_decision(event, item)
+        event = index.latest.get(item.item_id)
         result = {
             **canonicalize(item),
             "decision": event,
@@ -387,16 +373,16 @@ def _show_review(root: Path, review_id: str, *, item_id: str | None, cursor: str
     summaries = []
     approved = rejected = discussed = stale = 0
     for item in items:
-        event = _latest(events, item.item_id)
+        event = index.latest.get(item.item_id)
         if item.item_id in stale_ids or _stale_decision(event, item):
             stale += 1
-        elif _fresh_decision(event, item):
+        elif current_decision(event, item, stale_ids):
             approved += event.get("verdict") == "approve"
             rejected += event.get("verdict") == "reject"
             discussed += event.get("verdict") == "discuss"
     for item in page:
-        event = _latest(events, item.item_id)
-        fresh = _fresh_decision(event, item)
+        event = index.latest.get(item.item_id)
+        fresh = current_decision(event, item, stale_ids)
         summaries.append(
             {
                 "item_id": item.item_id,
@@ -406,7 +392,7 @@ def _show_review(root: Path, review_id: str, *, item_id: str | None, cursor: str
                 "categories": sorted(category.value for category in item.categories),
                 "severity": item.severity.value,
                 "freshness": "stale" if item.item_id in stale_ids or _stale_decision(event, item) else "current",
-                "disposition": event.get("verdict") if fresh and item.item_id not in stale_ids else "pending",
+                "disposition": event.get("verdict") if fresh else "pending",
                 "decision_revision": int(event.get("decision_revision", 0)) if event else 0,
             }
         )

@@ -16,6 +16,13 @@ from pathlib import Path
 from campaignlib.review_config import load_campaign_review_config
 from pipelines.summary_native import noise
 from pipelines.summary_native.review import custody
+from pipelines.summary_native.review.decision_state import (
+    EventIndex as EventIndex,
+    _active_revision,
+    _latest,
+    current_decision as _current_decision,
+    index_events as index_events,
+)
 from pipelines.summary_native.review.store import (
     ReviewStoreError,
     _refuse_stale_custody,
@@ -24,52 +31,6 @@ from pipelines.summary_native.review.store import (
     read_snapshot,
     save_decisions,
 )
-
-
-class EventIndex:
-    """Per item: the latest event, and the decision revision ``save_decisions`` expects next.
-
-    The one place the latest-decision rule lives (spec 043 T046).  Build it once per snapshot and pass
-    it to ``_latest`` / ``_active_revision`` to turn the per-item scans into dict lookups.
-    """
-
-    __slots__ = ("latest", "revision")
-
-    def __init__(self, events: list[dict]):
-        self.latest: dict[str, dict] = {}
-        self.revision: dict[str, int] = {}
-        for event in events:
-            item_id = event.get("item_id")
-            if item_id is None:
-                continue
-            self.latest[item_id] = event
-            if "decision_revision" in event:
-                self.revision[item_id] = int(event["decision_revision"])
-
-
-def index_events(events: list[dict]) -> EventIndex:
-    return EventIndex(events)
-
-
-def _latest(events: list[dict], item_id: str, index: EventIndex | None = None) -> dict | None:
-    return (index or EventIndex(events)).latest.get(item_id)
-
-
-def _active_revision(events: list[dict], item_id: str, index: EventIndex | None = None) -> int:
-    """The decision revision ``save_decisions`` expects next for ``item_id``."""
-    return (index or EventIndex(events)).revision.get(item_id, 0)
-
-
-def _current_decision(event: dict | None, item, stale_ids: set[str]) -> bool:
-    """A live decision bound to the item's present revision and digest."""
-    return bool(
-        event
-        and event.get("kind") != "withdrawal"
-        and event.get("decision_revision") is not None
-        and event.get("item_revision") == item.revision
-        and event.get("review_digest") == item.review_digest
-        and item.item_id not in stale_ids
-    )
 
 
 def _signature(item) -> tuple:
