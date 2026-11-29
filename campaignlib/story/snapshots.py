@@ -19,6 +19,7 @@ from .records import (
 )
 
 VERSION = 1
+DECISION_VERSION = 2
 
 
 def yaml_bytes(data: object) -> bytes:
@@ -83,7 +84,12 @@ def writer_lock(directory: Path):
 
 
 def save_snapshot(
-    output: Path, report: dict, records: list[dict], passages: dict[str, bytes]
+    output: Path,
+    report: dict,
+    records: list[dict],
+    passages: dict[str, bytes],
+    *,
+    decision_state: dict | None = None,
 ) -> dict:
     campaign = report["campaign"]
     validate_records(records, campaign)
@@ -105,7 +111,20 @@ def save_snapshot(
         "preview_id": report["preview_id"],
         "files": {name: digest(data) for name, data in files.items()},
     }
+    if decision_state is not None:
+        manifest["version"] = DECISION_VERSION
+        manifest["decision_state"] = decision_state
     manifest["snapshot_id"] = fingerprint(manifest)
+    if decision_state is not None:
+        # New generations live in the store by content ID. A prior interrupted
+        # writer may have durably staged the exact same verified generation.
+        output = output / manifest["snapshot_id"]
+        if output.exists():
+            if load_snapshot(output)[0] != manifest:
+                raise StoryMigrationError(
+                    "Prepared generation does not match its content ID"
+                )
+            return manifest
     with stage_output(output) as staging:
         for name, data in files.items():
             write_durable(staging / name, data)
@@ -118,8 +137,26 @@ def load_snapshot(root: Path) -> tuple[dict, list[dict], dict[str, bytes]]:
     try:
         manifest = mapping((root / "manifest.yaml").read_bytes())
         identity = manifest.pop("snapshot_id")
-        if manifest["version"] != VERSION or fingerprint(manifest) != identity:
+        if (
+            manifest["version"] not in {VERSION, DECISION_VERSION}
+            or fingerprint(manifest) != identity
+        ):
             raise StoryMigrationError("Snapshot manifest version or integrity mismatch")
+        if manifest["version"] == DECISION_VERSION:
+            state = manifest.get("decision_state")
+            if not isinstance(state, dict) or set(state) != {
+                "revision",
+                "receipts",
+                "reviewed_bundle_sha256",
+            }:
+                raise StoryMigrationError("Invalid decision state in generation")
+            stable_id(state["revision"])
+            if not isinstance(state["receipts"], dict):
+                raise StoryMigrationError("Invalid receipt inventory")
+        elif "decision_state" in manifest:
+            raise StoryMigrationError(
+                "Decision state requires the decision generation format"
+            )
         campaign = stable_id(manifest["campaign"])
         data = {}
         for name, expected in manifest["files"].items():

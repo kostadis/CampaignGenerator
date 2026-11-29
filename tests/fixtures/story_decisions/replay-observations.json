@@ -1,0 +1,46 @@
+{
+  "operation_id": "ch62-a7",
+  "measurement": {
+    "scope": "A7 recorded-verdict replay, question preview through view delivery",
+    "gm_questions_represented": 1,
+    "live_gm_questions": 0,
+    "model_directed_path_reads": 0,
+    "model_directed_path_writes": 0,
+    "cli_calls_through_delivery": 5,
+    "elapsed_seconds_through_delivery": 1.843,
+    "model_tokens": null,
+    "campaigngenerator_internal_file_io": "not instrumented",
+    "scratch_fixture_verdict_writes": 1,
+    "output_differences": 0,
+    "historical_output_comparisons": 7,
+    "synthetic_exact_text_and_review_checks": "passed"
+  },
+  "verification": {
+    "updated_declared_uses": 6,
+    "approved_prose_sha256": "4c3980f0e8596dd73fca2e1bf1018da0ff60cfa77c486f2e204e3fbd0befaa5a",
+    "open_prose_reviews": 1,
+    "committed_new_generations": 1,
+    "committed_receipts": 1,
+    "fresh_process_retry_returns_original_receipt": true,
+    "retry_changes_no_campaign_or_view_bytes": true,
+    "fresh_view_rebuild_matches": true
+  },
+  "cli_calls": {
+    "setup": [
+      "migration preview",
+      "migration prepare",
+      "decision init"
+    ],
+    "through_delivery": [
+      "preview",
+      "verdict",
+      "apply",
+      "rebuild",
+      "status"
+    ],
+    "post_delivery_verification": [
+      "apply",
+      "rebuild"
+    ]
+  }
+}
