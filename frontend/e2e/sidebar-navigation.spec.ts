@@ -116,7 +116,7 @@ const PATHS = [
 const UNCHANGED_GROUPS: Record<string, string[]> = {
   'SESSION WORKFLOW': ['① Session Config', '② Session Doc Editor', '③ Narration Wiki'],
   PREP: ['Session Prep', 'NPC Table', 'Query Summaries', 'Connection Graph'],
-  SETUP: ['Players', 'D&D Sheet', 'Make Tracking'],
+  SETUP: ['Players', 'D&D Sheet', 'Make Tracking', 'Story Migration'],
   INTEGRATIONS: ['Scabard Sync'],
 }
 

@@ -1,0 +1,2 @@
+- Deadline closes at the retreat.
+- Deadline closes at the Undying Temple.

@@ -1,0 +1,132 @@
+campaign: hillsfar
+sources:
+- id: maerimydra.mother.1
+  kind: move
+  path: move.md
+  selector: '| maerimydra.mother.1 |'
+  source_revision: af65f03244a32cce7b65533df4ee24f81967590d
+  source_locator: 'Hillsfar/docs/arcs/sandboxes/maerimydra-moves.md :: Actor moves
+    table'
+- id: heist-window
+  kind: ruling
+  path: prep.md
+  selector: '| Window closes at the retreat'
+  source_revision: af65f03244a32cce7b65533df4ee24f81967590d
+  source_locator: 'Hillsfar/docs/arcs/the-soulcoin-ledger.md :: | Window closes at
+    the retreat'
+- id: heist-if-nobody-intervenes
+  kind: view
+  path: ledger.md
+  selector: '- The heist never happens.'
+  source_revision: af65f03244a32cce7b65533df4ee24f81967590d
+  source_locator: 'Hillsfar/docs/arcs/the-soulcoin-ledger.md :: - The heist never
+    happens.'
+  dependencies:
+  - heist-window
+- id: heist-deadline-beat
+  kind: view
+  path: ledger.md
+  selector: '| Window closes at the retreat'
+  source_revision: af65f03244a32cce7b65533df4ee24f81967590d
+  source_locator: 'Hillsfar/docs/arcs/the-soulcoin-ledger.md :: | Window closes at
+    the retreat'
+  dependencies:
+  - heist-window
+- id: heist-clock
+  kind: view
+  path: ledger.md
+  selector: '| The heist window |'
+  source_revision: af65f03244a32cce7b65533df4ee24f81967590d
+  source_locator: 'Hillsfar/docs/arcs/the-soulcoin-ledger.md :: | The heist window
+    |'
+  dependencies:
+  - heist-window
+- id: heist-vraxen-roster
+  kind: view
+  path: sandbox.md
+  selector: '| **Vraxen and the Spire** |'
+  source_revision: af65f03244a32cce7b65533df4ee24f81967590d
+  source_locator: 'Hillsfar/docs/arcs/sandboxes/maerimydra.md :: | **Vraxen and the
+    Spire** |'
+  dependencies:
+  - heist-window
+- id: heist-sandbox-arc
+  kind: view
+  path: sandbox.md
+  selector: '- [The Soulcoin Ledger]'
+  source_revision: af65f03244a32cce7b65533df4ee24f81967590d
+  source_locator: 'Hillsfar/docs/arcs/sandboxes/maerimydra.md :: - [The Soulcoin Ledger]'
+  dependencies:
+  - heist-window
+- id: heist-audit-clock
+  kind: view
+  path: audit.md
+  selector: 3. **Part 5** ends in the scripted retreat.
+  source_revision: af65f03244a32cce7b65533df4ee24f81967590d
+  source_locator: 'Hillsfar/notes/maerimydra_the_audit.md :: 3. **Part 5** ends in
+    the scripted retreat.'
+  dependencies:
+  - heist-window
+- id: heist-approved-passage
+  kind: passage
+  path: approved-passage.md
+  selector: null
+  source_revision: 518f86f69350c3459f6e392cd8037614df29217b
+  source_locator: tests/fixtures/hillsfar_prep_replay/heist_window/before/approved-passage.md
+  dependencies:
+  - heist-window
+  approval:
+    reference: 'Synthetic fixture approval for #678'
+    sha256: 4c3980f0e8596dd73fca2e1bf1018da0ff60cfa77c486f2e204e3fbd0befaa5a
+  approved_against:
+    heist-window: retreat
+- id: example-undated-clock
+  kind: clock
+  path: clock.yaml
+  selector: '{'
+  source_revision: fixture-679-v1
+  source_locator: 'Synthetic typed legacy sample for #679'
+- id: example-calendar-span
+  kind: calendar
+  path: calendar.yaml
+  selector: '{'
+  source_revision: fixture-679-v1
+  source_locator: 'Synthetic typed legacy sample for #679'
+- id: example-uncertain-knowledge
+  kind: knowledge
+  path: knowledge.yaml
+  selector: '{'
+  source_revision: fixture-679-v1
+  source_locator: 'Synthetic typed legacy sample for #679'
+- id: example-heard-signal
+  kind: evidence
+  path: evidence.yaml
+  selector: '{'
+  source_revision: fixture-679-v1
+  source_locator: 'Synthetic typed legacy sample for #679'
+- id: example-played-signal
+  kind: outcome
+  path: outcome.yaml
+  selector: '{'
+  source_revision: fixture-679-v1
+  source_locator: 'Synthetic typed legacy sample for #679'
+- id: example-resolved-import-review
+  kind: review
+  path: review.yaml
+  selector: '{'
+  source_revision: fixture-679-v1
+  source_locator: 'Synthetic typed legacy sample for #679'
+- path: conflicting-deadlines.md
+  kind: ruling
+  selector: '- Deadline closes at the'
+  id: ambiguous-deadline
+- path: unsupported-calendar.md
+  kind: calendar
+  selector: null
+  id: unsupported-calendar
+- path: unknown-passage.md
+  kind: passage
+  selector: null
+  id: heist-unknown-passage
+  dependencies:
+  - heist-window
