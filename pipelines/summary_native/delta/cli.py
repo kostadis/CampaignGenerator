@@ -29,6 +29,7 @@ LEAVES: tuple[str, ...] = (
     "plan", "sources", "baseline status", "baseline adopt", "census",
     "associate propose", "associate decide",
     "npc draft", "npc verify", "npc attest", "npc publish",
+    "npc destination", "npc status", "npc retry",
     "grounding propose", "grounding decide", "grounding check", "grounding preview", "grounding apply",
     "run status", "run resume", "receipt",
     "review show", "review handoff", "transfer verify", "transfer bind",
@@ -112,6 +113,13 @@ def _extras(leaf: str, p: argparse.ArgumentParser) -> None:
         p.add_argument("--member", action="append", default=None, metavar="SUBJECT",
                        help="a member to publish; repeatable and explicit (there is no 'all')")
         p.add_argument("--preview-sha", default=None, metavar="SHA")
+    elif leaf == "npc destination":
+        p.add_argument("--remote", default=None, metavar="ALIAS")
+        p.add_argument("--branch-ref", default=None, metavar="REFS/HEADS/BRANCH")
+    elif leaf in ("npc status", "npc retry"):
+        if leaf == "npc status":
+            _plan_id(p)
+        p.add_argument("--request-id", default=None, metavar="ID")
     elif leaf == "grounding preview":
         _plan_id(p)
         p.add_argument("--review", default=None, metavar="ID",

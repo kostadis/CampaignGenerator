@@ -43,7 +43,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Iterable
+from typing import Callable, Iterable, Mapping
 
 from campaignlib.util import atomic_write_text
 from pipelines.summary_native import npc_authored, npc_compose, npc_slug, schema
@@ -380,8 +380,20 @@ def _range_name(npc_range_dir: Path) -> str:
     return Path(npc_range_dir).name
 
 
+def _decode_text(data: bytes) -> str:
+    return data.decode().replace("\r\n", "\n").replace("\r", "\n")
+
+
+def reviewed_gm_body(composition: bytes) -> str | None:
+    """Render the body from exact GM composition bytes using existing publication rules."""
+    text = _decode_text(composition)
+    m = _GM_HEADER_RE.match(text)
+    return rewrite_manual_citations(text[m.end():]) if m is not None else None
+
+
 def _plan_summary_native(root: Path, npc_range_dir: Path, stem: str, subject: str, item: PublishItem,
-                         signoff_checker: Callable[[Path, str], "bool | SignoffFreshness"]) -> None:
+                         signoff_checker: Callable[[Path, str], "bool | SignoffFreshness"],
+                         verification: Mapping[str, str | None] | None = None) -> None:
     gm_path = Path(npc_range_dir) / npc_compose.GM_DIR / f"{stem}.md"
     text = gm_path.read_text(encoding="utf-8")
     m = _GM_HEADER_RE.match(text)
@@ -409,7 +421,7 @@ def _plan_summary_native(root: Path, npc_range_dir: Path, stem: str, subject: st
                         "run `summary_native npc-compose` and recheck it")
         item.custody_changed = [{"path": shown, "state": "changed"}]
         return
-    verdict = read_verdict(npc_range_dir, stem)
+    verdict = read_verdict(npc_range_dir, stem) if verification is None else verification.get(subject)
     if verdict != "pass":
         why = "verification failed" if verdict == "fail" else "not verified"
         report = schema.display_path(Path(npc_range_dir) / npc_compose.DRAFT_DIR / f"{stem}.verify.md", root)
@@ -473,13 +485,19 @@ def _handbuilt_files(root: Path) -> dict[str, Path]:
 
 
 def _target_check(root: Path, target: Path, slug: str, log: dict[str, dict], item: PublishItem,
-                  force: bool) -> None:
+                  force: bool, read_target: Callable[[Path], bytes | None] | None = None) -> None:
     """Refuse (or note a forced override of) a foreign or hand-edited target."""
-    if not target.is_file():
-        return
     shown = schema.display_path(target, root)
     try:
-        existing = target.read_text(encoding="utf-8")
+        if read_target is None:
+            if not target.is_file():
+                return
+            existing = target.read_text(encoding="utf-8")
+        else:
+            data = read_target(target)
+            if data is None:
+                return
+            existing = _decode_text(data)
     except (OSError, UnicodeDecodeError):
         existing = ""
     actual, in_header = published_body_sha(existing)
@@ -516,6 +534,9 @@ def plan_publish(
     registry_npcs: Iterable[str] = (),
     dependency_graph=None,
     current_digests=None,
+    verification: Mapping[str, str | None] | None = None,
+    published_log: dict[str, dict] | None = None,
+    read_target: Callable[[Path], bytes | None] | None = None,
     _signoff_checker: Callable[[Path, str], bool] | None = None,
 ) -> list[PublishItem]:
     """Resolve the selection into one ``PublishItem`` per NPC (refusal or ready to write).
@@ -545,7 +566,7 @@ def plan_publish(
         raise PublishRefusal("no selection: give --name NAME, --all or --authored-all (publishing is always explicit)")
     if source is not None and source not in SOURCES:
         raise PublishRefusal(f"--source must be one of {', '.join(SOURCES)}")
-    log = read_publish_log(root, npc_range_dir.parent)
+    log = read_publish_log(root, npc_range_dir.parent) if published_log is None else published_log
     known = npc_compose.known_npcs(npc_range_dir)  # {stem: subject}
     by_name = {subject.casefold(): stem for stem, subject in known.items()}
     gm_exists = lambda stem: (npc_range_dir / npc_compose.GM_DIR / f"{stem}.md").is_file()  # noqa: E731
@@ -608,9 +629,9 @@ def plan_publish(
             if stem is None or not gm_exists(stem):
                 item.refusal = f"no GM dossier in {_range_name(npc_range_dir)}; run `summary_native npc-draft`"
                 continue
-            _plan_summary_native(root, npc_range_dir, stem, display, item, signoff_checker)
+            _plan_summary_native(root, npc_range_dir, stem, display, item, signoff_checker, verification)
         if item.refusal is None:
-            _target_check(root, item.target, slug, log, item, force)
+            _target_check(root, item.target, slug, log, item, force, read_target)
     return items
 
 
@@ -654,6 +675,41 @@ def _read_json(path: Path) -> dict | None:
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def publication_entry(item: PublishItem, stamp: str) -> dict:
+    """The ordinary publish log entry for a fully validated NPC plan item."""
+    return {
+        "source": item.source, "range": item.facts.range, "run": item.facts.run,
+        "published_sha256": sha256_text(item.body), "published_at": stamp,
+    }
+
+
+def publication_receipt(item: PublishItem, stamp: str, outcome: str, reason: str | None, **extra) -> dict:
+    """The existing ordinary NPC member receipt, independent of storage."""
+    facts = item.facts
+    receipt = {
+        "slug": item.slug, "name": item.name, "outcome": outcome, "reason": reason,
+        "source": item.source, "range": facts.range if facts else None, "run": facts.run if facts else None,
+        "draft_sha256": facts.draft_sha if facts else item.draft_sha256,
+        "body_sha256": sha256_text(item.body) if item.body is not None else item.candidate_body_sha256,
+        "intent_id": None, "reconciled": False, "at": stamp,
+    }
+    if item.custody_changed:
+        receipt["custody_changed"] = item.custody_changed
+    return {**receipt, **extra}
+
+
+def prepare_member_publication(item: PublishItem, stamp: str) -> tuple[bytes, dict, bytes]:
+    """Render the already approved target, log entry and ordinary receipt."""
+    entry = publication_entry(item, stamp)
+    digest = entry["published_sha256"]
+    rendered = render_published(item.source, item.body, item.facts).encode()
+    receipt = publication_receipt(
+        item, stamp, "published", None, intent_id=f"{item.slug}-{digest[:12]}-{stamp}",
+        target_sha256=digest, log_sha256=sha256_text(_dumps(entry)),
+    )
+    return rendered, entry, _dumps(receipt).encode()
 
 
 def reconcile(root: Path, npc_range_dir: Path, receipt_dir: Path, *,
@@ -761,16 +817,7 @@ def publish(
         def receipt_for(it: PublishItem, outcome: str, reason: str | None, **extra) -> dict | None:
             if receipt_dir is None:
                 return None
-            facts = it.facts
-            rec = {"slug": it.slug, "name": it.name, "outcome": outcome, "reason": reason,
-                   "source": it.source, "range": facts.range if facts else None,
-                   "run": facts.run if facts else None,
-                   "draft_sha256": facts.draft_sha if facts else it.draft_sha256,
-                   "body_sha256": sha256_text(it.body) if it.body is not None else it.candidate_body_sha256,
-                   "intent_id": None, "reconciled": False, "at": clock().isoformat(timespec="seconds")}
-            if it.custody_changed:
-                rec["custody_changed"] = it.custody_changed
-            rec.update(extra)
+            rec = publication_receipt(it, clock().isoformat(timespec="seconds"), outcome, reason, **extra)
             _put_revisioned(receipt_dir, _receipt_path(receipt_dir, it.slug), _dumps(rec))
             return rec
 
@@ -782,13 +829,7 @@ def publish(
             try:
                 text = render_published(it.source, it.body, it.facts)
                 stamp = clock().isoformat(timespec="seconds")
-                entry = {
-                    "source": it.source,
-                    "range": it.facts.range,
-                    "run": it.facts.run,
-                    "published_sha256": sha256_text(it.body),
-                    "published_at": stamp,
-                }
+                entry = publication_entry(it, stamp)
                 intent_id = f"{it.slug}-{entry['published_sha256'][:12]}-{stamp}"
                 if (receipt_dir is not None and it.target.is_file()
                         and it.target.read_text(encoding="utf-8") == text

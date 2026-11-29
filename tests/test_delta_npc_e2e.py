@@ -11,10 +11,13 @@ import json
 
 import pytest
 
-from _delta_npc_support import (handoff_only, BRANNOC_MODEL, CANARY, FakeModel, census_for, copy_fixture, install_fake, make_plan,
-                                sign_drafts)
+from _delta_npc_support import (
+    BRANNOC_MODEL, CANARY, FakeModel, copy_fixture, git, handoff_only, install_fake, publication_branch, sign_drafts,
+)
+from _delta_us2 import M
 from pipelines.summary_native import cli as sn_cli
-from pipelines.summary_native import npc_publish
+from pipelines.summary_native.delta import plan as dplan
+from pipelines.summary_native.delta.publication_remote import PublicationRemote
 
 SELLA_MODEL = """## Identity
 
@@ -51,6 +54,16 @@ def run(argv, capsys):
     rc = sn_cli.main(argv)
     out = capsys.readouterr()
     return rc, out.out, out.err
+
+
+def make_plan(root, chapters=("003-the-new-fire.md",), *, stop="plan"):
+    campaign_id, _ = publication_branch(root, root.parent / "publish.git")
+    plan = dplan.create_plan(
+        campaign_identity=campaign_id, products=["npc"], stopping_point=stop,
+        source_paths=[root / "docs/summaries" / chapter for chapter in chapters], campaign_root=root, models=M,
+    )
+    dplan.save_plan(plan, dplan.plans_dir(root))
+    return plan
 
 
 def delta(root, plan, *tail):
@@ -188,7 +201,7 @@ def test_mixed_horizons_keep_each_subjects_own_history(tmp_path, monkeypatch, ca
     assert {log[s]["range"] for s in ("brannoc-ironvein", "envoy-sella-marr", "tobin-fenwick")} == {"ch001-003"}
 
 
-def test_a_member_without_a_current_signoff_is_held_and_the_run_is_partial(tmp_path, monkeypatch, capsys):
+def test_a_member_without_a_current_signoff_blocks_the_whole_publication(tmp_path, monkeypatch, capsys):
     root = copy_fixture(tmp_path)
     plan = make_plan(root)
     census_cli(root, plan, capsys)
@@ -196,10 +209,13 @@ def test_a_member_without_a_current_signoff_is_held_and_the_run_is_partial(tmp_p
     assert draft_cli(root, plan, capsys)[0] == 0
     rd = root / "docs/npcs/summary_native/ch001-003"
     sign_drafts(root, rd, {"npc_brannoc_ironvein": "Brannoc Ironvein"}, capsys)  # Tobin is never signed
+    target = root / "docs/npcs/brannoc-ironvein.md"
+    before = target.read_bytes()
     rc, out, _ = publish_cli(root, plan, ["Brannoc Ironvein", "Tobin Fenwick"], capsys)
-    assert rc == 4
+    assert rc == 1
     outcomes = {m["subject"]: m["outcome"] for m in json.loads(out)["members"]}
-    assert outcomes == {"Brannoc Ironvein": "published", "Tobin Fenwick": "held"}
+    assert outcomes == {"Brannoc Ironvein": "held", "Tobin Fenwick": "held"}
+    assert target.read_bytes() == before
     assert not (root / "docs/npcs/tobin-fenwick.md").exists()
 
 
@@ -212,7 +228,44 @@ def test_publish_refuses_no_members_and_a_stale_preview(tmp_path, monkeypatch, c
     handoff_only(root, capsys, plan)  # setup: the review binding publication requires
     rc, _o, err = run(["delta", "npc", "publish", "--campaign-dir", str(root), "--plan", plan.plan_id], capsys)
     assert rc == 2 and "no 'all'" in err
-    rc, _o, err = run(["delta", "npc", "publish", "--campaign-dir", str(root), "--plan", plan.plan_id,
+    rc, out, err = run(["delta", "npc", "publish", "--campaign-dir", str(root), "--plan", plan.plan_id,
                        "--member", "Tobin Fenwick", "--preview-sha", "0" * 64], capsys)
-    assert rc == 3 and "stale" in err
+    assert rc == 3 and "stale" in out + err
     assert not (root / "docs/npcs/tobin-fenwick.md").exists()
+
+
+def test_direct_cli_and_resume_refuse_a_stale_explicit_preview(tmp_path, monkeypatch, capsys):
+    root = copy_fixture(tmp_path)
+    plan = make_plan(root, stop="apply")
+    fake = install_fake(monkeypatch)
+    resume = ["delta", "run", "resume", "--campaign-dir", str(root), "--plan", plan.plan_id, "--json"]
+    status, _, _ = run(resume, capsys)
+    assert status == 4  # drafted and verified, waiting for the GM's explicit selection and approvals
+    assert len(fake.prompts) == 2
+    rng = root / "docs/npcs/summary_native/ch001-003"
+    sign_drafts(root, rng, {"npc_tobin_fenwick": "Tobin Fenwick"}, capsys)
+    direct = ["npc-publish", "--config", str(root / "config/config.yaml"), "--plan", plan.plan_id,
+              "--name", "Tobin Fenwick"]
+    preview = ["delta", "npc", "publish", "--campaign-dir", str(root), "--plan", plan.plan_id,
+               "--member", "Tobin Fenwick", "--json"]
+    code, out, err = run(preview, capsys)
+    assert code == 0, err
+    digest = json.loads(out)["preview_sha256"]
+    remote = PublicationRemote.load(root)
+    head = remote.fetch_head()
+    source = "docs/summaries/003-the-new-fire.md"
+    changed_source = (root / source).read_bytes() + b"\nA source edit after preview.\n"
+    changed = remote.create_candidate(head, {source: changed_source}, allowed_paths={source}, message="Change source")
+    remote.push_candidate(head, changed)
+    target = root / "docs/npcs/tobin-fenwick.md"
+    direct_code, direct_out, direct_err = run([*direct, "--preview-sha", digest], capsys)
+    assert direct_code == 3, (direct_out, direct_err)
+    assert "stale" in direct_out + direct_err
+    code, _, _ = run([*direct, "--preview-sha", digest, "--force"], capsys)
+    assert code != 0
+    code, result, err = run(resume, capsys)
+    assert code == 3, (result, err)
+    assert json.loads(result)["status"] == "stale"
+    assert not target.exists()
+    assert git(root.parent / "publish.git", "rev-parse", "refs/heads/published") == changed
+    assert len(fake.prompts) == 2

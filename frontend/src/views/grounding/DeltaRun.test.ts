@@ -17,27 +17,52 @@ const STAGES = [
 
 interface Call { url: string; method: string; body: any }
 
-function stub(status: any = { status: 'running', stages: STAGES, members: [] }) {
+const DESTINATION = {
+  endpoint: 'https://example.invalid/campaign.git',
+  campaign_id: 'uuid-1',
+  campaign_prefix: 'campaigns/Featured',
+  branch_ref: 'refs/heads/main',
+  remote_alias: 'origin',
+}
+const CONFIRMED = {
+  publication_status: 'confirmed', request_id: 'request-1',
+  remote_revision: 'commit-2', receipt_refs: ['receipts/brannoc.json'],
+}
+
+function stub(status: any = { status: 'running', stages: STAGES, members: [] },
+              publication: { result?: Record<string, unknown>; code?: number; requests?: unknown[] } = {}) {
   const calls: Call[] = []
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     const call = { url, method: init?.method ?? 'GET', body: init?.body ? JSON.parse(String(init.body)) : undefined }
     calls.push(call)
     let payload: any = {}
     if (url.includes('/chapters')) payload = CHAPTERS
+    else if (url.includes('/npc/publication/status')) payload = { requests: publication.requests ?? [] }
     else if (url.endsWith('/status')) payload = status
     else if (url.endsWith('/plans') && call.method === 'POST') payload = { plan_id: 'p1' }
     else if (url.endsWith('/npc/publish/preview')) {
-      payload = { plan_id: 'p1', preview_sha256: 'sha-preview-1', members: [{ subject: 'Brannoc', slug: 'brannoc' }] }
+      payload = {
+        plan_id: 'p1', preview_sha256: 'sha-preview-1', members: [{ subject: 'Brannoc', slug: 'brannoc' }],
+        destination: DESTINATION, baseline: { revision: 'commit-1' },
+      }
     } else if (url.endsWith('/npc/publish')) {
-      return new Response('event: line\ndata: "published"\n\nevent: exit\ndata: 0\n\n') as Response
+      const code = publication.code ?? 200
+      return new Response(JSON.stringify(publication.result ?? CONFIRMED), { status: code })
+    } else if (url.endsWith('/retry')) {
+      payload = { ...CONFIRMED, local_reconciliation_pending: true }
+    } else if (url.endsWith('/npc/destination')) {
+      payload = {
+        destination: DESTINATION, baseline: { revision: 'commit-1' }, designated: false,
+        next_action: 'Commit the designation to the publication branch with Git.',
+      }
     }
     return { ok: true, status: 200, json: async () => payload, text: async () => JSON.stringify(payload) } as Response
   }))
   return calls
 }
 
-async function mountWithPlan(status?: any) {
-  const calls = stub(status)
+async function mountWithPlan(status?: any, publication?: Parameters<typeof stub>[1]) {
+  const calls = stub(status, publication)
   const w = mount(DeltaRun)
   await w.get('[data-testid=plan-id]').setValue('p1')
   await w.get('[data-testid=plan-id]').trigger('change')
@@ -195,11 +220,64 @@ describe('DeltaRun', () => {
     const pv = calls.find(c => c.url.endsWith('/npc/publish/preview'))!
     expect(pv.body).toEqual({ members: ['Brannoc'] })
     expect(w.get('[data-testid=npc-preview-sha]').text()).toBe('sha-preview-1')
+    expect(w.get('[data-testid=npc-preview-destination]').text()).toContain('refs/heads/main')
+    expect(w.get('[data-testid=npc-preview-detail]').text()).toContain('Campaign directory campaigns/Featured')
+    expect(w.get('[data-testid=npc-preview-baseline]').text()).toBe('commit-1')
 
     await w.get('[data-testid=npc-publish]').trigger('click')
     await flushPromises()
     const pub = calls.find(c => c.url.endsWith('/npc/publish'))!
     expect(pub.body).toEqual({ members: ['Brannoc'], preview_sha: 'sha-preview-1' })
+    expect(w.get('[data-testid=npc-publication-result]').text()).toContain('receipts/brannoc.json')
+  })
+
+  it('shows the rejected preview with the winning receipt and affected inputs', async () => {
+    const { w } = await mountWithPlan(undefined, {
+      code: 409,
+      result: { publication_status: 'stale', intervening_receipt: 'winner.json', affected_inputs: ['npc target'] },
+    })
+    await w.get('[data-testid=member-input]').setValue('Brannoc')
+    await w.get('[data-testid=member-input]').trigger('keyup.enter')
+    await w.get('[data-testid=npc-preview]').trigger('click')
+    await flushPromises()
+    await w.get('[data-testid=npc-publish]').trigger('click')
+    await flushPromises()
+    const result = w.get('[data-testid=npc-publication-result]').text()
+    expect(result).toContain('Publication conflict')
+    expect(result).toContain('winner.json')
+    expect(result).toContain('npc target')
+    expect(w.find('[data-testid=npc-retry]').exists()).toBe(false)
+  })
+
+  it('discovers an unconfirmed request and distinguishes confirmed remote receipt from local reconciliation', async () => {
+    const { w, calls } = await mountWithPlan(undefined, { requests: [
+      { publication_status: 'unconfirmed', request_id: 'request-1' },
+    ] })
+    await w.get('[data-testid=npc-status]').trigger('click')
+    await flushPromises()
+    expect(calls.some(c => c.url.endsWith('/npc/publication/status?plan=p1'))).toBe(true)
+    expect(w.get('[data-testid=npc-publication-result]').text()).toContain('Remote publication unconfirmed')
+    await w.get('[data-testid=npc-retry]').trigger('click')
+    await flushPromises()
+    expect(calls.some(c => c.url.endsWith('/npc/publication/request-1/retry'))).toBe(true)
+    const result = w.get('[data-testid=npc-publication-result]').text()
+    expect(result).toContain('Remote publication confirmed')
+    expect(result).toContain('receipts/brannoc.json')
+    expect(result).toContain('Local reconciliation pending')
+  })
+
+  it('shows the Git adoption step before a locally designated branch can publish', async () => {
+    const calls = stub()
+    const w = mount(DeltaRun)
+    await w.get('[data-testid=npc-remote]').setValue('origin')
+    await w.get('[data-testid=npc-branch-ref]').setValue('refs/heads/main')
+    await w.get('[data-testid=npc-designate]').trigger('submit')
+    // Vue's submit handler sits on the form.
+    await flushPromises()
+    const req = calls.find(c => c.url.endsWith('/npc/destination'))
+    expect(req).toMatchObject({ method: 'POST', body: { remote: 'origin', branch_ref: 'refs/heads/main' } })
+    expect(w.get('[data-testid=npc-destination]').text()).toContain('Commit the designation')
+    expect(w.get('[data-testid=npc-destination]').text()).toContain('Campaign directory campaigns/Featured')
   })
 
   it('changing the member list discards the previewed digest', async () => {

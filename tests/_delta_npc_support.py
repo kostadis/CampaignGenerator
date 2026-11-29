@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 from _delta_us2 import copy_fixture, make_plan  # noqa: F401
@@ -101,6 +102,36 @@ def install_fake(monkeypatch, fake: FakeModel | None = None) -> FakeModel:
 def census_for(root: Path, plan):
     census_mod.run_census(root, plan)
     return census_mod.load_census(root, plan.plan_id)
+
+
+def git_bytes(root: Path, *args: str) -> bytes:
+    return subprocess.check_output(["git", "-C", str(root), *args])
+
+
+def git(root: Path, *args: str) -> str:
+    return git_bytes(root, *args).decode().strip()
+
+
+def publication_branch(root: Path, remote: Path, branch: str = "published") -> tuple[str, str]:
+    """Create a disposable shared branch with the existing campaign's committed publication lineage."""
+    from pipelines.summary_native.delta.publication_remote import DESTINATION_REL, configure_destination
+    from pipelines.summary_native.review.store import initialize_campaign
+
+    initialize_ledger(root, AuthorityLedger(version=2, campaign="delta-fixture", revision=1), actor="test")
+    identity = initialize_campaign(root)
+    git(root, "init", "--quiet", "-b", branch)
+    git(root, "config", "user.name", "NPC Publisher")
+    git(root, "config", "user.email", "npc@example.test")
+    git(root, "add", "config", "docs")
+    git(root, "commit", "--quiet", "-m", "Published NPC baseline")
+    git(root, "clone", "--quiet", "--bare", str(root), str(remote))
+    git(root, "remote", "add", "origin", str(remote))
+    branch_ref = f"refs/heads/{branch}"
+    configure_destination(root, remote_alias="origin", branch_ref=branch_ref)
+    git(root, "add", DESTINATION_REL)
+    git(root, "commit", "--quiet", "-m", "Designate the publication branch")
+    git(root, "push", "--quiet", "origin", f"HEAD:{branch_ref}")
+    return str(identity.campaign_id), git(root, "rev-parse", "HEAD")
 
 
 def _sole_plan(root: Path, plan=None):

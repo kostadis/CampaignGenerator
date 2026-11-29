@@ -89,6 +89,7 @@ class RunState(BaseModel):
     stages: list[Stage] = Field(default_factory=list)
     members: list[Member] = Field(default_factory=list)
     counts: Counts = Field(default_factory=Counts)
+    npc_publication: dict | None = None
     #: subjects whose publication a grounding publication requires; a held one blocks it (FR-019)
     grounding_requires: list[str] = Field(default_factory=list)
 
@@ -163,7 +164,7 @@ from typing import Callable, Iterable
 from pipelines.summary_native.scheduler import EndpointState, Scheduler, WorkItem, reconcile_items
 
 from .errors import EXIT_OK, EXIT_PARTIAL, EXIT_RECOVERY, EXIT_REFUSAL, EXIT_STALE, EXIT_USAGE
-from .plan import DELTA_ROOT_REL, DeltaPlan, StoppingPoint, plan_digest
+from .plan import DELTA_ROOT_REL, DeltaPlan, StoppingPoint
 
 #: Internal engine constant, not an input to selection: how many members one dispatch item carries.
 DEFAULT_BATCH_SIZE = 4
@@ -282,12 +283,14 @@ class RunReport:
     ambiguous: list[str] = field(default_factory=list)
     next_action: str = ""
     receipt: str | None = None
+    npc_publication: dict | None = None
 
     def to_dict(self) -> dict:
         return {"plan_id": self.plan_id, "status": self.status.value, "exit_code": self.exit_code,
                 "stages": [vars(s) for s in self.stages], "call_counts": {"model": self.calls_this_run},
                 "reused_stages": self.reused, "recovery_required": self.ambiguous,
-                "next_action": self.next_action, "receipt": self.receipt}
+                "next_action": self.next_action, "receipt": self.receipt,
+                **({"npc_publication": self.npc_publication} if self.npc_publication is not None else {})}
 
 
 def run_stage(root: Path, state: RunState, name: str, digest: str, fn: Callable[[], Iterable[Path]], *,
@@ -401,12 +404,23 @@ def derive_status(state: RunState, plan: DeltaPlan, *, ambiguous: int = 0, stale
       ``awaiting_review``;
     * ``complete`` only when the stopping point is reached for every required member.
     """
-    if stale:
+    publication = state.npc_publication or {}
+    publication_status = publication.get("publication_status")
+    if stale or publication_status == "stale":
         return RunStatus.stale
-    if ambiguous:
+    if (ambiguous or publication_status == "unconfirmed"
+            or publication.get("local_reconciliation_pending")):
         return RunStatus.recovery_required
+    if publication_status == "refused":
+        return RunStatus.awaiting_review
+    # Confirmation validates the saved inputs and can succeed after preparation through a
+    # separate CLI entry point or after a retry, where earlier stages have no run records.
+    effective_stages = [
+        name for name in required_stages(plan)
+        if publication_status != "confirmed" or name not in ("census", "draft", "verify")
+    ]
     late = ("publish", GROUNDING_STAGE)
-    for name in required_stages(plan):
+    for name in effective_stages:
         if name in late:
             continue
         stage = get_stage(state, name)
@@ -420,7 +434,7 @@ def derive_status(state: RunState, plan: DeltaPlan, *, ambiguous: int = 0, stale
         if published:
             return RunStatus.partial
         return RunStatus.failed if outcomes <= {MemberOutcome.failed} else RunStatus.awaiting_review
-    for name in required_stages(plan):
+    for name in effective_stages:
         stage = get_stage(state, name)
         if stage is not None and stage.status is StageStatus.failed:
             return RunStatus.failed
@@ -503,27 +517,6 @@ def _upsert(state: RunState, subject: str, outcome: MemberOutcome, receipt_ref: 
     state.members.append(Member(subject=subject, outcome=outcome, receipt_ref=receipt_ref, reason=reason))
 
 
-def _member_done(root: Path, plan_id: str, state: RunState, slug_of: dict[str, str], subject: str) -> bool:
-    """A recorded publication that is still true on disk: receipt published, target and log agree."""
-    from pipelines.summary_native import npc_publish, schema
-    from . import npc_baseline, npc_update
-
-    rec = next((m for m in state.members if m.subject == subject), None)
-    if rec is None or rec.outcome is not MemberOutcome.published or not rec.receipt_ref:
-        return False
-    slug = slug_of.get(subject)
-    receipt = Path(root) / rec.receipt_ref
-    try:
-        r = json.loads(receipt.read_text(encoding="utf-8"))
-        text = (Path(root) / schema.NPCS_DIR / f"{slug}.md").read_text(encoding="utf-8")
-    except (OSError, ValueError):
-        return False
-    body, _ = npc_publish.published_body_sha(text)
-    log = npc_publish.read_publish_log(Path(root), npc_baseline.npc_root_for(root)).get(slug) or {}
-    return (r.get("outcome") == "published" and body is not None and body == log.get("published_sha256")
-            and body == r.get("target_sha256", body))
-
-
 def advance(campaign_dir: Path | str, plan: DeltaPlan, *, batch_size: int = DEFAULT_BATCH_SIZE,
             force: bool = False, publisher=None, now=None, write_receipt: bool = True) -> RunReport:
     """Continue the run from its last durable stage; reuse compatible completed work by digest.
@@ -548,18 +541,41 @@ def advance(campaign_dir: Path | str, plan: DeltaPlan, *, batch_size: int = DEFA
         if not added[0]:
             state.counts.model_calls += calls[0]
             added[0] = True
-        amb = ambiguous_members(root, plan.plan_id) + ambiguous_activation(root, plan)
+        amb = ([] if state.npc_publication is not None else ambiguous_members(root, plan.plan_id))
+        amb += ambiguous_activation(root, plan)
         state.status = derive_status(state, plan, ambiguous=len(amb), stale=stale)
         if json.dumps(state.model_dump(mode="json"), sort_keys=True) != before:
             save()
         report = RunReport(plan.plan_id, state.status, EXIT_FOR_STATUS[state.status],
                            [StageReport(s.name, s.status.value, s.name in reused) for s in state.stages],
-                           calls[0], reused, amb, _next_action(state, plan, amb))
+                           calls[0], reused, amb, _next_action(state, plan, amb),
+                           npc_publication=state.npc_publication)
         return report
 
     try:
         names = required_stages(plan)
         npc = [n for n in names if n in NPC_STAGES]
+        stored = npc_update.load_stored_preview(root, plan.plan_id) if "publish" in npc else None
+        if "publish" in npc and stored is None and state.npc_publication is not None:
+            raise DeltaRefusal("the saved NPC publication preview is missing; inspect NPC publication status", EXIT_STALE)
+        if stored is not None:
+            reused.extend(s.name for s in state.stages if s.name in ("census", "draft", "verify")
+                          and s.status is StageStatus.succeeded)
+            _confirm_saved_publication(root, plan, state, stored, reused, now)
+            publication = state.npc_publication
+            assert publication is not None
+            if publication["publication_status"] != "confirmed" or publication["local_reconciliation_pending"]:
+                report = finish()
+                if publication["publication_status"] != "confirmed":
+                    report.exit_code = publication["exit_code"]
+                return report
+            try:
+                completed_census = census_mod.load_census(root, plan.plan_id)
+            except (DeltaRefusal, ValueError, OSError):
+                pass  # Existing remote receipt stays confirmed if local preparation files are unavailable.
+            else:
+                _record_mentions(root, plan, state, completed_census)
+            npc = []
         slug_of: dict[str, str] = {}
         census_file = census_mod.census_path(root, plan.plan_id)
         rulings = root / census_mod.RULINGS_REL
@@ -576,20 +592,7 @@ def advance(campaign_dir: Path | str, plan: DeltaPlan, *, batch_size: int = DEFA
                          save=save, force=force):
                 reused.append("census")
             census = census_mod.load_census(root, plan.plan_id)
-            from . import attest as attest_mod
-
-            for e in census.entries:
-                if e.disposition != "mentioned_unchanged":
-                    continue
-                # FR-013 / #585: "unchanged" is the GM's attestation, never an inference from a passing mention.
-                # It must name the dossier's CURRENT published sha and carry this plan's sources.
-                rec = attest_mod.covering_attestation(root, e.subject, plan)
-                if rec is not None:
-                    _upsert(state, e.subject, MemberOutcome.unchanged, None, f"attested {rec['id']}")
-                else:
-                    _upsert(state, e.subject, MemberOutcome.held, None,
-                            "needs attestation: run `summary_native delta npc attest "
-                            f"{e.subject!r} --plan {plan.plan_id} --publication <published sha256> --reason ...`")
+            _record_mentions(root, plan, state, census)
             census_sha = sha_file(census_file)
 
             if "draft" in npc:
@@ -633,7 +636,15 @@ def advance(campaign_dir: Path | str, plan: DeltaPlan, *, batch_size: int = DEFA
                     run_stage(root, state, "verify", digest_of("verify", []), lambda: [], save=save, force=force)
 
                 if "publish" in npc:
-                    _publish(root, plan, state, members, slug_of, batch_size, save, reused, force, now)
+                    if not members:
+                        run_stage(root, state, "publish", digest_of("publish", []), lambda: [],
+                                  save=save, force=force)
+                    else:
+                        for member in members:
+                            _upsert(state, member.subject, MemberOutcome.held, reason=(
+                                "Preview the explicit selection with `delta npc publish --plan "
+                                f"{plan.plan_id} --member NAME`."
+                            ))
 
         if GROUNDING_STAGE in names:
             _grounding(root, plan, state, save, reused, force, publisher)
@@ -669,104 +680,53 @@ def _registry_sha(root: Path) -> str | None:
     return sha_file(p) if p else None
 
 
-def _publish(root: Path, plan: DeltaPlan, state: RunState, members, slug_of: dict[str, str], batch_size: int,
-             save, reused: list[str], force: bool, now) -> None:
-    """The publish stage: per-member, batched, idempotent.  Held members stay held and keep their old
-    publication; a stage with any member not published is not success."""
+def _record_mentions(root: Path, plan: DeltaPlan, state: RunState, census) -> None:
+    from . import attest as attest_mod
+
+    for entry in census.entries:
+        if entry.disposition != "mentioned_unchanged":
+            continue
+        attestation = attest_mod.covering_attestation(root, entry.subject, plan)
+        if attestation is not None:
+            _upsert(state, entry.subject, MemberOutcome.unchanged, None, f"attested {attestation['id']}")
+        else:
+            _upsert(state, entry.subject, MemberOutcome.held, None,
+                    "needs attestation: run `summary_native delta npc attest "
+                    f"{entry.subject!r} --plan {plan.plan_id} --publication <published sha256> --reason ...`")
+
+
+def _confirm_saved_publication(root: Path, plan: DeltaPlan, state: RunState, stored: dict,
+                               reused: list[str], now) -> None:
+    """Confirm the saved whole selection before any stage can change its reviewed inputs."""
     from . import npc_update
 
-    all_subjects = sorted(slug_of, key=str.casefold)
-    if not all_subjects:
-        run_stage(root, state, "publish", digest_of("publish", []), lambda: [], save=save, force=force)
-        return
-    # FR-020: publish only what the GM previewed. The preview record names the member set explicitly and
-    # carries each member's rows; the run never computes a preview and confirms it itself.
-    stored = npc_update.load_stored_preview(root, plan.plan_id)
-    stored_rows = {r["slug"]: r for r in (stored or {}).get("members", [])}
-    subjects = [s for s in all_subjects if slug_of[s] in stored_rows]
-    for s in all_subjects:
-        if s not in subjects:
-            _upsert(state, s, MemberOutcome.held, None,
-                    "not in a GM-previewed publication; run `summary_native delta npc publish --plan "
-                    f"{plan.plan_id} --member {s!r}` to preview it")
-    if not subjects:
-        save()
-        return
-
-    def preview_sha() -> str:
-        return npc_update.publish_preview(root, plan, subjects)["preview_sha256"]
-
-    cur = preview_sha()
-    stage = get_stage(state, "publish")
-    all_done = all(_member_done(root, plan.plan_id, state, slug_of, s) for s in subjects)
-    if stage and stage.status is StageStatus.succeeded and stage.inputs_digest == cur and all_done:
-        reused.append("publish")  # an identical completed replay: nothing is written
-        return
-    if ambiguous_members(root, plan.plan_id):
-        pass  # npc_publish.publish reconciles first (inside its lock); the run never repeats a target write
-
-    def run() -> list[Path]:
-        materialize_batches(root, plan.plan_id, subjects, batch_size)
-
-        def call(batch: list[str]):
-            todo = [s for s in batch if not _member_done(root, plan.plan_id, state, slug_of, s)]
-            if not todo:
-                return []
-            now_rows = {r["slug"]: r for r in npc_update.publish_preview(root, plan, todo)["members"]}
-            amb = set(ambiguous_members(root, plan.plan_id))
-
-            def same(subject: str) -> bool:
-                slug = slug_of[subject]
-                keys = ["draft_sha256", "composition_sha256", "evidence_sha256"]
-                if slug not in amb and not any(m.subject == subject and m.outcome is not MemberOutcome.held
-                                               for m in state.members):
-                    keys += ["target_sha256", "log_entry_sha256"]  # untouched so far: the target must be as previewed
-                return all(now_rows.get(slug, {}).get(k) == stored_rows[slug].get(k) for k in keys)
-
-            moved = [s for s in todo if not same(s)]
-            for s in moved:
-                _upsert(state, s, MemberOutcome.held, None,
-                        "the previewed publication is stale (a draft, composition, evidence pack, target or log "
-                        "entry changed); preview it again with `delta npc publish`")
-            todo = [s for s in todo if s not in moved]
-            if not todo:
-                save()
-                return []
-            pv = npc_update.publish_preview(root, plan, todo)["preview_sha256"]
-            try:
-                results = npc_update.publish(root, plan, todo, pv, now=now)
-            except DeltaRefusal as exc:
-                if exc.exit_code != EXIT_REFUSAL:
-                    raise  # stale (3) / usage (2): the run reports it as such
-                for s in todo:  # no review binding yet: every member waits for the GM's handoff, none fails
-                    _upsert(state, s, MemberOutcome.held, None, exc.message)
-                save()
-                return []
-            for r in results:
-                outcome = MemberOutcome(r.outcome)
-                ref = None
-                if r.receipt is not None:
-                    ref = _rel(root, npc_update.receipts_dir(root, plan.plan_id) / f"{r.slug}.json")
-                subj = next(s for s in todo if slug_of[s] == r.slug)
-                _upsert(state, subj, outcome, ref, r.reason)
-            save()
-            return results
-
-        dispatch_batches(root, plan.plan_id, call,
-                         lambda s: _member_done(root, plan.plan_id, state, slug_of, s))
-        rdir = npc_update.receipts_dir(root, plan.plan_id)
-        if any(m.outcome in BAD for m in state.members if m.subject in slug_of):
-            raise _Held()
-        return [rdir / f"{slug_of[s]}.json" for s in subjects]
-
     try:
-        run_stage(root, state, "publish", cur, run, save=save, force=force, digest_after=preview_sha)
-    except _Held:
-        pass
-
-
-class _Held(Exception):
-    """Some member is held or failed: the stage is not success, and the run is not an error."""
+        subjects = [member["subject"] for member in stored["members"]]
+        digest = stored["preview_sha256"]
+        if not subjects or not isinstance(digest, str):
+            raise ValueError("empty publication preview")
+    except (KeyError, TypeError, ValueError) as exc:
+        raise DeltaRefusal("the saved NPC publication preview is incomplete; preview it again", EXIT_STALE) from exc
+    try:
+        result = npc_update.confirm_publication(root, plan, subjects, digest, now=now)
+    except DeltaRefusal as exc:
+        result = {"publication_status": "stale" if exc.exit_code == EXIT_STALE else "refused",
+                  "reason": exc.message, "exit_code": exc.exit_code, "members": []}
+    prior = state.npc_publication
+    state.npc_publication = result
+    receipts = result.get("receipt_refs") or {}
+    for member in result["members"]:
+        subject = member["subject"]
+        _upsert(state, subject, MemberOutcome(member["outcome"]), receipts.get(subject), member.get("reason"))
+    if result["publication_status"] != "confirmed":
+        return
+    stage = get_stage(state, "publish")
+    if stage and stage.status is StageStatus.succeeded and prior == result:
+        reused.append("publish")
+        return
+    start_stage(state, "publish", digest)
+    paths = [] if result.get("local_reconciliation_pending") else [root / path for path in receipts.values()]
+    finish_stage(state, "publish", ok=True, artifacts=_artifacts(root, paths))
 
 
 # ── grounding (T071): inspect/recover by operation identity, then apply ──────────────────────
@@ -831,6 +791,13 @@ def _grounding(root: Path, plan: DeltaPlan, state: RunState, save, reused: list[
 
 def _next_action(state: RunState, plan: DeltaPlan, ambiguous: list[str]) -> str:
     cmd = f"summary_native delta run resume --plan {plan.plan_id}"
+    publication = state.npc_publication or {}
+    if publication.get("publication_status") == "stale":
+        return "Inspect the affected inputs and obtain a new NPC publication preview."
+    if publication.get("publication_status") == "unconfirmed" or publication.get("local_reconciliation_pending"):
+        return f"summary_native delta npc retry --request-id {publication['request_id']}"
+    if publication.get("publication_status") == "refused":
+        return publication.get("reason") or "Resolve the NPC publication refusal and confirm again."
     if ambiguous:
         return f"{cmd}  (reconciles {', '.join(ambiguous)} from its durable intent; nothing is rewritten blindly)"
     held = [m for m in state.members if m.outcome in BAD]

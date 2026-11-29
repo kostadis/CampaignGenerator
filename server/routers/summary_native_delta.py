@@ -31,6 +31,7 @@ _SERVICE_NAME = "summary_native.delta"
 _FLAG_ORDER: tuple[str, ...] = (
     "campaign_dir", "config", "plan", "product", "stop", "source", "member", "resolve",
     "decision", "reason", "publication", "preview_sha", "review", "claims_report", "request_id",
+    "remote", "branch_ref",
     "canonical", "old_bytes", "for_plan", "line", "text", "hold_entry", "source_decision",
     "member_decision", "baseline", "reviewer", "backend", "model", "json", "force",
 )
@@ -108,6 +109,8 @@ def _resolve_models(request: Request, request_backend: str | None, request_model
 # ── operation routes ───────────────────────────────────────────────────────
 
 _JSON_TIMEOUT = 120.0
+# A rejected lease can require another Git fetch and a bounded reattempt.
+_NPC_PUBLICATION_TIMEOUT = 900.0
 
 
 class _Body(BaseModel):
@@ -129,6 +132,8 @@ class _Body(BaseModel):
     review: str | None = None
     claims_report: str | None = None
     request_id: str | None = None
+    remote: str | None = None
+    branch_ref: str | None = None
     canonical: str | None = None
     # spec 040 (rebase): every field optional; a route reads only what its CLI leaf takes.
     old_bytes: dict[str, str] | None = None
@@ -162,12 +167,13 @@ def _model_args(request: Request, body: _Body | None) -> list[str]:
 
 
 async def _json(request: Request, command: list[str], *, models: _Body | None = None, use_models: bool = False,
+                timeout_seconds: float = _JSON_TIMEOUT,
                 **flags: Any):
     root = _root(request)
     argv = build_delta_argv(command, campaign_dir=root, json=True, **flags)
     if use_models:
         argv += _model_args(request, models)
-    return await _run_json(argv, cwd=root, timeout_seconds=_JSON_TIMEOUT)
+    return await _run_json(argv, cwd=root, timeout_seconds=timeout_seconds)
 
 
 def _sse(request: Request, command: list[str], *, models: _Body | None = None, use_models: bool = False,
@@ -241,7 +247,8 @@ async def npc_publish_preview(request: Request, plan_id: str, body: _Body):
     and returns the digest (``preview_sha256``) the GM confirms before the publishing call."""
     if not body.members:
         raise HTTPException(status_code=400, detail="no members selected; npc publish needs an explicit member list.")
-    return await _json(request, ["npc", "publish"], plan=plan_id, member=body.members)
+    return await _json(request, ["npc", "publish"], plan=plan_id, member=body.members,
+                       timeout_seconds=_NPC_PUBLICATION_TIMEOUT)
 
 
 @router.post("/plans/{plan_id}/npc/publish")
@@ -251,7 +258,34 @@ async def npc_publish(request: Request, plan_id: str, body: _Body):
     if not body.preview_sha:
         raise HTTPException(status_code=400, detail="preview_sha is required; POST .../npc/publish/preview first "
                             "and confirm the digest it returns.")
-    return _sse(request, ["npc", "publish"], plan=plan_id, member=body.members, preview_sha=body.preview_sha)
+    flags = {"plan": plan_id, "member": body.members, "preview_sha": body.preview_sha}
+    if "application/json" in request.headers.get("accept", ""):
+        return await _json(request, ["npc", "publish"], timeout_seconds=_NPC_PUBLICATION_TIMEOUT, **flags)
+    return _sse(request, ["npc", "publish"], **flags)
+
+
+@router.get("/npc/destination")
+async def npc_destination(request: Request):
+    return await _json(request, ["npc", "destination"], timeout_seconds=_NPC_PUBLICATION_TIMEOUT)
+
+
+@router.post("/npc/destination")
+async def npc_designate_destination(request: Request, body: _Body):
+    if not body.remote or not body.branch_ref:
+        raise HTTPException(status_code=400, detail="provide both a Git remote alias and its full branch ref")
+    return await _json(request, ["npc", "destination"], remote=body.remote, branch_ref=body.branch_ref,
+                       timeout_seconds=_NPC_PUBLICATION_TIMEOUT)
+
+
+@router.get("/npc/publication/status")
+async def npc_publication_status(request: Request, plan: str | None = None, request_id: str | None = None):
+    return await _json(request, ["npc", "status"], plan=plan, request_id=request_id,
+                       timeout_seconds=_NPC_PUBLICATION_TIMEOUT)
+
+
+@router.post("/npc/publication/{request_id}/retry")
+async def npc_publication_retry(request: Request, request_id: str):
+    return await _json(request, ["npc", "retry"], request_id=request_id, timeout_seconds=_NPC_PUBLICATION_TIMEOUT)
 
 
 @router.post("/plans/{plan_id}/grounding/propose")

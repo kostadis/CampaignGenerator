@@ -103,6 +103,17 @@ def test_unverified_transfers_refuse(tmp_path):
         transfer.verify(wt, canon)
 
 
+def test_transfer_distinguishes_an_unavailable_original_from_missing_identity(tmp_path):
+    canonical = _canonical(tmp_path)
+    worktree = _worktree(canonical, tmp_path)
+    (canonical / transfer.IDENTITY_REL).unlink()
+    with pytest.raises(DeltaRefusal, match="canonical campaign has no campaign identity"):
+        transfer.verify(canonical, worktree)
+    canonical.rename(tmp_path / "offline")
+    with pytest.raises(DeltaRefusal, match="canonical campaign root is inaccessible"):
+        transfer.verify(canonical, worktree)
+
+
 def test_tampered_or_stale_binding_refuses(tmp_path):
     canon = _canonical(tmp_path)
     wt = _worktree(canon, tmp_path)

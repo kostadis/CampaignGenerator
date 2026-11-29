@@ -11,8 +11,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -24,6 +27,15 @@ TRANSFER_REL = f"{DELTA_ROOT_REL}/transfer"
 IDENTITY_REL = "docs/reviews/campaign.json"
 BINDING_VERSION = 1
 _BINDING_RE = re.compile(r"^binding-(\d+)\.json$")
+_REVIEW_PROOF: ContextVar[tuple[Path, str] | None] = ContextVar("npc_publication_review_proof", default=None)
+
+
+class CanonicalUnavailable(DeltaRefusal):
+    """The original checkout cannot be reached to establish transfer proof."""
+
+
+class UnboundTransfer(DeltaRefusal):
+    """This checkout has no local transfer binding."""
 
 
 @dataclass(frozen=True)
@@ -65,6 +77,11 @@ def _read_identity(root: Path, label: str) -> tuple[str, str, str]:
 
 
 def _canonical_identity(canonical_dir: Path) -> tuple[str, str, str]:
+    try:
+        if not canonical_dir.is_dir() or not os.access(canonical_dir, os.R_OK | os.X_OK):
+            raise CanonicalUnavailable(f"the canonical campaign root is inaccessible: {canonical_dir}")
+    except OSError as exc:
+        raise CanonicalUnavailable(f"the canonical campaign root is inaccessible: {canonical_dir}") from exc
     cid, croot, digest = _read_identity(canonical_dir, "canonical campaign")
     if croot != str(Path(canonical_dir).resolve()):
         raise DeltaRefusal(f"{canonical_dir} is not the canonical campaign: its identity names {croot}", EXIT_REFUSAL)
@@ -92,12 +109,17 @@ def verify(canonical_dir: Path | str, worktree_dir: Path | str) -> TransferVerif
         raise DeltaRefusal(
             f"unverified transfer: the worktree's campaign identity ({wid}, root {wroot}) is not the canonical "
             f"campaign's ({cid}, root {croot})", EXIT_REFUSAL)
+    plans = _check_plan_identities(worktree, cid)
+    return TransferVerification(cid, croot, str(worktree), digest, tuple(sorted(plans)))
+
+
+def _check_plan_identities(worktree: Path, campaign_id: str) -> dict[str, str]:
     plans = _plan_identities(worktree)
-    bad = sorted(pid for pid, ident in plans.items() if ident != cid)
+    bad = sorted(pid for pid, ident in plans.items() if ident != campaign_id)
     if bad:
         raise DeltaRefusal(f"unverified transfer: plan(s) {', '.join(bad)} carry a different campaign identity "
-                           f"than the canonical campaign {cid}", EXIT_REFUSAL)
-    return TransferVerification(cid, croot, str(worktree), digest, tuple(sorted(plans)))
+                           f"than the canonical campaign {campaign_id}", EXIT_REFUSAL)
+    return plans
 
 
 def transfer_dir(worktree_dir: Path | str) -> Path:
@@ -143,7 +165,7 @@ def bound_identity(worktree_dir: Path | str) -> str:
     worktree = Path(worktree_dir).resolve()
     files = _binding_files(worktree)
     if not files:
-        raise DeltaRefusal(f"{worktree} is not bound to a canonical campaign; run `summary_native delta transfer bind "
+        raise UnboundTransfer(f"{worktree} is not bound to a canonical campaign; run `summary_native delta transfer bind "
                            "--canonical DIR`", EXIT_REFUSAL)
     try:
         rec = read_json(files[-1][1])
@@ -162,3 +184,80 @@ def bound_identity(worktree_dir: Path | str) -> str:
     if croot != rec["canonical_root"] or proof.campaign_id != cid:
         raise DeltaRefusal("the transfer no longer matches the canonical campaign", EXIT_REFUSAL)
     return cid
+
+
+def npc_review_identity(worktree_dir: Path | str) -> str:
+    """Use the designated branch when a valid local transfer cannot reach the original."""
+    from .publication_remote import DESTINATION_REL, PublicationRemote
+
+    worktree = Path(worktree_dir).resolve()
+    proof = _REVIEW_PROOF.get()
+    if proof is not None and proof[0] == worktree:
+        return proof[1]
+    try:
+        return bound_identity(worktree)
+    except (CanonicalUnavailable, UnboundTransfer) as exc:
+        if not (worktree / DESTINATION_REL).exists():
+            raise
+        campaign_id, canonical, _ = _read_identity(worktree, "worktree")
+        if isinstance(exc, UnboundTransfer):
+            try:
+                verify(canonical, worktree)
+            except CanonicalUnavailable:
+                pass
+    remote = PublicationRemote.load(worktree)
+    head = remote.fetch_head()
+    remote.verify_designation_at(head)
+    _verify_review_baseline(remote, head)
+    _check_plan_identities(worktree, campaign_id)
+    return campaign_id
+
+
+def _verify_review_baseline(remote, head: str) -> None:
+    """A checkout may still hold a valid earlier baseline on the designated branch."""
+    from .publication_attempt import AttemptJournal
+    from .publication_remote import PublicationRemoteError
+
+    try:
+        remote.verify_local_baseline(head)
+    except PublicationRemoteError as mismatch:
+        journal = AttemptJournal(remote.campaign_root, campaign_id=remote.destination.campaign_id)
+        revisions = {remote.local_head()}
+        revisions.update(
+            attempt.remote_revision for attempt in journal.records()
+            if attempt.remote_revision and attempt.request.endpoint_sha256 == remote.destination.endpoint_sha256
+            and attempt.request.branch_ref == remote.destination.branch_ref
+        )
+        for previous in sorted(revisions - {head}):
+            if remote.is_ancestor(previous, head):
+                try:
+                    remote.verify_local_baseline(previous)
+                except PublicationRemoteError:
+                    continue
+                return
+        raise mismatch
+
+
+@contextmanager
+def verified_npc_review_identity(root: Path, remote, head: str):
+    """Scope an authenticated read to this confirmation's immutable branch revision."""
+    campaign_id, canonical, _ = _read_identity(root, "worktree")
+    if campaign_id != remote.destination.campaign_id:
+        raise DeltaRefusal("the local campaign identity differs from the publication branch")
+    if Path(canonical).resolve() != root:
+        try:
+            bound_identity(root)
+        except UnboundTransfer:
+            try:
+                verify(canonical, root)
+            except CanonicalUnavailable:
+                pass
+        except CanonicalUnavailable:
+            pass
+        _verify_review_baseline(remote, head)
+        _check_plan_identities(root, campaign_id)
+    token = _REVIEW_PROOF.set((root, campaign_id))
+    try:
+        yield
+    finally:
+        _REVIEW_PROOF.reset(token)

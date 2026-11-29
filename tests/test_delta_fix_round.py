@@ -9,13 +9,14 @@ from pathlib import Path
 
 import pytest
 
-from _delta_npc_support import (census_for, handoff_and_sign, handoff_only, install_fake, make_plan)
+from _delta_npc_support import (census_for, handoff_and_sign, handoff_only, install_fake, make_plan, publication_branch)
 from _delta_run_support import STEMS, copy_fixture, gm_prep, make_apply_plan, resume, sign_stems
+from _delta_us2 import M
 from pipelines.summary_native import cli as sn_cli, npc_publish
 from pipelines.summary_native.delta import (associations, attest as attest_mod, census as census_mod, npc_baseline,
                                             npc_update, review_binding as rb, run as run_mod)
 from pipelines.summary_native.delta.errors import EXIT_REFUSAL, EXIT_STALE, DeltaRefusal
-from pipelines.summary_native.delta.plan import load_plan, plans_dir
+from pipelines.summary_native.delta.plan import create_plan, load_plan, plans_dir, save_plan
 
 RD = "docs/npcs/summary_native/ch001-003"
 A, B = "npc_brannoc_ironvein", "npc_tobin_fenwick"
@@ -36,6 +37,16 @@ def publish(root, plan, capsys, *members):
     return cli(capsys, *base, "--preview-sha", json.loads(out)["preview_sha256"])
 
 
+def make_publication_plan(root: Path, *, stop: str = "plan"):
+    campaign_id, _ = publication_branch(root, root.parent / "publish.git")
+    plan = create_plan(
+        campaign_identity=campaign_id, products=["npc"], stopping_point=stop,
+        source_paths=[root / "docs/summaries/003-the-new-fire.md"], campaign_root=root, models=M,
+    )
+    save_plan(plan, plans_dir(root))
+    return plan
+
+
 @pytest.fixture
 def drafted(tmp_path, monkeypatch, capsys):
     root = copy_fixture(tmp_path)
@@ -44,6 +55,16 @@ def drafted(tmp_path, monkeypatch, capsys):
     install_fake(monkeypatch)
     out = npc_update.draft(root, plan)
     assert out.exit_code == 0
+    return root, plan
+
+
+@pytest.fixture
+def drafted_for_publication(tmp_path, monkeypatch):
+    root = copy_fixture(tmp_path)
+    plan = make_publication_plan(root)
+    census_for(root, plan)
+    install_fake(monkeypatch)
+    assert npc_update.draft(root, plan).exit_code == 0
     return root, plan
 
 
@@ -103,8 +124,8 @@ def test_2_an_older_approval_does_not_carry_past_a_newer_rejection(drafted, caps
 # ── 3 + T1: per-member freshness through the real handoff and a real sign-off ───────────────────
 
 
-def test_3_redrafting_b_does_not_stale_a(drafted, capsys):
-    root, plan = drafted
+def test_3_redrafting_b_does_not_stale_a(drafted_for_publication, capsys):
+    root, plan = drafted_for_publication
     handoff_and_sign(root, capsys)
     rb_ = rb.load_binding(root, plan.plan_id, "npc", "publication")
     assert set(rb_.member_hashes) == {"brannoc-ironvein", "tobin-fenwick"}
@@ -119,25 +140,26 @@ def test_3_redrafting_b_does_not_stale_a(drafted, capsys):
     assert not (root / "docs/npcs/tobin-fenwick.md").exists()
 
 
-def test_t1_publish_without_a_handoff_binding_is_refused(drafted, capsys):
-    root, plan = drafted
-    from _delta_npc_support import sign_drafts  # noqa: F401  (signs through handoff now)
-    pv = npc_update.publish_preview(root, plan, ["Brannoc Ironvein"])["preview_sha256"]
-    with pytest.raises(DeltaRefusal) as e:
-        npc_update.publish(root, plan, ["Brannoc Ironvein"], pv)
-    assert e.value.exit_code == EXIT_REFUSAL and "delta review handoff" in e.value.message
+def test_t1_publish_without_a_handoff_binding_is_refused(drafted_for_publication, capsys):
+    root, plan = drafted_for_publication
+    code, out, _ = publish(root, plan, capsys, "Brannoc Ironvein")
+    assert code == EXIT_REFUSAL and "delta review handoff" in json.loads(out)["reason"]
 
 
-def test_t1_a_post_signoff_authored_change_stales_only_the_affected_member(drafted, capsys):
-    root, plan = drafted
+def test_t1_a_post_signoff_authored_change_stales_only_selections_including_that_member(drafted_for_publication,
+                                                                                         capsys):
+    root, plan = drafted_for_publication
     handoff_and_sign(root, capsys)
     authored = root / "docs/npcs/authored/brannoc-ironvein.authored.yaml"
     authored.write_text(authored.read_text(encoding="utf-8") + "\n# changed after sign-off\n", encoding="utf-8")
     npc_update.verify(root, plan)  # re-verifying must NOT launder the change into the graph
     rc, out, err = publish(root, plan, capsys, "Brannoc Ironvein", "Tobin Fenwick")
-    outcomes = {m["subject"]: m["outcome"] for m in json.loads(out)["members"]}
-    assert outcomes == {"Brannoc Ironvein": "held", "Tobin Fenwick": "published"}, (out, err)
-    assert rc == 4
+    result = json.loads(out)
+    assert rc == EXIT_STALE, (out, err)
+    assert result["affected_inputs"] == ["docs/npcs/authored/brannoc-ironvein.authored.yaml"]
+    assert not (root / "docs/npcs/tobin-fenwick.md").exists()
+    rc, out, err = publish(root, plan, capsys, "Tobin Fenwick")
+    assert rc == 0, (out, err)
 
 
 @pytest.mark.parametrize("rel", ["config/players.yaml", "docs/thread_registry.yaml", "docs/canon.yaml"])
@@ -193,7 +215,7 @@ def test_5_handoff_parses_no_summary_and_lists_no_other_chapter(drafted, monkeyp
 
 def test_6_run_does_not_confirm_its_own_preview(tmp_path, monkeypatch, capsys):
     root = copy_fixture(tmp_path)
-    plan = make_apply_plan(root)
+    plan = make_publication_plan(root, stop="apply")
     install_fake(monkeypatch)
     run_mod.advance(root, plan)
     handoff_and_sign(root, capsys, plan=plan)
@@ -203,7 +225,7 @@ def test_6_run_does_not_confirm_its_own_preview(tmp_path, monkeypatch, capsys):
     assert report.status is not run_mod.RunStatus.complete
     state = run_mod.load_run(run_mod.run_path(root, plan.plan_id))
     held = {m.subject: m.reason for m in state.members if m.outcome is run_mod.MemberOutcome.held}
-    assert "GM-previewed" in held["Brannoc Ironvein"] and not (root / "docs/npcs/tobin-fenwick.md").exists()
+    assert "explicit selection" in held["Brannoc Ironvein"] and not (root / "docs/npcs/tobin-fenwick.md").exists()
     # an explicit member set: only Tobin previewed => only Tobin is published
     npc_update.store_preview(root, plan, ["Tobin Fenwick"])
     run_mod.advance(root, plan)
@@ -212,9 +234,9 @@ def test_6_run_does_not_confirm_its_own_preview(tmp_path, monkeypatch, capsys):
     assert log["brannoc-ironvein"]["range"] == "ch001-002"  # untouched
 
 
-def test_6_a_moved_draft_after_the_preview_holds_that_member(tmp_path, monkeypatch, capsys):
+def test_6_a_moved_draft_after_the_preview_holds_the_selection(tmp_path, monkeypatch, capsys):
     root = copy_fixture(tmp_path)
-    plan = make_apply_plan(root)
+    plan = make_publication_plan(root, stop="apply")
     install_fake(monkeypatch)
     resume(capsys, root, plan)
     sign_stems(root, capsys)
@@ -225,7 +247,8 @@ def test_6_a_moved_draft_after_the_preview_holds_that_member(tmp_path, monkeypat
     state = run_mod.load_run(run_mod.run_path(root, plan.plan_id))
     assert not (root / "docs/npcs/tobin-fenwick.md").exists()
     outcomes = {m.subject: m.outcome for m in state.members}
-    assert outcomes["Tobin Fenwick"] is run_mod.MemberOutcome.held and "stale" in next(
+    assert outcomes["Brannoc Ironvein"] is outcomes["Tobin Fenwick"] is run_mod.MemberOutcome.held
+    assert "stale" in next(
         m.reason for m in state.members if m.subject == "Tobin Fenwick")
 
 
@@ -296,14 +319,16 @@ def test_15_full_mode_publish_does_not_swallow_errors(tmp_path, monkeypatch):
     assert not list(root.rglob("*.intent.json")) and not list(root.rglob("receipts"))
 
 
-def test_16_a_second_receipt_keeps_the_first(drafted, capsys):
+def test_16_legacy_receipt_revision_keeps_the_first(drafted, capsys):
     root, plan = drafted
     handoff_only(root, capsys, plan)
-    rc, out, err = publish(root, plan, capsys, "Tobin Fenwick")  # unsigned: held receipt
-    assert json.loads(out)["members"][0]["outcome"] == "held"
+    members = ["Tobin Fenwick"]
+    preview = npc_update.publish_preview(root, plan, members)["preview_sha256"]
+    (held,) = npc_update._publish_legacy_locally(root, plan, members, preview)
+    assert held.outcome == "held"
     handoff_and_sign(root, capsys, {B: "x"}, plan)
-    rc, out, err = publish(root, plan, capsys, "Tobin Fenwick")
-    assert rc == 0, err
+    (published,) = npc_update._publish_legacy_locally(root, plan, members, preview)
+    assert published.outcome == "published"
     rdir = npc_update.receipts_dir(root, plan.plan_id)
     latest = json.loads((rdir / "tobin-fenwick.json").read_text())
     first = json.loads(next((rdir / "history").glob("tobin-fenwick.r*.json")).read_text())

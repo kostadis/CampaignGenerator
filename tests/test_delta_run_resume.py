@@ -1,7 +1,7 @@
 """T066 / SC-006: resume after a fault at every named boundary.
 
-Completed, compatible stages are reused by digest with zero model calls; no approval is created or
-duplicated by a resume; a target written before its log is reconciled, never written twice.
+Completed, compatible stages are reused with zero model calls. Resume preserves sign-offs,
+checks the remote attempt, and reconciles local files that still hold their expected preimages.
 Faults are ``BaseException`` crashes (``tests/support/delta_faults.py``); the only fake is the model call.
 """
 
@@ -11,14 +11,15 @@ import json
 
 import pytest
 
-from _delta_run_support import (RANGE, copy_fixture, install_fake, make_apply_plan, resume, sign_stems, status)
+from _delta_run_support import RANGE, STEMS, cli, copy_fixture, gm_prep, install_fake, make_apply_plan, resume, sign_stems
 from pipelines.summary_native.delta import run as run_mod
+from pipelines.summary_native.delta.publication_remote import PublicationRemote
 from pipelines.summary_native.delta.receipt import load_receipt
-from tests.support.delta_faults import BOUNDARIES, InjectedFault, authority_fingerprint, inject, tree_snapshot
+from tests.support.delta_faults import BOUNDARIES, InjectedFault, authority_fingerprint, inject
 
 PRE_SIGN = ("evidence_write", "model_output", "verify")
 SIGN = ("review_creation", "sign_off")
-PUBLISH = ("first_publish", "target_before_log", "log_before_receipt")
+PUBLISH = ("before_submission", "accepted_before_ack", "local_reconciliation")
 
 
 def test_every_boundary_is_covered():
@@ -84,12 +85,13 @@ def test_fault_in_review_or_sign_off_creates_no_duplicate_approval(tmp_path, mon
     ledger = authority_fingerprint(root)
 
     rc, rec, err = resume(capsys, root, plan)
-    assert rc == 4 and rec["call_counts"]["model"] == 0, (rec, err)
+    assert rc == 1 and rec["call_counts"]["model"] == 0, (rec, err)
     assert {"census", "draft", "verify"} <= set(rec["reused_stages"])
     assert authority_fingerprint(root) == ledger  # resume approves nothing
     assert not (root / "docs/npcs/tobin-fenwick.md").exists()
 
     sign_stems(root, capsys)  # the GM's real sign-off, once
+    gm_prep(root, plan, members=list(STEMS.values()))
     finish(capsys, root, plan)
     assert len(fake.prompts) == 2
 
@@ -100,23 +102,25 @@ def test_fault_during_publication_is_reconciled_not_repeated(tmp_path, monkeypat
     assert resume(capsys, root, plan)[0] == 4
     sign_stems(root, capsys)
     ledger = authority_fingerprint(root)
+    remote = PublicationRemote.load(root)
+    baseline = remote.fetch_head()
     crash(capsys, root, plan, boundary)
     assert authority_fingerprint(root) == ledger
+    observed = remote.fetch_head()
     brannoc = root / "docs/npcs/brannoc-ironvein.md"
     pre = (brannoc.read_bytes(), brannoc.stat().st_mtime_ns)
 
-    if boundary == "target_before_log":
-        # the target holds the new dossier but the log does not know: ambiguous until reconciled
-        s = status(capsys, root, plan)
-        assert s["status"] == "recovery_required" and s["recovery_required"] == ["brannoc-ironvein"]
-        rc, rec, _ = resume(capsys, root, plan)
-        assert rc == 0, rec
-        assert (brannoc.read_bytes(), brannoc.stat().st_mtime_ns) == pre  # not written a second time
+    if boundary == "before_submission":
+        assert observed == baseline
     else:
-        rc, rec, err = resume(capsys, root, plan)
-        assert rc == 0, (rec, err)
-        if boundary != "first_publish":
-            assert (brannoc.read_bytes(), brannoc.stat().st_mtime_ns) == pre
+        assert observed != baseline and remote.is_ancestor(baseline, observed)
+    rc, rec, err = resume(capsys, root, plan)
+    assert rc == 0, (rec, err)
+    assert rec["npc_publication"]["publication_status"] == "confirmed"
+    if boundary != "before_submission":
+        assert remote.fetch_head() == observed
+    if boundary in ("local_reconciliation", "receipt_creation"):
+        assert (brannoc.read_bytes(), brannoc.stat().st_mtime_ns) == pre  # not written a second time
     assert rec["status"] == "complete" and rec["call_counts"]["model"] == 0
     assert {"census", "draft", "verify"} <= set(rec["reused_stages"])
     assert authority_fingerprint(root) == ledger  # no second approval, no new ledger entry
@@ -124,8 +128,6 @@ def test_fault_during_publication_is_reconciled_not_repeated(tmp_path, monkeypat
     assert len(fake.prompts) == 2
     receipt = load_receipt(run_mod.receipt_path(root, plan.plan_id))
     assert sorted(receipt.changed + receipt.new) == ["Brannoc Ironvein", "Tobin Fenwick"]
-    if boundary in ("target_before_log", "log_before_receipt"):
-        assert receipt.recovery_state == "recovered"
 
 
 def test_a_failed_stage_is_never_recorded_as_success(tmp_path, monkeypatch, capsys):
@@ -149,6 +151,6 @@ def test_an_output_edited_after_the_stage_completed_is_not_silently_redone(tmp_p
     assert resume(capsys, root, plan)[0] == 4
     draft = root / RANGE / "draft" / "npc_tobin_fenwick.md"
     draft.write_text(draft.read_text() + "\nA hand edit.\n")
-    rc, rec, err = resume(capsys, root, plan)
+    rc, _, err = cli(capsys, "delta", "run", "resume", "--campaign-dir", str(root), "--plan", plan.plan_id)
     assert rc == 3 and len(fake.prompts) == 2  # refused; no model was called over the edit
     assert "re-run with --force" in err

@@ -31,7 +31,7 @@ Rules that hold for every verb, and are enforced rather than documented:
   there is no default.
 - **A plan is pinned.** If a source file, the grounding generation or a published dossier changes after
   the plan was made, the next command exits 3 instead of proceeding. Re-plan.
-- **Publication is per NPC, and preview-bound.** `npc publish` and `grounding apply` act only on a
+- **Publication is preview-bound.** `npc publish` and `grounding apply` act only on a
   preview hash you have just seen; a stale hash exits 3. Both also require a recorded review
   (`delta review handoff`, then your sign-offs): with no review binding they refuse (exit 1).
 - **A decision names its reviewer.** `associate decide` and `grounding decide` require `--reviewer NAME`
@@ -45,11 +45,11 @@ Rules that hold for every verb, and are enforced rather than documented:
 | Code | Meaning | What to do |
 |---|---|---|
 | 0 | Success. | |
-| 1 | **Refusal**: a gate said no. The reason is on stderr (and under `--json` as `{"error": ..., "exit_code": 1}`). | Read the message; each one is decoded below. |
+| 1 | **Refusal**. The command reports the failed check or rejected write. | Read the error or publication reason. |
 | 2 | **Usage**: a required flag is missing, a value is malformed, or the source selection is empty. | Fix the command line. |
 | 3 | **Stale or conflict**: something the command is bound to changed since it was bound. | Re-run the earlier step (re-plan, re-preview, re-review). Nothing was written. |
-| 4 | **Partial**: some members were published and some held or failed; also `awaiting_review` (members held, none published). | Resolve the held members, then `delta run resume`. Published members are not undone. |
-| 5 | **Recovery required**: an interrupted publication has to be reconciled. | `delta run resume --plan ID`; it reconciles from the durable intent. |
+| 4 | **Run incomplete**. A completed selection may leave other required work pending. | Follow the run's next action. |
+| 5 | **Recovery required**. Git delivery is unconfirmed, local reconciliation is pending during resume, or grounding activation was interrupted. | For NPCs, use the reported request ID with `delta npc retry`. Follow the run's recovery action for grounding. |
 
 `--json` prints exactly one JSON object on stdout. Progress text from a model step goes to stderr under
 `--json`.
@@ -156,11 +156,47 @@ Entries flagged `needs_review` carry the evidence spans that made the call. Edit
 
 ### 4. A changed NPC: draft, verify, review, publish
 
+#### Designate the NPC publication branch
+
+An administrator designates one shared Git branch for an existing campaign. Run setup once from the
+campaign checkout with its committed `docs/reviews/campaign.json`, published dossiers, and
+`docs/npcs/summary_native/publish_log.json`. The command checks that the remote branch carries the
+same identity and existing publication lineage. Run it in the checkout whose Git remote alias and
+full branch ref you intend to share with all publishers.
+
+```bash
+summary_native delta npc destination --remote origin --branch-ref refs/heads/main
+```
+
+Review the printed campaign UUID, resolved destination, branch, and baseline. Commit only the new
+`config/summary-native-publication.json` to the designated branch and push using your usual Git
+workflow. If branch protection requires review, land the designation through the branch’s normal
+approval path. It must be present on the designated remote branch before any checkout can publish.
+Existing dossiers, logs, and ordinary member receipts keep their original format and history.
+
+Participating checkouts pull the committed designation and use the same Git remote alias and
+resolved URL. Use Git's authentication mechanism for credentials. Publication requires read access
+to the branch and permission for the application to advance it by one commit. Keep branch
+protection against deletion and history rewrites so a retry can verify accepted commits. Inspect
+the destination and the current published baseline with `summary_native delta npc destination`.
+
+In a repository that contains several campaigns, run setup inside the campaign directory or pass
+`--campaign-dir DIR`. The designation records the campaign's repository-relative directory. Stage the
+configuration file inside that directory. Each campaign can use the shared branch from a sparse
+checkout. Publication updates only that campaign's files, and receipt paths are relative to the
+campaign directory.
+
+`summary_native delta` and the native review store can use the designated branch to verify a moved
+checkout's campaign identity and published baseline while the original checkout is unreachable.
+A readable original checkout missing its identity file reports a setup problem.
+
+#### Preview and confirm the selection
+
 ```bash
 summary_native delta npc draft   --plan PLAN
 summary_native delta npc verify  --plan PLAN
 summary_native delta review handoff --plan PLAN      # then review and sign off (below)
-summary_native delta npc publish --plan PLAN --member "Brannoc Ironvein" --json     # preview, writes nothing
+summary_native delta npc publish --plan PLAN --member "Brannoc Ironvein" --json
 summary_native delta npc publish --plan PLAN --member "Brannoc Ironvein" --preview-sha SHA
 ```
 
@@ -176,11 +212,16 @@ summary_native delta npc publish --plan PLAN --member "Brannoc Ironvein" --previ
   approve anything. Sign off in the review (`summary_native review ...` or the review page); see
   [summary_native_review.md](summary_native_review.md). `review show --plan PLAN` renders the
   single review document (`review/review.md`) with the delta against the published dossier.
-- **`npc publish`** with no `--preview-sha` writes **nothing**, prints `preview SHA for N member(s)`, and
-  exits 0 (under `--json` the record carries `preview_sha256` and the per-member digests). Repeat the
-  command with `--preview-sha SHA` to publish. There is no "all": name each NPC with
-  `--member` (repeatable). Each member is published on its own with a receipt, so one held member does not
-  stop or undo another.
+- **`npc publish`** with no `--preview-sha` records a preview and shows its digest, destination,
+  baseline, and exact NPC selection. Review these before repeating the command with `--preview-sha SHA`
+  and the same repeated `--member` values. The designated branch receives one commit for the full
+  selection, including the ordinary per-member receipts. A held member blocks the whole selection.
+  A resumed run uses its saved explicit preview and the same publication checks.
+
+The standalone CLI uses the same saved NPC delta plan, review, and destination. Use
+`summary_native npc-publish --plan PLAN --name "Brannoc Ironvein"` to preview and add
+`--preview-sha SHA` to confirm. A standalone selection based only on a chapter range or force
+flag will be refused.
 
 | Message | Exit | Fix |
 |---|---|---|
@@ -205,9 +246,27 @@ summary_native delta npc publish --plan PLAN --member "Brannoc Ironvein" --previ
 | `the review is stale: ...; review again with delta review handoff` | 3 | A draft changed after sign-off. |
 | `review decisions block this action: ...` | 1 | A decision is reject, discuss or missing. |
 
-A member the publisher itself will not write is **held**: nothing is written for it, its old dossier
-stays, and the line says why (no passing verification, no current exact-draft sign-off, a hand-edited
-target, a slug collision). Exit: 0 all published, **4** some published and some held, 1 none published.
+Confirmation returns the remote revision and receipt references. If another publication changed
+the selected baseline or evidence, the request reports a stale conflict (exit 3), with the affected
+inputs and intervening receipt when available. Review those changes before obtaining a new preview.
+When the branch advances with unrelated changes, the same approval can carry forward after the
+publisher revalidates its inputs. A remote write refusal exits 1.
+
+#### Recover an interrupted publication
+
+```bash
+summary_native delta npc status --plan PLAN
+summary_native delta npc status --request-id ID --json
+summary_native delta npc retry --request-id ID --json
+```
+
+Use the request ID printed by confirmation or listed by status. A missing response leaves the
+request unconfirmed (exit 5). Retry checks the designated branch's history for the original
+commit and receipts before it makes another attempt. If the remote is unavailable, the request
+stays unconfirmed. After remote confirmation, local reconciliation refreshes published files
+whose prior bytes still match. It preserves local edits and reports reconciliation pending for
+those paths. Inspect local differences in the published dossiers, publish log, and receipt files.
+Resolve the local differences and retry with the same request ID to finish reconciliation.
 
 ### A passing mention (attestation)
 
@@ -413,9 +472,6 @@ or the rules change afterwards, the next publish exits 3 and tells you to hand o
 
 ## Recovery: status, resume, receipt
 
-> **Verify before relying on this section's examples against a live run**: it was written from
-> `delta/cli_run.py` and `delta/run.py`; no campaign run was exercised while writing it.
-
 ```bash
 summary_native delta run status  --plan PLAN
 summary_native delta run resume  --plan PLAN
@@ -424,12 +480,13 @@ summary_native delta receipt     --plan PLAN
 
 - **`run status`** is read-only. It shows the status, each stage (`census`, `draft`, `verify`, `publish`,
   `grounding_apply`), each member's outcome (`published | held | rejected | unchanged | failed`), any
-  ambiguous publication, the model calls so far and the **next action**. The status is one of `running`,
+  recorded NPC request and receipt, the model calls so far and the **next action**. The status is one of `running`,
   `failed`, `stale`, `awaiting_review`, `partial`, `recovery_required`, `complete`.
 - **`run resume`** continues from the last durable stage, up to the plan's `--stop` point. A stage whose
   inputs are unchanged is reused by digest with **no model call**; it reports `(reused)` and the calls
-  made this run. A run that is already complete is replayed without rewriting anything. `--force` reruns
-  a stage whose artifact changed on disk.
+  made this run. When a saved explicit NPC preview exists, resume checks that publication first.
+  `--force` can rerun earlier draft stages. NPC confirmation still requires the saved preview and
+  its checked review inputs.
 - **`receipt`** writes `receipt.json` from the run state: selected chapters, changed/new/carried/held
   members, publication hashes, checks, decisions with revisions, read and call counts and the recovery
   state. It contains no URL, token or secret. A completed `resume` writes it for you.
@@ -440,22 +497,18 @@ summary_native delta receipt     --plan PLAN
 | 4 | `partial` or `awaiting_review` |
 | 5 | `recovery_required` |
 | 3 | `stale` |
-| 1 | `failed` or `running` |
+| 1 | `failed`, `running`, or a refused NPC confirmation awaiting review |
 
-If a process died mid-publication, `run status` reports `recovery_required` and names the member (an
-intent without a receipt) or `grounding:operation-<request>`. `run resume` finishes the member from its
-intent (if the target already holds the intended body the log is brought up to date; otherwise a `failed`
-receipt says nothing was published) and recovers a grounding activation **by operation identity**; it
-never re-runs a write blindly. If the promotion refuses, the held line names the exact promotion recovery
-command to run.
+After a process exits during NPC confirmation, `delta npc status --plan PLAN` finds the journaled
+request. Retry or resume checks the original Git candidate and ordinary receipt digests before any
+further write. A confirmed remote receipt stays visible while local reconciliation is pending. An
+interrupted grounding activation continues through its operation identity and reported recovery command.
 
 | Message | Exit |
 |---|---|
 | `plan P has no run yet; run delta run resume first` (`receipt`) | 2 |
 | `run R belongs to P-rN, not P-rM; the plan changed` | 3 |
 | `drafting did not complete (exit N); re-run resume to continue` | 1 |
-| `batch dispatch failed: CODE: MESSAGE` | 1 |
-| `batch size must be at least 1` | 2 |
 | `unsupported run state schema_version 'x'` / `unsupported receipt schema_version 'x'` | 1 |
 | a grounding hold: `blocked: required member(s) not published: ...`, `no grounding preview; run delta grounding preview and confirm it`, `activation OP needs intervention: ...; run CMD`, `the operation was aborted; the request id is spent, use a new one` | 4 (held) |
 
@@ -473,7 +526,8 @@ summary_native delta transfer bind   --canonical /path/to/canonical --campaign-d
 campaign's, and changes nothing. `bind` verifies and then writes `docs/summaries/delta/transfer/binding-N.json`
 in the worktree (never `campaign.json`); after that, delta commands in the worktree accept the canonical
 identity, including native review handoff and subsequent review operations. Review rechecks the
-binding, the canonical identity and plan identities; the canonical campaign must remain accessible.
+binding, the canonical identity and plan identities. The designated branch can supply the identity
+and baseline proof for NPC publication workflows while the canonical checkout is unreachable.
 Re-binding an identical transfer returns the existing file. A tampered or stale binding is refused.
 
 | Message | Exit |
@@ -499,9 +553,12 @@ resolved chapter into that list, never an implicit set), see the files each stag
 each judgment (association, proposal, attestation, publication) on the page or in the CLI. The status
 banner reads `stale`, `partial` and `recovery_required` from `run status`, so a restart shows the same
 state. A decision needs a reviewer name (a field on the page; the last name is remembered in your
-browser only as a convenience). NPC publication is two steps on the page, as in the CLI: **Preview NPC
-publication** shows the digest and members and writes nothing; **Publish previewed NPCs** then sends
-exactly those members with that digest, and changing the member list discards the preview. The routes live under `/api/summary-native/delta` and build exactly the commands on this page:
+browser only as a convenience). In **NPC publication destination**, check or designate the shared
+Git branch. **Preview NPC publication** shows the destination, baseline, digest, and selected
+members. **Publish previewed NPCs** confirms those members with that digest. Changing the member
+list discards the preview. Use **Publication status** to find requests again after a reload and
+**Retry publication recovery** to recover an unconfirmed request or finish local reconciliation.
+The routes under `/api/summary-native/delta` call the same CLI commands.
 
 | Command | Route |
 |---|---|
@@ -514,8 +571,13 @@ exactly those members with that digest, and changing the member list discards th
 | `review show` / `handoff` | `GET /plans/{id}/review`, `POST /plans/{id}/review/handoff` |
 | `transfer verify` / `bind` | `POST /transfer/verify`, `POST /transfer/bind` |
 | `npc publish` (preview) | `POST /plans/{id}/npc/publish/preview` (the CLI's preview, `--json`, no `--preview-sha`) |
+| `npc destination` | `GET /npc/destination`, `POST /npc/destination` with `remote` and `branch_ref` |
+| `npc status` | `GET /npc/publication/status` with optional `plan` and `request_id` |
+| `npc retry` | `POST /npc/publication/{request_id}/retry` |
 
-Long stages stream over SSE (`event: line`, then `event: exit` with the code). Exit 3 maps to HTTP 409,
+Long stages stream over SSE (`event: line`, then `event: exit` with the code). Send
+`Accept: application/json` to NPC confirmation to receive its structured status and receipt.
+Exit 3 maps to HTTP 409,
 exit 4 to 207 with per-member outcomes, exit 5 to 409 with the recovery command, and an empty source list
 to 400 with the CLI's text. No capability URL or token appears in any response or receipt.
 

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 
-from _delta_run_support import (RANGE, copy_fixture, install_fake, make_apply_plan, resume, sign_stems, status)
+from _delta_run_support import copy_fixture, gm_prep, install_fake, make_apply_plan, resume, sign_stems, status
 from pipelines.summary_native.delta import grounding_publish as gp, run as run_mod
 from pipelines.summary_native.delta.run import MemberOutcome, RunState, RunStatus, derive_status
 from tests.support.delta_faults import tree_snapshot
@@ -25,7 +25,8 @@ def test_held_npc_keeps_its_old_publication_and_the_run_is_partial(tmp_path, mon
     old_bytes = (root / "docs/npcs/brannoc-ironvein.md").read_bytes()
     old_log = json.loads((root / "docs/npcs/summary_native/publish_log.json").read_text())["brannoc-ironvein"]
     resume(capsys, root, plan)
-    sign_stems(root, capsys, TOBIN)  # Brannoc is never signed
+    sign_stems(root, capsys, TOBIN)
+    gm_prep(root, plan, ["Tobin Fenwick"])
     rc, rec, _ = resume(capsys, root, plan)
     assert rc == 4 and rec["status"] == "partial"
     state = run_mod.load_run(run_mod.run_path(root, plan.plan_id))
@@ -46,6 +47,7 @@ def test_held_npc_keeps_its_old_publication_and_the_run_is_partial(tmp_path, mon
 
     # the GM signs Brannoc later; the next resume finishes only what is left
     sign_stems(root, capsys, {"npc_brannoc_ironvein": "Brannoc Ironvein"})
+    gm_prep(root, plan, ["Brannoc Ironvein"])
     tobin_before = (root / "docs/npcs/tobin-fenwick.md").stat().st_mtime_ns
     rc, rec, _ = resume(capsys, root, plan)
     assert rc == 0 and rec["status"] == "complete"
@@ -66,7 +68,8 @@ def test_a_required_held_dependency_blocks_grounding_publication(tmp_path, monke
 
     monkeypatch.setattr(gp, "apply", fake_apply)
     resume(capsys, root, plan)
-    sign_stems(root, capsys, TOBIN)  # Tobin published; Brannoc (required by grounding) held
+    sign_stems(root, capsys, TOBIN)
+    gm_prep(root, plan, ["Tobin Fenwick"])
     pv = gp.grounding_dir(root, plan.plan_id) / gp.PREVIEW_FILE
     pv.parent.mkdir(parents=True, exist_ok=True)
     pv.write_text(json.dumps({"preview_sha256": "a" * 64}))
@@ -77,6 +80,7 @@ def test_a_required_held_dependency_blocks_grounding_publication(tmp_path, monke
     assert applied == [] and rc == 4 and rec["status"] == "partial"
 
     sign_stems(root, capsys, {"npc_brannoc_ironvein": "Brannoc Ironvein"})
+    gm_prep(root, plan, ["Brannoc Ironvein"])
     rc, rec, err = resume(capsys, root, plan)
     assert applied == ["a" * 64] and rc == 0 and rec["status"] == "complete", (rec, err)
 

@@ -9,9 +9,9 @@ the process dying at that point.  Boundaries (in the order a delta run meets the
 ``verify``             sparse verification of the drafts
 ``review_creation``    the review that carries the sign-offs is being created
 ``sign_off``           the sign-off decision is being recorded
-``first_publish``      the first member is rendered, nothing written yet
-``target_before_log``  the dossier target is written, the publish log is not
-``log_before_receipt`` target and log are written, the member receipt is not
+``before_submission`` the candidate is pinned and journaled, just before Git push
+``accepted_before_ack`` the remote ref advanced and the push response was lost
+``local_reconciliation`` the remote receipt exists but live local output writes are interrupted
 ``receipt_creation``   the run's completion receipt is being created
 """
 
@@ -19,12 +19,11 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
-import json
 from pathlib import Path
 from unittest import mock
 
-BOUNDARIES = ("evidence_write", "model_output", "verify", "review_creation", "sign_off", "first_publish",
-              "target_before_log", "log_before_receipt", "receipt_creation")
+BOUNDARIES = ("evidence_write", "model_output", "verify", "review_creation", "sign_off", "before_submission",
+              "accepted_before_ack", "local_reconciliation", "receipt_creation")
 
 
 class InjectedFault(BaseException):
@@ -41,8 +40,9 @@ def _raiser(boundary: str):
 def inject(boundary: str):
     if boundary not in BOUNDARIES:
         raise ValueError(f"unknown boundary {boundary!r}; one of {BOUNDARIES}")
-    from pipelines.summary_native import npc_draft, npc_publish
-    from pipelines.summary_native.delta import npc_update, receipt
+    from pipelines.summary_native import npc_draft
+    from pipelines.summary_native.delta import npc_update, publication_service, receipt
+    from pipelines.summary_native.delta.publication_remote import PublicationRemote
     from pipelines.summary_native.review import cli as review_cli
 
     with contextlib.ExitStack() as stack:
@@ -62,24 +62,25 @@ def inject(boundary: str):
             patch(review_cli, "create_review", _raiser(boundary))
         elif boundary == "sign_off":
             patch(review_cli, "save_decisions", _raiser(boundary))
-        elif boundary == "first_publish":
-            patch(npc_publish, "render_published", _raiser(boundary))
-        elif boundary == "target_before_log":
-            patch(npc_publish, "write_publish_log", _raiser(boundary))
-        elif boundary == "log_before_receipt":
-            real_put = npc_publish._put
+        elif boundary == "before_submission":
+            patch(PublicationRemote, "push_candidate", _raiser(boundary))
+        elif boundary == "accepted_before_ack":
+            push = PublicationRemote.push_candidate
 
-            def put(path, text):
-                p = Path(path)
-                if p.parent.name == "receipts" and not p.name.endswith(".intent.json"):
-                    try:
-                        published = json.loads(text).get("outcome") == "published"
-                    except ValueError:
-                        published = False
-                    if published:
-                        raise InjectedFault(boundary)
-                return real_put(path, text)
-            patch(npc_publish, "_put", put)
+            def accepted_then_lost(remote, expected_head, candidate):
+                push(remote, expected_head, candidate)
+                raise InjectedFault(boundary)
+
+            patch(PublicationRemote, "push_candidate", accepted_then_lost)
+        elif boundary == "local_reconciliation":
+            write = publication_service.atomic_write_bytes
+
+            def reconcile(path, content):
+                if path.name == "publish_log.json":
+                    raise InjectedFault(boundary)
+                return write(path, content)
+
+            patch(publication_service, "atomic_write_bytes", reconcile)
         elif boundary == "receipt_creation":
             patch(receipt, "save_receipt", _raiser(boundary))
         yield

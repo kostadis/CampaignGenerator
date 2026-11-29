@@ -16,6 +16,8 @@ import {
   fetchChapters, createPlan, fetchStatus, fetchBaseline, fetchReceipt, fetchReview, reviewHandoff,
   ingestSources, decideAssociation, decideProposal, attestUnchanged, previewGrounding,
   runStage, previewNpcPublish, publishNpcs, applyGrounding, type StreamStageName, type NpcPublishPreview,
+  fetchNpcDestination, designateNpcDestination, fetchNpcPublicationStatus, retryNpcPublication,
+  type NpcDestinationDetails, type NpcPublicationResult,
 } from '../../api/delta'
 
 const planId = ref('')
@@ -36,6 +38,10 @@ const memberDraft = ref('')
 const previewSha = ref('')
 /** The NPC publication the GM has been shown; publish sends exactly this digest and member list. */
 const npcPreview = ref<{ sha: string; members: string[]; detail: NpcPublishPreview } | null>(null)
+const npcDestination = ref<NpcDestinationDetails | null>(null)
+const remoteAlias = ref('')
+const branchRef = ref('')
+const npcRequests = ref<NpcPublicationResult[] | null>(null)
 
 // A decision needs a named reviewer. Remembering the last name is a per-viewer convenience only
 // (it is never sent unless the field is filled), so storage failures are ignored.
@@ -95,6 +101,13 @@ async function refresh() {
   try { status.value = await fetchStatus(planId.value.trim()) } catch (e) { status.value = null; error.value = msg(e) }
 }
 
+async function loadPlan() {
+  npcPreview.value = null
+  npcRequests.value = null
+  await refresh()
+  if (status.value?.npc_publication) recordPublicationResult(status.value.npc_publication)
+}
+
 async function create() {
   // Empty selection is refused here and, if it ever reached the server, by the CLI's own 400.
   if (!selected.value.length) {
@@ -108,7 +121,7 @@ async function create() {
   await guard(async () => {
     const plan = await createPlan([...selected.value], [...products.value], stop.value || undefined) as { plan_id?: string; id?: string }
     planId.value = plan.plan_id ?? plan.id ?? planId.value
-    await refresh()
+    await loadPlan()
   })
 }
 
@@ -118,6 +131,7 @@ async function stage(name: StreamStageName) {
     const r = await runStage(planId.value.trim(), name, l => output.value.push(l))
     output.value.push(`exit ${r.exitCode}`)
     await refresh()
+    if (name === 'resume' && status.value?.npc_publication) recordPublicationResult(status.value.npc_publication)
   })
 }
 
@@ -182,12 +196,45 @@ async function publish() {
     return
   }
   await guard(async () => {
-    output.value = []
-    const r = await publishNpcs(planId.value.trim(), [...shown.members], shown.sha, l => output.value.push(l))
     npcPreview.value = null
-    output.value.push(`exit ${r.exitCode}`)
+    const result = await publishNpcs(planId.value.trim(), [...shown.members], shown.sha)
+    recordPublicationResult(result)
     await refresh()
   })
+}
+
+function recordPublicationResult(result: NpcPublicationResult) {
+  const otherRequests = npcRequests.value?.filter(item => item.request_id && item.request_id !== result.request_id) ?? []
+  npcRequests.value = [result, ...otherRequests]
+}
+
+async function loadNpcDestination() {
+  await guard(async () => { npcDestination.value = await fetchNpcDestination() })
+}
+
+async function setNpcDestination() {
+  await guard(async () => {
+    npcDestination.value = await designateNpcDestination(remoteAlias.value.trim(), branchRef.value.trim())
+    npcPreview.value = null
+  })
+}
+
+async function loadNpcRequests() {
+  await guard(async () => {
+    const result = await fetchNpcPublicationStatus(planId.value.trim())
+    npcRequests.value = result.requests
+  })
+}
+
+async function retryNpcRequest(requestId: string) {
+  await guard(async () => {
+    recordPublicationResult(await retryNpcPublication(requestId))
+    await refresh()
+  })
+}
+
+function reference(value: unknown) {
+  return typeof value === 'string' ? value : JSON.stringify(value)
 }
 
 async function preview() {
@@ -233,6 +280,23 @@ onMounted(() => {
     </div>
     <div v-if="error" class="banner banner-error" data-testid="error" role="alert">{{ error }}</div>
 
+    <details class="npc-destination">
+      <summary>NPC publication destination</summary>
+      <button type="button" :disabled="busy" @click="loadNpcDestination">Check destination</button>
+      <form class="row" @submit.prevent="setNpcDestination">
+        <label>Git remote <input v-model="remoteAlias" data-testid="npc-remote" required /></label>
+        <label>Full branch ref <input v-model="branchRef" data-testid="npc-branch-ref" placeholder="refs/heads/…" required /></label>
+        <button type="submit" data-testid="npc-designate" :disabled="busy || !remoteAlias.trim() || !branchRef.trim()">Designate destination</button>
+      </form>
+      <div v-if="npcDestination" data-testid="npc-destination">
+        <p>{{ npcDestination.destination.endpoint }} <code>{{ npcDestination.destination.branch_ref }}</code></p>
+        <p>Campaign <code>{{ npcDestination.destination.campaign_id }}</code></p>
+        <p v-if="npcDestination.destination.campaign_prefix">Campaign directory <code>{{ npcDestination.destination.campaign_prefix }}</code></p>
+        <p>Published baseline <code>{{ npcDestination.baseline.revision }}</code></p>
+        <p v-if="npcDestination.next_action">{{ npcDestination.next_action }}</p>
+      </div>
+    </details>
+
     <section>
       <h2>1. Chapters</h2>
       <label>Summaries directory
@@ -264,8 +328,8 @@ onMounted(() => {
 
     <section>
       <h2>2. Plan</h2>
-      <label>Plan id <input v-model="planId" data-testid="plan-id" @change="refresh" /></label>
-      <button type="button" @click="refresh">Load status</button>
+      <label>Plan id <input v-model="planId" data-testid="plan-id" @change="loadPlan" /></label>
+      <button type="button" @click="loadPlan">Load status</button>
       <p v-if="status" data-testid="run-status">Status: <strong>{{ status.status }}</strong></p>
 
       <ol v-if="status" class="stepper" data-testid="stepper">
@@ -328,10 +392,34 @@ onMounted(() => {
       <div class="row">
         <button type="button" data-testid="npc-preview" :disabled="busy" @click="previewNpc">Preview NPC publication</button>
         <button type="button" data-testid="npc-publish" :disabled="busy" @click="publish">Publish previewed NPCs</button>
+        <button type="button" data-testid="npc-status" :disabled="busy" @click="loadNpcRequests">Publication status</button>
       </div>
       <div v-if="npcPreview" data-testid="npc-preview-detail">
-        <p>Preview <code data-testid="npc-preview-sha">{{ npcPreview.sha }}</code> — nothing has been written. Publishing sends this digest for:</p>
+        <p>Preview <code data-testid="npc-preview-sha">{{ npcPreview.sha }}</code></p>
+        <p data-testid="npc-preview-destination">{{ npcPreview.detail.destination.endpoint }} <code>{{ npcPreview.detail.destination.branch_ref }}</code>
+          · Campaign <code>{{ npcPreview.detail.destination.campaign_id }}</code></p>
+        <p v-if="npcPreview.detail.destination.campaign_prefix">Campaign directory <code>{{ npcPreview.detail.destination.campaign_prefix }}</code></p>
+        <p>Published baseline <code data-testid="npc-preview-baseline">{{ npcPreview.detail.baseline.revision }}</code></p>
         <ul><li v-for="m in npcPreview.detail.members" :key="m.slug">{{ m.subject }} <small>({{ m.slug }})</small></li></ul>
+      </div>
+      <p v-if="npcRequests && !npcRequests.length">No NPC publication requests found for this plan.</p>
+      <div v-for="r in npcRequests" :key="r.request_id ?? r.publication_status" data-testid="npc-publication-result" aria-live="polite">
+        <p>
+          <strong v-if="r.publication_status === 'confirmed'">Remote publication confirmed</strong>
+          <strong v-else-if="r.publication_status === 'unconfirmed'">Remote publication unconfirmed</strong>
+          <strong v-else-if="r.publication_status === 'stale'">Publication conflict</strong>
+          <strong v-else>Publication {{ r.publication_status }}</strong>
+        </p>
+        <p v-if="r.request_id">Request <code>{{ r.request_id }}</code></p>
+        <p v-if="r.remote_revision">Remote revision <code>{{ r.remote_revision }}</code></p>
+        <p v-if="r.receipt_refs">Receipts <code>{{ reference(r.receipt_refs) }}</code></p>
+        <p v-if="r.intervening_receipt">Intervening receipt <code>{{ reference(r.intervening_receipt) }}</code></p>
+        <p v-if="r.affected_inputs">Affected inputs <code>{{ reference(r.affected_inputs) }}</code></p>
+        <p v-if="r.local_reconciliation_pending">Local reconciliation pending. Local edits were preserved.</p>
+        <p v-if="r.reason || r.message || r.error">{{ r.reason || r.message || r.error }}</p>
+        <ul v-if="r.members?.length"><li v-for="m in r.members" :key="m.slug">{{ m.subject }} · {{ m.outcome }} <small v-if="m.reason">{{ m.reason }}</small></li></ul>
+        <button v-if="r.request_id && (r.local_reconciliation_pending || r.publication_status === 'unconfirmed')"
+          type="button" data-testid="npc-retry" :disabled="busy" @click="retryNpcRequest(r.request_id)">Retry publication recovery</button>
       </div>
 
       <h3>Grounding</h3>
@@ -358,6 +446,7 @@ onMounted(() => {
 <style scoped>
 .delta-run { padding: 1rem; max-width: 60rem; }
 section { margin-bottom: 1.5rem; }
+.npc-destination { margin-bottom: 1.5rem; }
 .row { display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center; margin: 0.5rem 0; }
 .banner { padding: 0.6rem 0.9rem; border-radius: 4px; margin-bottom: 1rem; border: 1px solid currentColor; }
 .banner-stale, .banner-partial { color: #8a5a00; }
