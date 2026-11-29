@@ -25,6 +25,7 @@ from pipelines.summary_native.authority_apply import (
     authority_dir,
 )
 from pipelines.summary_native.authority import AuthorityLedger, ReviewArtifactRef, ReviewDecisionRecord, ledger_bytes, ledger_path
+from pipelines.summary_native.review.decision_state import current_decision, index_events
 from pipelines.summary_native.review import custody as review_custody
 from pipelines.summary_native.review.models import (
     ReviewItem,
@@ -798,18 +799,20 @@ def review_status(campaign_dir: Path, review_id: str) -> dict:
         # current bytes. Read-only; a path that cannot be read safely is reported ``unreadable``.
         report = review_custody.stale_report(manifest.kind, source_custody, items, None,
                                              review_custody.disk_probe(root, lenient=True))
-    current = {}
-    for event in events:
-        if event.get("item_id"): current[event["item_id"]] = event
+    index = index_events(events)
     counts = {"pending":0,"approved":0,"rejected":0,"discussed":0,"withdrawn":0,"stale":0,"stale_at_last_refresh":0}
     for item in items:
-        event = current.get(item.item_id)
-        if item.item_id in stale_ids: counts["stale_at_last_refresh"] += 1; counts["pending"] += 1
-        elif event is None: counts["pending"] += 1
-        elif event.get("kind") == "withdrawal": counts["withdrawn"] += 1; counts["pending"] += 1
-        else:
-            key={"approve":"approved","reject":"rejected","discuss":"discussed"}[event["verdict"]]; counts[key] += 1
-            if key != "approved": counts["pending"] += 1
+        event = index.latest.get(item.item_id)
+        if item.item_id in stale_ids:
+            counts["stale_at_last_refresh"] += 1
+        elif event and event.get("kind") == "withdrawal":
+            counts["withdrawn"] += 1
+        elif current_decision(event, item, stale_ids):
+            key = {"approve": "approved", "reject": "rejected", "discuss": "discussed"}[event["verdict"]]
+            counts[key] += 1
+            if key == "approved":
+                continue
+        counts["pending"] += 1
     status = {"review_id":review_id,"generation":manifest.generation,"item_count":len(items),"counts":counts}
     status.update(review_custody.stale_by_npc(report, items))
     # One trustworthy figure (#647): ``stale`` is the live count, exactly the items ``stale_by_npc`` lists.

@@ -889,3 +889,66 @@ def test_scale_800_items_export_and_decide_under_60s(tmp_path):
     assert plan_s < 60 and write_s < 60, (plan_s, write_s)
     print(f"scale: {env['data']['members']} items, {len(packet['cards'])} cards: "
           f"export {export_s:.1f}s plan {plan_s:.1f}s write {write_s:.1f}s")
+
+
+def test_restage_and_reapprove_agree_across_readers(campaign):
+    from pipelines.summary_native.review import store
+
+    root, cid, sha, _, sources = campaign
+    rid = "cards-review"
+    item = _item(cid, rid, "first", summary_sha=sha)
+    _create(root, cid, rid, [item], sources)
+    _decide(root, rid, item, "approve", "accept_no_change", request="first-approval")
+
+    def check(approved):
+        counts = store.review_status(root, rid)["counts"]
+        assert counts["approved"] == int(approved)
+        rc, shown = _cli(root, "review", "show", rid)
+        shown = shown["data"]
+        assert rc == 0
+        assert counts["pending"] == shown["counts"]["pending"]
+        row = next(row for row in shown["items"] if row["item_id"] == item.item_id)
+        assert row["disposition"] == ("approve" if approved else "pending")
+        assert row["freshness"] == ("current" if approved else "stale")
+        if approved:
+            with pytest.raises(ReviewStoreError, match="REVIEW_CARDS_NOTHING_TO_EXPORT"):
+                cards.build_packet(root, rid, item_ids=[item.item_id])
+        else:
+            packet, _ = cards.build_packet(root, rid, item_ids=[item.item_id])
+            assert packet["cards"][0]["members"][0]["itemId"] == item.item_id
+
+    check(True)
+    revised = type(item).model_validate({
+        **item.model_dump(), "revision": 2, "claim_text": "Revised claim", "review_digest": None,
+    })
+    store.append_review_items(root, rid, expected_generation=1, items=(revised,), sources=())
+    check(False)
+    # A subsequent stage preserves this revision, clearing its stage-stale marker.
+    sibling = _item(cid, rid, "second", summary_sha=sha)
+    store.append_review_items(root, rid, expected_generation=2, items=(sibling,), sources=())
+    check(False)
+    store.save_decisions(root, rid, {
+        "version": 1, "request_id": "second-approval", "review_generation": 3, "reviewer": "GM",
+        "decisions": [{"item_id": item.item_id, "item_revision": 2, "review_digest": revised.review_digest,
+                       "expected_decision_revision": 1, "verdict": "approve", "disposition": "accept_no_change",
+                       "note": "Reviewed the revised claim."}],
+    })
+    check(True)
+
+
+@pytest.mark.parametrize(("change", "stale", "expected"), [
+    ({"review_digest": "0" * 64}, False, False),
+    ({"kind": "withdrawal"}, False, False),
+    ({}, True, False),
+    ({"decision_revision": None}, False, False),
+    ({"verdict": "reject"}, False, True),
+    ({"verdict": "discuss"}, False, True),
+])
+def test_current_decision_requires_exact_live_verdict(campaign, change, stale, expected):
+    from pipelines.summary_native.review.decision_state import current_decision
+
+    _, cid, summary_sha, _, _ = campaign
+    item = _item(cid, "cards-review", "one", summary_sha=summary_sha)
+    event = {"item_revision": item.revision, "review_digest": item.review_digest,
+             "decision_revision": 1, "verdict": "approve", **change}
+    assert current_decision(event, item, {item.item_id} if stale else set()) is expected
