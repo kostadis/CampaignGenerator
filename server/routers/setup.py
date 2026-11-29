@@ -1,4 +1,4 @@
-"""Setup API routes — D&D sheet conversion, make tracking list.
+"""Setup API routes for command discovery, D&D sheets and tracking lists.
 
 An *inheriting* service (feature 003): Setup owns no config document — there
 is no ``SetupConfigService`` and no ``setup.yaml`` — so it always runs on the
@@ -10,9 +10,10 @@ Like ``prep.py`` and ``connections.py``, these two emitted no ``--backend``
 before 003 and so ignored the sidebar toggle entirely.
 """
 
+from collections.abc import AsyncIterable
 from pathlib import Path
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
 from campaignlib.players_config import PLAYERS_CONFIG_FILENAME
@@ -27,12 +28,20 @@ def _cmd_opt(cmd: list[str], flag: str, value: str | int | None) -> None:
         cmd += [flag, str(value)]
 
 
-def _sse_response(cmd: list[str]) -> StreamingResponse:
+def _sse_response(events: AsyncIterable[str]) -> StreamingResponse:
     return StreamingResponse(
-        stream_subprocess(cmd, cwd=str(Path.cwd())),
+        events,
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@router.get("/command-index")
+async def get_command_index(request: Request):
+    if request.query_params or await request.body():
+        raise HTTPException(status_code=400, detail="The command index takes no arguments.")
+    cmd = [console_script("cg"), "--help"]
+    return _sse_response(stream_subprocess(cmd, cwd=str(Path.cwd()), save_run_log=False))
 
 
 # ── D&D Sheet → Markdown ───────────────────────────────────────────────────
@@ -84,7 +93,7 @@ async def run_dnd_sheet(
 
     cmd += selection_cli_args(selection)
 
-    return _sse_response(cmd)
+    return _sse_response(stream_subprocess(cmd, cwd=str(Path.cwd())))
 
 
 # ── Make Tracking List ──────────────────────────────────────────────────────
@@ -107,7 +116,7 @@ async def run_make_tracking(
     _cmd_opt(cmd, "--output", output)
     cmd += selection_cli_args(selection)
 
-    return _sse_response(cmd)
+    return _sse_response(stream_subprocess(cmd, cwd=str(Path.cwd())))
 
 
 # ── Resolved-selection preview (feature 003, FR-012) ───────────────────────

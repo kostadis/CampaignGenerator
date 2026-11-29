@@ -21,14 +21,19 @@ class InstalledDistribution:
     away: Path
 
     def run(
-        self, *args: str, check: bool = True, env_extra: dict[str, str] | None = None
+        self,
+        *args: str,
+        check: bool = True,
+        env_extra: dict[str, str] | None = None,
+        timeout: float | None = None,
     ) -> subprocess.CompletedProcess[str]:
         env = os.environ.copy()
         env.pop("PYTHONPATH", None)
         if env_extra:
             env.update(env_extra)
         return subprocess.run(
-            args, cwd=self.away, env=env, text=True, capture_output=True, check=check
+            args, cwd=self.away, env=env, text=True, capture_output=True,
+            check=check, timeout=timeout,
         )
 
     def members(self) -> set[str]:
