@@ -181,27 +181,3 @@ def test_the_tail_appears_only_in_response_to_a_query():
         "the tail band must be gated on an active query")
     assert "searching.value ? 0 :" in src, (
         "excludedCount must be 0 while the tail is on screen")
-
-
-# ── the signpost must cover #337's own case (review finding) ─────────────
-
-PROJECTIONS_VUE = FRONTEND / "views" / "grounding" / "ProjectionSections.vue"
-
-
-def test_blocked_sections_are_not_scoped_to_the_selection():
-    """`grounding_sections` assembles over SPECS[doc] — the doc's FULL section
-    list — regardless of `--sections`. So a build of only `spine` still dies on
-    a missing required `threads` file.
-
-    Filtering the explanation box to the SELECTED sections therefore produced
-    an empty box in exactly the #337 case it exists to explain: the GM sees a
-    bare `error: missing section file …/threads.md` and no route out.
-    """
-    src = PROJECTIONS_VUE.read_text(encoding="utf-8")
-    # the FILTERING assignment, not the `= []` reset in the success branch
-    i = src.index("blockedByMissingInput.value = sections.value")
-    assignment = src[i:i + 300]
-    assert "selected.value.has" not in assignment, (
-        "blockedByMissingInput must not be scoped to the selection — assemble() "
-        "runs over the whole doc spec")
-    assert "'no-input'" in assignment

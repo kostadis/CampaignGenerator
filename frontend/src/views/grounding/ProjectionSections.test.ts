@@ -66,6 +66,25 @@ describe('State Projection prerequisites', () => {
     expect(projectionRun!.props('disabled')).toBe(false)
   })
 
+  it('shows missing Threads when a different section is selected', async () => {
+    const threads = {
+      name: 'threads', mode: 'copy', state: 'no-input',
+      inputs: ['docs/threads.md'], missing: ['docs/threads.md'], provenance: null,
+    }
+    vi.mocked(apiFetch).mockImplementation(async path => path.includes('/sections')
+      ? { sections: [party, threads] }
+      : { files: [] })
+    const wrapper = mountProjection()
+    await flushPromises()
+
+    await wrapper.get('input[aria-label="Select party"]').setValue(true)
+    const projectionRun = wrapper.findAllComponents({ name: 'RunPanel' })
+      .find(panel => panel.props('label') === 'Rebuild selected section(s)')
+
+    expect(projectionRun?.props('params').sections).toEqual(['party'])
+    expect(projectionRun?.props('disabled')).toBe(true)
+    expect(wrapper.get('.blocked-box').text()).toContain('threads — needs docs/threads.md')
+  })
 
   it('moves a note to one role, saves it, and reloads the saved assignment', async () => {
     const note = 'notes/next-session.md'
