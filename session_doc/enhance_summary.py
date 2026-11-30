@@ -47,6 +47,7 @@ from campaignlib import (
     write_batch_sidecar,
 )
 from campaignlib.api.client import resolve_cli_model
+from session_doc.summary_pronouns import load_declarations, pronoun_constraint, review_pronouns
 from campaignlib.party_config import load_party_config_arg, require_from_config
 from campaignlib.players_config import speaker_map_from_configs
 from .io import parse_vtt
@@ -157,7 +158,8 @@ def _build_prompts(vtt_path: Path, gm_path: Path,
     return system, user, dialogue, gmassist_body
 
 
-def _write_output(out_path: Path, enriched: str) -> None:
+def _write_output(out_path: Path, enriched: str, declarations: dict[str, str]) -> None:
+    review_pronouns(enriched, declarations, out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(enriched.rstrip() + "\n", encoding="utf-8")
     print(f"\nWrote enriched summary to {out_path} ({len(enriched):,} chars)")
@@ -193,7 +195,7 @@ def _run_streaming(args, system: str, user: str, vtt_path: Path,
         verbose=args.verbose,
     )
     print("=" * 60)
-    _write_output(out_path, enriched)
+    _write_output(out_path, enriched, args.pronoun_declarations)
     if not args.no_log:
         _save_log(out_path, vtt_path, dialogue_len, gmassist_body, enriched, None)
 
@@ -218,6 +220,7 @@ def _submit(args, system: str, user: str, out_path: Path) -> str:
         "model": args.model,
         "custom_ids": [CUSTOM_ID],
         "output": str(out_path),
+        "pronoun_declarations": args.pronoun_declarations,
         "submitted_at": utc_now_iso(),
     })
     print(f"  Batch ID: {batch_id}")
@@ -243,7 +246,7 @@ def _collect_and_write(args, batch_id: str, out_path: Path,
               f"{record['status']} — {record.get('error')}", file=sys.stderr)
         sys.exit(1)
     enriched = record["text"] or ""
-    _write_output(out_path, enriched)
+    _write_output(out_path, enriched, args.pronoun_declarations)
     if record.get("usage"):
         print(f"  Usage: {record['usage']}")
     if sidecar and sidecar.exists():
@@ -274,11 +277,9 @@ def main() -> None:
                              "alone is an error. Omitting both skips the "
                              "pre-flight.")
     parser.add_argument("--party-config", metavar="FILE", default=None,
-                        help="party.yaml (conventionally <campaign>/config/party.yaml). "
-                             "REQUIRED: the player -> character map comes from each "
-                             "character's D&D Beyond sheet frontmatter (issue #265) and "
-                             "there is no party.md fallback — a sheet without frontmatter "
-                             "is a hard error. Run sheet_frontmatter --apply to add it.")
+                        help="party.yaml for declared character pronouns. Defaults "
+                             "to the campaign roster above the recap. Pass explicitly "
+                             "with --party to enable the speaker pre-flight.")
     parser.add_argument("--players-config", metavar="FILE", default=None,
                         help="players.yaml (conventionally "
                              "<campaign>/config/players.yaml). REQUIRED with "
@@ -345,6 +346,14 @@ def main() -> None:
         print(f"[Polling batch {batch_id} (submitted {payload.get('submitted_at')})...]")
         poll_batch(client, batch_id, interval=args.poll_interval,
                    on_tick=lambda b: print("  " + format_batch_progress(b), flush=True))
+        try:
+            if "pronoun_declarations" in payload:
+                args.pronoun_declarations = payload["pronoun_declarations"]
+            else:
+                roster_path = Path(args.party_config).expanduser() if args.party_config else None
+                args.pronoun_declarations = load_declarations(roster_path, out_path)
+        except ValueError as exc:
+            parser.error(str(exc))
         _collect_and_write(args, batch_id, out_path, sidecar=sidecar)
         return
 
@@ -383,6 +392,15 @@ def main() -> None:
         allow_speaker_mismatch=args.allow_speaker_mismatch,
     )
 
+    try:
+        args.pronoun_declarations = load_declarations(party_config_path, gm_path)
+    except ValueError as exc:
+        parser.error(str(exc))
+    constraint = pronoun_constraint(args.pronoun_declarations)
+    if constraint:
+        review_pronouns(gmassist_body, args.pronoun_declarations, gm_path)
+        user = f"{constraint}\n\n{user}"
+
     if not args.batch:
         _run_streaming(args, system, user, vtt_path, len(dialogue), gmassist_body, out_path)
         return
@@ -409,7 +427,7 @@ def main() -> None:
               file=sys.stderr)
         sys.exit(1)
     enriched = record["text"] or ""
-    _write_output(out_path, enriched)
+    _write_output(out_path, enriched, args.pronoun_declarations)
     if record.get("usage"):
         print(f"  Usage: {record['usage']}")
     if not args.no_log:

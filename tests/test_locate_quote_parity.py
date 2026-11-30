@@ -19,40 +19,12 @@ test assert that a function equals itself.
 """
 
 import re
-import sys
-from pathlib import Path
 
 import pytest
 
-_REPO_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(_REPO_ROOT))
-
-import campaignlib  # noqa: E402
-
-# Guard against the worktree import-shadowing trap, which otherwise surfaces
-# here as an opaque `ImportError: cannot import name 'locate_quote'` naming a
-# path most people won't read closely.
-#
-# The editable install's .pth hardcodes the MAIN checkout, so `campaignlib` can
-# resolve there even from inside a worktree — and once any earlier-collected
-# test module has imported it (tests/benchmarks/ does, and many test files have
-# no sys.path.insert of their own), it is cached in sys.modules and the
-# insert above cannot win. A run in that state is testing main's code, so a
-# green result here would be meaningless rather than reassuring.
-_resolved = Path(campaignlib.__file__).resolve().parent.parent
-if _resolved != _REPO_ROOT:
-    pytest.skip(
-        f"campaignlib resolved to {_resolved}, not this worktree ({_REPO_ROOT}) "
-        f"— the editable-install .pth points at the main checkout, so this run "
-        f"would be testing main's code, not the branch's. Run this file on its "
-        f"own (`pytest tests/test_locate_quote_parity.py`), or install this "
-        f"worktree into a venv of its own.",
-        allow_module_level=True,
-    )
-
-from campaignlib.textproc import locate_quote  # noqa: E402
-from pipelines.ensemble.extract_facts import verify_quotes  # noqa: E402
-from pipelines.ensemble.ensemble_merge import quote_offset  # noqa: E402
+from campaignlib.textproc import locate_quote
+from pipelines.ensemble.extract_facts import verify_quotes
+from pipelines.ensemble.ensemble_merge import quote_offset
 
 
 def _legacy_verified(quote: str, chunk: str) -> bool:

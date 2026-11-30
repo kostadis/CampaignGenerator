@@ -161,6 +161,7 @@ def chapter_for(campaign, rel_path: str) -> int | None:
 
 # ── relevance (research D9) ──────────────────────────────────────────────────
 
+FILE_MATCH_CAP = 2
 WHOLE_WORD_BONUS = 2.0
 HEADING_BONUS = 1.5
 BASENAME_BONUS = 1.0
@@ -176,7 +177,7 @@ def relevance_for(
     and a scoring rule that silently rewrites the caller's pattern is worse than
     one that declines to fire.
     """
-    score = float(match_count)
+    score = float(min(match_count, FILE_MATCH_CAP))
     if not regex and re.search(rf"\b{re.escape(query)}\b", line_text, re.IGNORECASE):
         score += WHOLE_WORD_BONUS
     if line_text.lstrip().startswith("#"):

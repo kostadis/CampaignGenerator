@@ -50,17 +50,11 @@ result set is complete.
 
 ### One behaviour worth knowing before you use it
 
-Relevance is `matches-in-this-file + bonuses` (research D9). On a corpus containing a
-few very large files, that term dominates: `Phandalin/docs/NeverwinterExpansionismandtheNorth.md`
-holds ~700 "Woodland Manse" lines and `toee/docs/ensemble/merged.json` holds ~1,500
-"Calmer" lines, so **one file can fill the entire first page of results.** Nothing is
-lost — the counts in the header tell you how many hits were withheld — but you will
-want one of:
-
-- `--tier authoritative` (or `working_reference`) to scope to the material you meant;
-- a longer, more specific query;
-- an `exclude` glob in the manifest for a machine artifact like `merged.json` that is
-  in scope only because `.json` is a searchable extension.
+Relevance adds up to two matching lines per file to the whole-word, heading, and
+basename bonuses. When the limit would cut off matches, search first reserves up to
+one tenth of the window per file (at least one hit). It fills any remaining slots
+with the highest-ranked remaining hits. The header reports how many hits the limit
+withheld.
 
 ---
 

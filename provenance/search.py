@@ -22,6 +22,7 @@ can walk around.
 from __future__ import annotations
 
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Sequence
@@ -239,7 +240,7 @@ def run_search(request: SearchRequest, manifest, workspace) -> SearchResponse:
     truncated_by_limit = 0
     if request.limit and request.limit > 0 and len(candidates) > request.limit:
         truncated_by_limit = len(candidates) - request.limit
-        candidates = candidates[: request.limit]
+        candidates = _select_result_window(candidates, request.limit)
 
     envelopes = [_assemble(request, context[c.campaign], c) for c in candidates]
 
@@ -323,6 +324,26 @@ class _Candidate:
     @property
     def dedup_key(self) -> tuple[str, str, int]:
         return (self.campaign, self.path, self.line)
+
+
+def _select_result_window(candidates: list[_Candidate], limit: int) -> list[_Candidate]:
+    """Reserve room for other matching files before filling the result window."""
+    per_file = max(1, limit // 10)
+    counts: Counter[tuple[str, str]] = Counter()
+    selected: list[_Candidate] = []
+    deferred: list[_Candidate] = []
+    for candidate in candidates:
+        key = (candidate.campaign, candidate.path)
+        if counts[key] >= per_file:
+            if len(deferred) < limit:
+                deferred.append(candidate)
+            continue
+        selected.append(candidate)
+        counts[key] += 1
+        if len(selected) == limit:
+            return selected
+    selected.extend(deferred[:limit - len(selected)])
+    return selected
 
 
 def _score(request: SearchRequest, ctx: _CampaignContext, result, form: str, counts):

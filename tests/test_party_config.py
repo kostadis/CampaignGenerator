@@ -201,3 +201,12 @@ def test_a_plain_roster_still_loads_and_saves(tmp_path):
     # The three-state arc_score encoding still round-trips beside the new keys.
     assert again.characters[1].trackless is True
     assert again.characters[0].arc_score == "../docs/tracking/brewbarry-score.md"
+
+
+def test_declared_pronouns_round_trip(tmp_path):
+    path = tmp_path / "party.yaml"
+    path.write_text("characters:\n- {name: Zinnia, sheet: zinnia.md, pronouns: he/him}\n")
+    roster = load_party_config(path)
+    assert roster.characters[0].pronouns == "he/him"
+    save_party_config(path, roster)
+    assert load_party_config(path).characters[0].pronouns == "he/him"

@@ -20,6 +20,7 @@ from __future__ import annotations
 import os
 import sys
 from dataclasses import dataclass, field
+from importlib.util import find_spec
 from pathlib import Path
 
 import pytest
@@ -33,21 +34,30 @@ FIXTURE_WORKSPACE = REPO_ROOT / "tests" / "fixtures" / "provenance"
 os.environ["MEMPALACE_BACKEND"] = "turbovec"
 os.environ["MEMPALACE_BACKEND_EXPLICIT"] = "turbovec"
 
-# The suite must import the tree it lives in.
-#
-# pytest's `prepend` import mode only puts `tests/` (and `tests/benchmarks/`) on
-# sys.path, the venv's `pytest` entry point does not put the cwd there, and the
-# editable install's .pth points at /home/kroussos/src/CampaignGenerator. So
-# inside a git worktree, any module that does not insert the repo root itself
-# imports the MAIN checkout — and once one has (tests/benchmarks/ is collected
-# first and does exactly that), sys.modules is poisoned for everything after it.
-# A whole-suite run then reports green against code the branch never touched.
-#
-# conftest is imported before any test module, so doing it once here closes that
-# for all of them. In the main checkout this is a no-op: the .pth already put
-# that same path on sys.path.
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
+# The editable install can put the main checkout ahead of this worktree.
+# Make the test checkout win, even if it was already farther down sys.path.
+if str(REPO_ROOT) in sys.path:
+    sys.path.remove(str(REPO_ROOT))
+sys.path.insert(0, str(REPO_ROOT))
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_sessionstart():
+    """Fail loudly if a plugin or startup hook already loaded another tree."""
+    loaded = sys.modules.get("campaignlib")
+    if loaded is None:
+        spec = find_spec("campaignlib")
+        origin = spec.origin if spec else None
+    else:
+        origin = getattr(loaded, "__file__", None)
+
+    expected = REPO_ROOT / "campaignlib" / "__init__.py"
+    if not origin or Path(origin).resolve() != expected:
+        pytest.exit(
+            f"campaignlib resolved outside this checkout: {origin!r}. "
+            f"Expected {expected}. Run pytest in an environment that imports this checkout.",
+            returncode=pytest.ExitCode.USAGE_ERROR,
+        )
 
 
 @pytest.fixture(scope="session")

@@ -375,7 +375,9 @@ def _load_exact_scene_extraction(
             "session_doc.io loader rules."
         )
 
-    resolved = resolve_scene_extraction_file(exact.parent, scene_index, scene_name)
+    resolved = resolve_scene_extraction_file(
+        exact.parent, scene_index, scene_name, match_scene_name=not loaded_from_directory,
+    )
     if resolved is None or not _same_resolved_path(resolved, exact):
         identity = loaded.get("name") or exact.name
         _die_exact_scene_file(
@@ -418,7 +420,7 @@ def _unvoiced_characters(args, players_config, party_cfg) -> "set[str] | None":
 
 
 def _load_bundle_scene_overrides(
-    raw_paths: list[str], selected: list[tuple[int, dict]],
+    raw_paths: list[str], selected: list[tuple[int, dict]], base_dir: Path,
 ) -> dict[int, dict]:
     """Resolve repeatable exact files to one selected full-plan scene each."""
     resolved: dict[int, dict] = {}
@@ -441,7 +443,8 @@ def _load_bundle_scene_overrides(
         claims: list[int] = []
         for index, section in selected:
             candidate = resolve_scene_extraction_file(
-                exact.parent, index, section.get("scene", "")
+                exact.parent, index, section.get("scene", ""),
+                match_scene_name=not _same_resolved_path(exact.parent, base_dir),
             )
             if candidate is not None and _same_resolved_path(candidate, exact):
                 claims.append(index)
@@ -1092,7 +1095,7 @@ def main() -> None:
 
     if args.batch_scenes and exact_files:
         try:
-            bundle_overrides = _load_bundle_scene_overrides(exact_files, sections)
+            bundle_overrides = _load_bundle_scene_overrides(exact_files, sections, sx_dir)
         except ValueError as exc:
             refuse_bundle("INVALID_SOURCE_OVERRIDE",
                           f"--scene-extraction-file {exc}")
@@ -1180,6 +1183,10 @@ def main() -> None:
                   "character, or 'shared_examples:'), or delete them.",
                   file=sys.stderr)
 
+    def extraction_for_index(index: int) -> dict | None:
+        source = resolve_scene_extraction_file(sx_dir, index)
+        return _extraction_for_path(scene_extractions, source) if source else None
+
     if args.batch_scenes:
         prepared: list[NarrationScene] = []
         for i, section in sections:
@@ -1187,9 +1194,7 @@ def main() -> None:
             scene_name = section.get("scene", "")
             match = bundle_overrides.get(i)
             if match is None:
-                resolved_source = resolve_scene_extraction_file(sx_dir, i, scene_name)
-                if resolved_source is not None:
-                    match = _extraction_for_path(scene_extractions, resolved_source)
+                match = extraction_for_index(i)
             if match is None:
                 refuse_bundle(
                     "SOURCE_NOT_FOUND",
@@ -1434,19 +1439,10 @@ def main() -> None:
         scene_name = section.get("scene", "")
         label      = f"{narrator} — {scene_name}" if scene_name else narrator
 
-        # Find the matching scene file (case-insensitive name match, fallback to index).
         if exact_scene_input is not None and i == exact_scene_input[0]:
             match = exact_scene_input[1]
         else:
-            match: dict | None = None
-            sn = (scene_name or "").lower().strip()
-            if sn:
-                for sx in scene_extractions:
-                    if sx["name"].lower().strip() == sn:
-                        match = sx
-                        break
-            if match is None and 1 <= i <= len(scene_extractions):
-                match = scene_extractions[i - 1]
+            match = extraction_for_index(i)
         if match is None:
             print(f"Error: no scene extraction matches '{scene_name}' (scene {i}).",
                   file=sys.stderr)

@@ -20,24 +20,7 @@ from pathlib import Path
 
 import pytest
 
-_REPO_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(_REPO_ROOT))
-
-import campaignlib  # noqa: E402
-
-# See tests/test_locate_quote_parity.py for why this guard exists: the
-# editable-install .pth points at the main checkout, so an earlier-collected
-# test module can pin main's campaignlib in sys.modules and make a worktree run
-# silently test the wrong code.
-_resolved = Path(campaignlib.__file__).resolve().parent.parent
-if _resolved != _REPO_ROOT:
-    pytest.skip(
-        f"campaignlib resolved to {_resolved}, not this worktree ({_REPO_ROOT}) "
-        f"— this run would be testing main's code. Run this file on its own.",
-        allow_module_level=True,
-    )
-
-from session_doc.verify_quotes import (  # noqa: E402
+from session_doc.verify_quotes import (
     ANNOTATION,
     Rule,
     SourceTranscript,
@@ -56,6 +39,8 @@ from session_doc.verify_quotes import (  # noqa: E402
     VerificationReport,
     now_iso,
 )
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
 
 VTT = """WEBVTT
 

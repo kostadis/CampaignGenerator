@@ -175,3 +175,21 @@ def test_codex_consistency_keeps_report_path_and_issue_count(tmp_path, monkeypat
     assert calls and calls[0][0] == "gpt-5-codex"
     assert report_path.read_text(encoding="utf-8").count("**Location**") == 2
     assert "Found 2 potential issue(s):" in capsys.readouterr().out
+
+
+def test_check_consistency_flags_pronouns_in_imported_gm_assist(tmp_path, monkeypatch, capsys):
+    config_path = _make_config(tmp_path)
+    (config_path.parent / "party.yaml").write_text(
+        "characters:\n- {name: Zinnia, sheet: zinnia.md, pronouns: he/him}\n"
+    )
+    recap = tmp_path / "session_2026_07_05_chapter_32.md"
+    recap.write_text("Zinnia spotted a secret door using her keen perception.\n")
+    monkeypatch.setattr(check_consistency, "client_from_args", lambda *a, **kw: object())
+    monkeypatch.setattr(check_consistency, "run_single_batch", lambda *a, **kw: "No issues.")
+    monkeypatch.setattr(sys, "argv", [
+        "check_consistency", str(recap), "--config", str(config_path), "--batch",
+    ])
+
+    check_consistency.main()
+
+    assert f"{recap}:1: possible pronoun mismatch for Zinnia (he/him): 'her'" in capsys.readouterr().err

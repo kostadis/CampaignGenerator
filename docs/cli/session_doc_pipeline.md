@@ -24,6 +24,12 @@ session_doc.md
 
 The "LLM extracts → human reviews and imposes structure → LLM renders inside that structure" rule (`~/.claude/CLAUDE.md`) drives the boundaries: each stage is the LLM doing one thing the human can verify before the next call inherits its output. Per-scene narration files mean a single bad voice take only requires re-running that scene.
 
+## Review character pronouns in the recap
+
+Declare each PC's pronouns in `config/party.yaml` alongside the name and sheet, for example `pronouns: he/him`. The Party editor can save this field. For a recap drafted outside the pipeline, run `summary_pronouns --prompt <recap-path>` to get the constraints for the drafting prompt. Run `summary_pronouns <recap-path>` on the draft before publishing it, including recaps named `session_YYYY_MM_DD_<title>.md`. Both commands find the campaign roster above the recap path or accept an explicit `--party-config`.
+
+`enhance_summary` applies the same constraints and flags possible mismatches in its input and output. `check_consistency` also checks its input. Findings report a line and the nearby PC name for review. Check who the pronoun refers to before changing it, especially in dialogue or when a sentence mentions more than one character.
+
 ## Batched scene extraction — `scene_extract --batch-scenes`
 
 ### What it is

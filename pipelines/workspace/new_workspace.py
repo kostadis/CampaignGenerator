@@ -5,7 +5,7 @@ Sets up the standard campaign layout expected by both the CLI tools and the
 FastAPI + Vue web UI:
 
     <workspace>/
-        config/config.yaml  ← shared config (portable: paths relative to config/)
+        config/config.yaml  ← shared config (portable: paths relative to the workspace)
         docs/               ← campaign_state.md, world_state.md, party.md, ...
         voice/              ← per-character voice files
         examples/           ← handcrafted style references
@@ -26,7 +26,6 @@ Usage:
 """
 
 import argparse
-import os
 import sys
 from pathlib import Path
 
@@ -192,30 +191,12 @@ def placeholder(docs_dir: Path, filename: str, content: str) -> Path:
 def rel_to_workspace(path: Path, workspace: Path) -> str:
     """Express ``path`` relative to ``workspace`` when it lives inside it.
 
-    For ``log_dir``, which is not resolved against the config's directory.
     Paths outside the workspace stay absolute.
     """
     try:
         return str(path.relative_to(workspace))
     except ValueError:
         return str(path)
-
-
-def rel_to_config(path: Path, workspace: Path, config_dir: Path) -> str:
-    """Express a document ``path`` relative to ``config_dir`` when it lives
-    inside the workspace.
-
-    ``load_config`` resolves ``documents[].path`` against the config file's
-    own directory, which is ``<workspace>/config/``, so a campaign-local doc
-    becomes ``../docs/world_state.md``. Keeps the checked-in config portable
-    across usernames and clone locations. Paths outside the workspace stay
-    absolute.
-    """
-    try:
-        path.relative_to(workspace)
-    except ValueError:
-        return str(path)
-    return os.path.relpath(path, config_dir)
 
 
 def main() -> None:
@@ -338,11 +319,11 @@ def main() -> None:
         encounter_architect="config/agents/encounter_architect.md",
         voice_keeper="config/agents/voice_keeper.md",
         # Campaign docs: relative to the workspace so the config stays portable.
-        campaign_state=rel_to_config(campaign_state_path, workspace, config_dir),
-        world_state=rel_to_config(world_state_path, workspace, config_dir),
-        mechanics=rel_to_config(mechanics_path, workspace, config_dir),
-        planning=rel_to_config(planning_path, workspace, config_dir),
-        party=rel_to_config(party_path, workspace, config_dir),
+        campaign_state=rel_to_workspace(campaign_state_path, workspace),
+        world_state=rel_to_workspace(world_state_path, workspace),
+        mechanics=rel_to_workspace(mechanics_path, workspace),
+        planning=rel_to_workspace(planning_path, workspace),
+        party=rel_to_workspace(party_path, workspace),
     )
     config_path = config_dir / "config.yaml"
     config_path.write_text(config_content, encoding="utf-8")

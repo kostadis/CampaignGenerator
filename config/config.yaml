@@ -1,5 +1,5 @@
 # D&D Campaign Session Prep — config
-# Paths can be absolute (/mnt/c/Users/...) or relative to where you run prep.py
+# Paths can be absolute (/mnt/c/Users/...) or relative to the campaign root
 
 system_prompt: config/system_prompt.md
 

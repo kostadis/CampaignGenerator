@@ -164,21 +164,18 @@ def _frontmatter_scene_name(text: str) -> str | None:
 
 
 def resolve_scene_extraction_file(
-    path: Path, scene_index: int, scene_name: str = ""
+    path: Path, scene_index: int, scene_name: str = "", *, match_scene_name: bool = False
 ) -> Path | None:
     """Return the eligible file for one scene in one extraction directory.
 
-    Eligibility and scaffold/plain shadowing come only from
-    ``scene_extraction_files``. This resolver adds the per-scene association:
-    prefer an explicit frontmatter scene identity, disambiguate repeated
-    identities with the selected ``NN_`` prefix, then fall back only to that
-    prefix. A unique identity may still cross prefixes because plan retitling
-    can leave the plan index and extraction filename out of sync.
+    Raw Stage-2 files are joined to the plan by their numeric prefix.
+    Derived layers can opt into matching a declared scene identity to retain
+    compatibility with files written under an older plan.
     """
     by_stem = scene_extraction_files(path)
     wanted = scene_name.strip().casefold()
     prefix = f"{scene_index:02d}_"
-    if wanted:
+    if match_scene_name and wanted:
         identity_matches: list[tuple[str, Path]] = []
         for stem in sorted(by_stem):
             f = by_stem[stem]
@@ -198,7 +195,7 @@ def resolve_scene_extraction_file(
             return identity_matches[0][1]
 
     matches = [f for stem, f in by_stem.items() if stem.startswith(prefix)]
-    return sorted(matches)[0] if matches else None
+    return min(matches, key=lambda f: (not f.name.endswith(".scaffold.md"), f.name)) if matches else None
 
 
 def _claims_verbatim(body: str) -> bool:

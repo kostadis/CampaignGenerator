@@ -21,20 +21,7 @@ from pathlib import Path
 
 import pytest
 
-_REPO_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(_REPO_ROOT))
-
-import campaignlib  # noqa: E402
-
-# See tests/test_locate_quote_parity.py for why this guard exists.
-_resolved = Path(campaignlib.__file__).resolve().parent.parent
-if _resolved != _REPO_ROOT:
-    pytest.skip(
-        f"campaignlib resolved to {_resolved}, not this worktree ({_REPO_ROOT}).",
-        allow_module_level=True,
-    )
-
-from campaignlib.transcript_corrections import (  # noqa: E402
+from campaignlib.transcript_corrections import (
     CorrectionsError,
     TranscriptCorrection,
     TranscriptCorrectionRecord,
@@ -44,7 +31,9 @@ from campaignlib.transcript_corrections import (  # noqa: E402
     import_edits,
     load_record,
 )
-from campaignlib.vtt import GENERATED_MARK, VttError, parse, render  # noqa: E402
+from campaignlib.vtt import GENERATED_MARK, VttError, parse, render
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
 
 RAW = """WEBVTT
 
@@ -142,6 +131,17 @@ def test_author_notes_survive_and_generated_notes_do_not():
 def test_not_webvtt_raises():
     with pytest.raises(VttError, match="not a WebVTT"):
         parse("1\n00:00:01.000 --> 00:00:02.000\nhi\n")
+
+
+@pytest.mark.parametrize("separator", ["", "\n"])
+def test_concatenated_vtt_raises_with_or_without_a_blank_line(separator):
+    with pytest.raises(VttError, match="concatenated"):
+        parse(RAW + separator + RAW)
+
+
+def test_duplicate_cue_indices_without_a_second_header_raise():
+    with pytest.raises(VttError, match="duplicate cue index 2"):
+        parse(RAW.replace("\n3\n", "\n02\n"))
 
 
 def test_no_cues_raises_rather_than_returning_empty():
