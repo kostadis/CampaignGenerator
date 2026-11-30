@@ -8,7 +8,7 @@ from pathlib import Path
 
 from _delta_us2 import copy_fixture, make_plan  # noqa: F401
 from pipelines.summary_native import npc_authored, npc_compose, npc_draft, npc_publish
-from pipelines.summary_native.authority import AuthorityLedger
+from pipelines.summary_native.authority import AuthorityLedger, ledger_path
 from pipelines.summary_native.authority_apply import initialize_ledger
 from pipelines.summary_native.cli import main
 from pipelines.summary_native.review.store import read_snapshot
@@ -117,9 +117,11 @@ def publication_branch(root: Path, remote: Path, branch: str = "published") -> t
     from pipelines.summary_native.delta.publication_remote import DESTINATION_REL, configure_destination
     from pipelines.summary_native.review.store import initialize_campaign
 
-    initialize_ledger(root, AuthorityLedger(version=2, campaign="delta-fixture", revision=1), actor="test")
+    if not ledger_path(root).exists():
+        initialize_ledger(root, AuthorityLedger(version=2, campaign="delta-fixture", revision=1), actor="test")
     identity = initialize_campaign(root)
-    git(root, "init", "--quiet", "-b", branch)
+    if not (root / ".git").exists():
+        git(root, "init", "--quiet", "-b", branch)
     git(root, "config", "user.name", "NPC Publisher")
     git(root, "config", "user.email", "npc@example.test")
     git(root, "add", "config", "docs")

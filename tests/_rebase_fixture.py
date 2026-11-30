@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -253,10 +254,25 @@ def stage_pending_ch6(fx: RebaseFixture, capsys, monkeypatch, *, npc: bool = Fal
     source6 = root / "docs/summaries/006-the-cellar.md"
     source6.write_text(CHAPTER_6, encoding="utf-8")
     if npc:
+        from _delta_npc_support import publication_branch
+        from _delta_us2 import FIX
+        from pipelines.summary_native.delta.publication_remote import PUBLISH_LOG_REL
+
         (root / "docs/entity_registry.yaml").write_text(REGISTRY, encoding="utf-8")
         # the promotion factory writes `version: 1`, which `load_players_config` (the NPC census reads it) refuses
         (root / "config/players.yaml").write_text(
             "players:\n  - id: fixture-player\n    name: Fixture Player\n    plays:\n      - Mara Vale\n", encoding="utf-8")
+        # Designation needs an existing published dossier. Use the chapter-1 dossier so
+        # the baseline introduces no NPC consumers of the corrected chapters 2 through 5.
+        slug = "envoy-sella-marr"
+        published_log = json.loads((FIX / PUBLISH_LOG_REL).read_text(encoding="utf-8"))
+        log_path = root / PUBLISH_LOG_REL
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_path.write_text(json.dumps({slug: published_log[slug]}) + "\n", encoding="utf-8")
+        dossier = Path("docs/npcs") / f"{slug}.md"
+        shutil.copyfile(FIX / dossier, root / dossier)
+        branch = git(root, "symbolic-ref", "--short", "HEAD")
+        publication_branch(root, root.parent / "publish.git", branch=branch)
     pid, _line = prepare(capsys, root, source6, monkeypatch,
                          "{line}\n" + NEW_LINE_6, support=SUPPORT_6, products=("grounding", "npc") if npc else ("grounding",))
     assert run(capsys, root, "grounding", "check", "--plan", pid)["passed"] is True
