@@ -240,6 +240,7 @@ class RetrievalResult:
     # then identical to the pre-feature output).
     library_status: str | None = None
     library_reason: str | None = None
+    library_warnings: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         out = {
@@ -263,6 +264,8 @@ class RetrievalResult:
             out["library_status"] = self.library_status
             if self.library_reason:
                 out["library_reason"] = self.library_reason
+            if self.library_warnings:
+                out["library_warnings"] = self.library_warnings
         return out
 
 
@@ -396,7 +399,7 @@ def _fetch_library(query: str, k_library: int) -> dict:
 def _fetch_library_impl(query: str, k_library: int) -> dict:
     """Search the DMsGuild library; never raises.
 
-    Returns ``{"status", "reason", "results"}``; status is one of ok,
+    Returns ``{"status", "reason", "results"}`` with optional warnings; status is one of ok,
     not_configured, not_built, embedder_mismatch, unavailable.
     """
     try:
@@ -412,7 +415,10 @@ def _fetch_library_impl(query: str, k_library: int) -> dict:
         except LibraryError as exc:
             status = exc.code if exc.code in ("not_configured", "not_built", "embedder_mismatch") else "unavailable"
             return {"status": status, "reason": str(exc), "results": []}
-        return {"status": "ok", "reason": None, "results": out.results}
+        payload = {"status": "ok", "reason": None, "results": out.results}
+        if out.warnings:
+            payload["warnings"] = out.warnings
+        return payload
     except Exception as exc:  # noqa: BLE001
         logger.warning("library search failed: %s", exc)
         return {"status": "unavailable", "reason": str(exc), "results": []}
@@ -480,6 +486,7 @@ def reconcile(
     if library_result is not None:
         result.library_status = library_result.get("status")
         result.library_reason = library_result.get("reason")
+        result.library_warnings = library_result.get("warnings") or []
         for r in (library_result.get("results") or [])[:k_library]:
             result.hits.append(_shape_passage(r))
             bid = _coerce_int(r.get("book_id"))

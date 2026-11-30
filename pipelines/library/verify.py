@@ -9,6 +9,7 @@ import re
 from pathlib import Path
 
 from pipelines.library import LibraryError
+from pipelines.library.build import LEDGER, read_json
 
 _WS = re.compile(r"\s+")
 
@@ -28,10 +29,16 @@ def _normalise(text: str) -> tuple[str, list[int]]:
 
 
 def verify_citation(work_dir, file: str, quote: str) -> dict:
-    root = (Path(work_dir) / "rendered").resolve()
+    work = Path(work_dir)
+    root = (work / "rendered").resolve()
     path = (root / file).resolve()
     if root not in path.parents:
         raise LibraryError(f"{file} is outside the rendered library tree; refusing")
+    room = path.relative_to(root).parts[0]
+    if room.startswith("b") and room[1:].isdecimal():
+        ledger = read_json(work / LEDGER, {})
+        if ledger.get(room[1:], {}).get("status") in ("skipped", "failed"):
+            return {"file": file, "found": False, "offset": None}
     if not path.is_file():
         return {"file": file, "found": False, "offset": None}
     q = _WS.sub(" ", quote).strip()

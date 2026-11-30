@@ -8,7 +8,9 @@ from pathlib import Path
 from pipelines.library.build import LEDGER, MANIFEST, dir_bytes, read_json
 from pipelines.library.config import LibraryConfig
 from pipelines.library.select import select_books_report
-from pipelines.library.state import embedder_matches, read_stamp, rendered_root
+from pipelines.library.state import (
+    embedder_endpoint_changed, embedder_matches, read_stamp, rendered_root,
+)
 
 
 def stale_book_ids(config: LibraryConfig) -> list[int]:
@@ -58,6 +60,7 @@ def status(config: LibraryConfig) -> dict:
         "added": added,
         "removed": removed,
         "embedder_match": embedder_matches(config, stamp) if stamp else None,
+        "embedder_endpoint_changed": embedder_endpoint_changed(config, stamp) if stamp else None,
         "palace": str(config.palace),
         "index_bytes": dir_bytes(config.palace),
     }

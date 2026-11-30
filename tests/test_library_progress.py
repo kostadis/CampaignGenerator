@@ -28,7 +28,7 @@ def test_build_progress_on_stderr(tmp_path, capsys):
     text = cap.err
     for needle in ("palace", "turbovec", "qwen3-embedding:0.6b", "2 books selected",
                    "rendering 1/2 Book 1", "rendering 2/2 Book 2",
-                   "mining all files into wing", "mined in", "done:"):
+                   "mining 2 files into wing", "mined in", "done:"):
         assert needle in text, needle
 
 

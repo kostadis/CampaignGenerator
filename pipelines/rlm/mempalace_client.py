@@ -30,6 +30,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 from pathlib import Path
 from typing import Any, Iterable
@@ -458,9 +459,6 @@ class FakeMempalaceClient:
 # ``metadata.source_file``). ``delete_room`` composes them: list the room,
 # delete each distinct source. No rebuild fallback is needed.
 
-import tempfile
-from pathlib import Path
-
 _LIST_PAGE = 100
 
 
@@ -472,13 +470,16 @@ def mine(
     env: dict | None = None,
     files: Iterable[str] | None = None,
     stream: bool = True,
+    skipped: dict[str, str] | None = None,
 ) -> str:
     """Run ``mempalace mine <root> --direct --wing <wing>`` against ``palace``.
 
     ``--direct``: the shared daemon could be serving a live palace. ``files``
     (relative to ``render_root``) limits the run to exactly those files via
     ``--files-from``. ``env`` is passed through; the caller's dict is not
-    mutated. Raises :class:`MempalaceProcessError` on a non-zero exit.
+    mutated. An optional ``skipped`` mapping receives file paths and reasons
+    from the machine-readable skip report and requires an explicit file list.
+    Raises :class:`MempalaceProcessError` on a non-zero exit or invalid report.
 
     stderr is merged into stdout. With ``stream`` (default) each line is echoed
     live to *this process's stderr* (so stdout stays clean for JSON); the
@@ -491,13 +492,17 @@ def mine(
     # arrives in 8 KB bursts instead of live.
     run_env["PYTHONUNBUFFERED"] = "1"
     cmd = ["mempalace", "--palace", str(palace), "mine", str(render_root), "--direct", "--wing", wing]
-    tmp = None
-    try:
+    if skipped is not None and files is None:
+        raise ValueError("a skip report requires explicit mine files")
+    with tempfile.TemporaryDirectory(prefix="library-mine-") as tmp:
         if files is not None:
-            tmp = tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8")
-            tmp.write("\n".join(files))
-            tmp.close()
-            cmd += ["--files-from", tmp.name]
+            listed = tuple(files)
+            files_path = Path(tmp) / "files.txt"
+            files_path.write_text("\n".join(listed), encoding="utf-8")
+            cmd += ["--files-from", str(files_path)]
+        if skipped is not None:
+            report_path = Path(tmp) / "skips.json"
+            cmd += ["--skips-json", str(report_path)]
         proc = subprocess.Popen(
             cmd, env=run_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, bufsize=1,
@@ -512,15 +517,36 @@ def mine(
         finally:
             proc.stdout.close()
             returncode = proc.wait()
-    finally:
-        if tmp is not None:
-            Path(tmp.name).unlink(missing_ok=True)
-    out = "".join(chunks)
-    if returncode != 0:
-        raise MempalaceProcessError(
-            f"mempalace mine exited {returncode}: {out.strip()[-500:]}"
-        )
-    return out
+
+        out = "".join(chunks)
+        if returncode != 0:
+            raise MempalaceProcessError(
+                f"mempalace mine exited {returncode}: {out.strip()[-500:]}"
+            )
+        if skipped is not None:
+            skipped.update(_read_skip_report(report_path, set(listed)))
+        return out
+
+
+def _read_skip_report(report_path: Path, listed: set[str]) -> dict[str, str]:
+    try:
+        records = json.loads(report_path.read_text(encoding="utf-8"))
+        if not isinstance(records, list):
+            raise ValueError("expected a JSON array")
+        skipped: dict[str, str] = {}
+        for row in records:
+            if not isinstance(row, dict) or not all(
+                isinstance(row.get(key), str) for key in ("path", "reason", "detail")
+            ):
+                raise ValueError("expected records with path, reason and detail")
+            path, reason, detail = row["path"], row["reason"], row["detail"]
+            if path not in listed or not reason:
+                raise ValueError(f"unexpected skip record for {path!r}")
+            message = f"{reason} ({detail})" if detail and detail != reason else reason
+            skipped[path] = f"{skipped[path]}; {message}" if path in skipped else message
+        return skipped
+    except (OSError, ValueError) as exc:
+        raise MempalaceProcessError(f"mempalace mine gave no usable skip report: {exc}") from exc
 
 
 def _check_result(result, what: str) -> None:
@@ -602,10 +628,13 @@ class LibraryPalaceClient:
         self.palace = palace
         self.env = env
 
-    def mine(self, render_root, *, wing: str, files: Iterable[str] | None = None,
-             stream: bool = True) -> str:
-        return mine(render_root, palace=self.palace, wing=wing, env=self.env, files=files,
-                    stream=stream)
+    def mine(self, render_root, *, wing: str, files: Iterable[str],
+             stream: bool = True) -> dict[str, str]:
+        """Mine the listed render-relative files and return skips by path."""
+        skipped: dict[str, str] = {}
+        mine(render_root, palace=self.palace, wing=wing, env=self.env, files=files,
+             stream=stream, skipped=skipped)
+        return skipped
 
     def delete_room(self, wing: str, room: str) -> int:
         return delete_room(self.palace, wing, room, env=self.env)
