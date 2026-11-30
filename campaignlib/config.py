@@ -85,8 +85,28 @@ def _expand_env(value):
     return value
 
 
+def _workspace_path(value: str, root: Path, config_dir: Path, *, document: bool = False) -> str:
+    relative = Path(value).expanduser()
+    if relative.is_absolute():
+        return value
+    if document and relative.parts[:1] == ("..",):
+        return os.path.relpath(config_dir / relative, root)
+    if ".." in relative.parts:
+        return value
+    canonical = root / relative
+    legacy = config_dir / relative
+    if canonical.exists() or canonical.is_symlink() or not legacy.is_file():
+        return value
+    if document and (root / "docs/grounding").exists():
+        from campaignlib.grounding_bundle import classify_managed_path
+
+        if classify_managed_path(canonical, root, allow_unpublished=True) is not None:
+            return value
+    return legacy.relative_to(root).as_posix()
+
+
 def load_config(config_path: str) -> tuple[dict, Path]:
-    """Load a YAML config file. Returns (config_dict, config_directory).
+    """Load a YAML config file. Returns (config_dict, campaign_root).
 
     Environment variables (``$VAR`` / ``${VAR}``) in string values are
     expanded after parsing — see :func:`_expand_env`.
@@ -98,7 +118,26 @@ def load_config(config_path: str) -> tuple[dict, Path]:
         sys.exit(1)
     p = Path(config_path).expanduser().resolve()
     with open(p) as f:
-        return _expand_env(yaml.safe_load(f)), p.parent
+        config = _expand_env(yaml.safe_load(f))
+    root = p.parent
+    if p.parent.name == CONFIG_DIR_NAME:
+        root = p.parent.parent
+        if isinstance(config, dict):
+            # Keep prior config-directory references working. New paths use
+            # the campaign root, which takes priority over a local file.
+            for document in (config.get("documents") or []):
+                value = document.get("path")
+                if value:
+                    document["path"] = _workspace_path(value, root, p.parent, document=True)
+            if config.get("system_prompt"):
+                config["system_prompt"] = _workspace_path(config["system_prompt"], root, p.parent)
+            for label, value in (config.get("agents") or {}).items():
+                if value:
+                    config["agents"][label] = _workspace_path(value, root, p.parent)
+    if isinstance(config, dict):
+        log_dir = os.path.expandvars(config.get("log_dir", "logs/"))
+        config["log_dir"] = str(root / Path(log_dir).expanduser())
+    return config, root
 
 
 # ── File I/O ──────────────────────────────────────────────────────────────────
@@ -108,8 +147,7 @@ def load_file(path: str, base_dir: Path | None = None) -> str:
     p = Path(os.path.expandvars(path)).expanduser()
     if not p.is_absolute() and base_dir:
         p = base_dir / p
-    # Config paths are relative to the config directory (``../docs/x.md``) and
-    # session tools take ``../../docs/party.md`` from a session directory, so
+    # Session tools take ``../../docs/party.md`` from a session directory, so
     # classify and read the same lexically normalized spelling, as
     # ``assemble_docs`` and ``load_files_snapshot`` do. Reading the normalized
     # path keeps the bytes read identical to the path that was classified.
@@ -315,8 +353,7 @@ def assemble_docs(config: dict, doc_labels: list[str], base_dir: Path | None = N
         path = Path(os.path.expandvars(str(available[label]))).expanduser()
         if not path.is_absolute() and base_dir is not None:
             path = Path(base_dir) / path
-        # Config paths are intentionally relative to the config directory and
-        # commonly begin with ``../docs``. Normalize that trusted join before
+        # Normalize the workspace-relative join before
         # the managed-path boundary rejects lexical traversal from callers.
         resolved.append((label, Path(os.path.normpath(str(path.absolute())))))
     managed: dict[str, str] = {}

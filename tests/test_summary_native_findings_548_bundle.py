@@ -84,7 +84,7 @@ def test_absent_baseline_lets_unrelated_documents_load(tmp_path):
     root = _campaign(tmp_path, "pristine")
     (root / "docs/mechanics.md").write_text("# Mechanics\n\nArc scores.\n", encoding="utf-8")
     config, base = load_config(str(root / "config/config.yaml"))
-    config["documents"].append({"label": "mechanics", "path": "../docs/mechanics.md"})
+    config["documents"].append({"label": "mechanics", "path": "docs/mechanics.md"})
     assert "Arc scores." in assemble_docs(config, ["mechanics"], base)
 
 

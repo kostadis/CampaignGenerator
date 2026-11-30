@@ -32,7 +32,7 @@ def test_new_workspace_writes_config_dir_config(tmp_path, monkeypatch, capsys):
 
     config, base_dir = load_config(str(config_file))
     paths = {d["label"]: d["path"] for d in config["documents"]}
-    assert paths["campaign_state"] == "../docs/campaign_state.md"
+    assert paths["campaign_state"] == "docs/campaign_state.md"
     assert paths["world_state"] == str(external.resolve())
     assert "External lore." in assemble_docs(config, _LABELS, base_dir)
     assert config["system_prompt"] == "config/system_prompt.md"

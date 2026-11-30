@@ -2,18 +2,24 @@
 
 Campaign configuration belongs at `<campaign>/config/config.yaml`. The `new_workspace` command creates that file, and `prep --config <campaign>/config/config.yaml --beat "..."` selects it. Documents and logs belong to the campaign workspace, never beside installed application files.
 
+Relative document, prompt, agent, and log paths are based at the campaign root.
+For compatibility, a document path beginning with `../` still uses the old
+config-directory base. An existing file beside the config is also accepted for
+documents, prompts, and agents when the workspace-relative file is absent. Use
+an absolute path for a document outside the campaign.
+
 The config may keep logical prompt names such as `config/system_prompt.md` and `config/agents/lore_oracle.md`. Shipped defaults for those names live under `campaignlib/resources/` in the wheel. A same-name file under `<campaign>/config/agents/` wins over a shipped agent prompt. Place a campaign-specific `config/system_prompt.md` in the workspace to override the shipped system prompt. An explicit absolute prompt path must exist; it is not replaced by a similarly named shipped file.
 
 ```yaml
 system_prompt: config/system_prompt.md
-log_dir: ../logs
+log_dir: logs
 agents:
   lore_oracle: config/agents/lore_oracle.md
   encounter_architect: config/agents/encounter_architect.md
   voice_keeper: config/agents/voice_keeper.md
 documents:
   - label: world_state
-    path: ../docs/world_state.md
+    path: docs/world_state.md
 ```
 
 The external host settings file is separate: mneme renders `~/.config/campaigngenerator/wiring.yaml` by default. See the [installable package guide](../docs/cli/installable_package.md) and [wiring migration](../docs/config/wiring-migration.md) when moving from an old checkout.

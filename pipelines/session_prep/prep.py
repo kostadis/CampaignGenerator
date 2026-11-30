@@ -362,7 +362,7 @@ def main() -> None:
         "--campaign-dir",
         default=None,
         help="Campaign workspace root (default: $CAMPAIGN_DIR or the config "
-             "file's parent directory). Used to locate docs/dossier_proposal.md.",
+             "file's owning campaign root). Used to locate docs/dossier_proposal.md.",
     )
     parser.add_argument(
         "--require-proposal",
@@ -385,7 +385,7 @@ def main() -> None:
     config, base_dir = load_config(args.config)
 
     # Locate the campaign directory for proposal lookup. Priority:
-    #   --campaign-dir flag → $CAMPAIGN_DIR env → parent of the config file.
+    #   --campaign-dir flag → $CAMPAIGN_DIR env → owning campaign root.
     import os as _os
 
     from pipelines.rlm.proposal_loader import (

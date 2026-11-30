@@ -111,3 +111,66 @@ def test_new_workspace_logical_prompt_names_remain_readable(tmp_path):
 def test_load_repo_file_missing_exits():
     with pytest.raises(SystemExit):
         load_repo_file("config/does_not_exist_xyz.md")
+
+
+def test_migrated_config_uses_workspace_relative_documents(tmp_path):
+    from campaignlib.config import assemble_docs
+
+    workspace = tmp_path / "campaign"
+    config_dir = workspace / "config"
+    config_dir.mkdir(parents=True)
+    (workspace / "docs").mkdir()
+    (workspace / "docs/state.md").write_text("campaign state")
+    (config_dir / "docs").mkdir()
+    (config_dir / "docs/state.md").write_text("shadow state")
+    (config_dir / "system_prompt.md").write_text("campaign prompt")
+    (config_dir / "agents").mkdir()
+    (config_dir / "agents/lore_oracle.md").write_text("campaign agent")
+    cfg_file = config_dir / "config.yaml"
+    cfg_file.write_text(
+        "log_dir: review-logs\n"
+        "system_prompt: config/system_prompt.md\n"
+        "agents: {lore_oracle: config/agents/lore_oracle.md}\n"
+        "documents:\n"
+        "  - {label: state, path: docs/state.md}\n"
+        "  - {label: legacy, path: ../docs/state.md}\n"
+        "  - {label: config_local, path: ../config/docs/state.md}\n"
+    )
+
+    config, root = load_config(str(cfg_file))
+
+    assert root == workspace
+    assert config["log_dir"] == str(workspace / "review-logs")
+    assert load_repo_file(config["system_prompt"], root) == "campaign prompt"
+    assert load_repo_file(config["agents"]["lore_oracle"], root) == "campaign agent"
+    assert assemble_docs(config, ["state", "legacy", "config_local"], root) == (
+        "## state\n\ncampaign state\n\n---\n\n## legacy\n\ncampaign state"
+        "\n\n---\n\n## config_local\n\nshadow state"
+    )
+
+
+def test_workspace_paths_keep_sole_config_local_files(tmp_path):
+    from campaignlib.config import assemble_docs
+
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    for name in ("notes.md", "prompt.md", "oracle.md"):
+        (config_dir / name).write_text(f"legacy {name}")
+    config_file = config_dir / "config.yaml"
+    config_file.write_text(
+        "system_prompt: prompt.md\n"
+        "agents: {oracle: oracle.md}\n"
+        "documents: [{label: notes, path: notes.md}]\n"
+    )
+
+    config, root = load_config(str(config_file))
+    assert assemble_docs(config, ["notes"], root) == "## notes\n\nlegacy notes.md"
+    assert load_repo_file(config["system_prompt"], root) == "legacy prompt.md"
+    assert load_repo_file(config["agents"]["oracle"], root) == "legacy oracle.md"
+
+    for name in ("notes.md", "prompt.md", "oracle.md"):
+        (tmp_path / name).write_text(f"workspace {name}")
+    config, root = load_config(str(config_file))
+    assert assemble_docs(config, ["notes"], root) == "## notes\n\nworkspace notes.md"
+    assert load_repo_file(config["system_prompt"], root) == "workspace prompt.md"
+    assert load_repo_file(config["agents"]["oracle"], root) == "workspace oracle.md"

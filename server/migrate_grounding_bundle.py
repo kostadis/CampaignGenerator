@@ -384,8 +384,11 @@ def plan_migration(campaign_dir: Path) -> dict[str, Any]:
             entry.get("label"): entry.get("path") for entry in config.get("documents", [])
             if isinstance(entry, dict)
         }
-        expected = {name: f"../docs/{name}.md" for name in ("world_state", "campaign_state", "party", "planning")}
-        if any(configured.get(label) != path for label, path in expected.items()):
+        expected = ("world_state", "campaign_state", "party", "planning")
+        if any(
+            configured.get(label) not in (f"docs/{label}.md", f"../docs/{label}.md")
+            for label in expected
+        ):
             raise MigrationError("configured grounding documents do not identify the loose legacy bundle")
         from pipelines.summary_native.outline import load_outline
         for name in expected:
