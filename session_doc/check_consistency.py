@@ -34,6 +34,9 @@ from campaignlib import (
     stream_api,
 )
 from campaignlib.api.client import resolve_cli_model
+from campaignlib.constants import config_path
+from campaignlib.party_config import PARTY_CONFIG_FILENAME
+from session_doc.summary_pronouns import load_declarations, review_pronouns
 from campaignlib.consistency import (
     ConsistencyDocument,
     GroupedConsistencyProtocolError,
@@ -114,14 +117,21 @@ def main() -> None:
             print(f"Error: document is not a file: {doc_path}", file=sys.stderr)
             sys.exit(1)
 
-    documents = [
-        ConsistencyDocument(
-            identifier=f"D{index:02d}",
-            path=doc_path,
-            text=doc_path.read_text(encoding="utf-8").strip(),
-        )
-        for index, doc_path in enumerate(doc_paths, start=1)
-    ]
+    declarations = {}
+    roster_path = config_path(campaign_root, PARTY_CONFIG_FILENAME)
+    if roster_path.is_file():
+        try:
+            declarations = load_declarations(roster_path, doc_paths[0])
+        except ValueError as exc:
+            print(f"Warning: skipping PC pronoun review: {exc}", file=sys.stderr)
+
+    documents = []
+    for index, doc_path in enumerate(doc_paths, start=1):
+        text = doc_path.read_text(encoding="utf-8")
+        review_pronouns(text, declarations, doc_path)
+        documents.append(ConsistencyDocument(
+            identifier=f"D{index:02d}", path=doc_path, text=text.strip(),
+        ))
     grouped = len(documents) > 1
 
     config, base_dir = load_config(args.config)
@@ -147,7 +157,7 @@ def main() -> None:
     context_parts: list[str] = []
 
     # The registry is campaign data under the campaign root, not beside the
-    # config file (base_dir is <campaign>/config/). A check without canon looks
+    # config file. A check without canon looks
     # complete and is not, so a missing registry is an error, not a note.
     registry_path = find_registry(campaign_root)
     canon = canonical_context_section(campaign_root)

@@ -140,6 +140,7 @@ class PartyCharacter(BaseModel):
     name: str
     sheet: Annotated[str, BeforeValidator(_as_authored)]
     sheet_name: DeclaredName = None
+    pronouns: DeclaredName = None
     backstory: AuthoredPath = None
     dossier: AuthoredPath = None
     arc_score: AuthoredPath = None
@@ -280,6 +281,7 @@ def load_party_config(path: Path) -> PartyConfig:
                 name=str(name),
                 sheet=str(sheet),
                 sheet_name=str(sheet_name) if sheet_name else None,
+                pronouns=entry.get("pronouns"),
                 backstory=str(entry["backstory"]) if entry.get("backstory") else None,
                 dossier=str(entry["dossier"]) if entry.get("dossier") else None,
                 arc_score=arc_score,
@@ -316,6 +318,8 @@ def save_party_config(path: Path, cfg: PartyConfig) -> None:
         entry: dict[str, Any] = {"name": pc.name, "sheet": pc.sheet}
         if pc.sheet_name:
             entry["sheet_name"] = pc.sheet_name
+        if pc.pronouns:
+            entry["pronouns"] = pc.pronouns
         if pc.backstory:
             entry["backstory"] = pc.backstory
         if pc.dossier:

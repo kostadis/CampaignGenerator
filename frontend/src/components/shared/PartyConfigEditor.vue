@@ -15,6 +15,7 @@ interface PartyChar {
    * `name`. Empty means the sheet prints `name`, which is the normal case.
    */
   sheet_name: string
+  pronouns: string
   backstory: string
   dossier: string
   /**
@@ -77,6 +78,7 @@ function normalize(rows: PartyChar[]): PartyChar[] {
     name: c.name ?? '',
     sheet: c.sheet ?? '',
     sheet_name: c.sheet_name ?? '',
+    pronouns: c.pronouns ?? '',
     backstory: c.backstory ?? '',
     dossier: c.dossier ?? '',
     voice: c.voice ?? '',
@@ -133,7 +135,7 @@ async function save() {
 
 function addChar() {
   characters.value.push({
-    name: '', sheet: '', sheet_name: '', backstory: '', dossier: '',
+    name: '', sheet: '', sheet_name: '', pronouns: '', backstory: '', dossier: '',
     voice: '', examples: '', arc_score: '', trackless: false, missing_files: [],
   })
 }
@@ -231,6 +233,11 @@ watch(() => open.value, (o) => {
                 against this; the name above still names the output file.
               </div>
             </div>
+            <label class="text-field">
+              <span class="field-label">Pronouns</span>
+              <input type="text" class="field-input" v-model="c.pronouns" placeholder="e.g. he/him" />
+              <span class="field-help">Optional. Used when generating and reviewing session summaries.</span>
+            </label>
             <PathField
               :model-value="c.backstory"
               @update:model-value="(v: string) => (c.backstory = v)"
