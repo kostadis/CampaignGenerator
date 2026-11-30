@@ -70,7 +70,7 @@ The file has no reviewer, disposition, revision or digest fields (FR-005). Any o
 |---|---|---|
 | `reviewId`, `packetId`, `generation` | | Echoed |
 | `reviewer` | str | The `--reviewer` the plan was made for |
-| `planSha256` | str | sha256 of the canonical `{cards, reviewer}` below, so a different reviewer is a different plan. `--write` must present it (R8) |
+| `planSha256` | str | SHA-256 of canonical `{campaignId, reviewId, packetId, generation, reviewer, cards}`. `--write` must present the digest from the preview for that scope and reviewer. |
 | `cards` | list[PlannedCard] | In packet order |
 | `counts` | `{record, supersede, noop, unmarked, refused}` | Member counts, except `unmarked`, which counts cards |
 | `saved` | list \| absent | Write mode only: the `submit_decisions` results (request ids and event ids) |

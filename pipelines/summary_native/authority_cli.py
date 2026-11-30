@@ -21,7 +21,8 @@ from pipelines.summary_native.authority import (AuthorityError, AuthorityLedger,
 from pipelines.summary_native.authority_apply import (_write_ledger_event, apply_proposal, authority_dir, authority_lock,
                                                       create_proposal, initialize_ledger, pending_transaction,
                                                       recover_transaction, request_withdrawal,
-                                                      require_no_pending_transaction, validate_ledger_tip)
+                                                      require_no_pending_transaction, transaction_recovery_error,
+                                                      validate_ledger_tip)
 from pipelines.summary_native.authority_inputs import resolve_anchor_span, resolve_selection, selected_planning_records
 
 EXIT_BY_CODE = {"AUTH_VALIDATION": 2, "AUTH_STALE": 3, "AUTH_RECOVERY": 4, "AUTH_CONFLICT": 5}
@@ -192,6 +193,9 @@ def run(args) -> int:
         # Keep the resolved campaign available to shared helpers and to callers
         # that still inspect the parsed namespace.
         args.campaign_dir = str(campaign_dir)
+        if args.authority_command == "recover":
+            journal = recover_transaction(campaign_dir, args.id)
+            return _emit(args, ok=True, code="OK", message="transaction recovered", data=journal)
         if args.authority_command == "notes":
             if args.authority_notes_command != "preview":
                 raise AuthorityError("unsupported authority notes command")
@@ -386,11 +390,7 @@ def run(args) -> int:
                           "stale_projections": _stale_projections(campaign_dir, digest)},
                 )
             if pending:
-                identifier = pending.get("id", "unknown")
-                raise AuthorityError(
-                    f"AUTH_PENDING_TRANSACTION: recover with `summary_native authority recover {identifier}`",
-                    "AUTH_RECOVERY",
-                )
+                raise transaction_recovery_error(campaign_dir, pending)
             ledger = load_ledger(campaign_dir)
             for record in ledger.records:
                 validate_record_identity(campaign_dir, record)
@@ -429,16 +429,13 @@ def run(args) -> int:
         if args.authority_command == "apply":
             receipt = apply_proposal(campaign_dir, args.id, proposal_sha256=args.proposal_sha256, actor=os.environ.get("USER") or "GM")
             return _emit(args, ok=True, code="OK", message="proposal applied", data=receipt)
-        if args.authority_command == "recover":
-            journal = recover_transaction(campaign_dir, args.id)
-            return _emit(args, ok=True, code="OK", message="transaction recovered", data=journal)
         if args.authority_command == "withdraw":
             proposal = request_withdrawal(campaign_dir, ruling_id=args.id, reason=args.reason)
             return _emit(args, ok=True, code="OK", message="withdrawal proposal created for review", data=proposal,
                          artifacts=[str(authority_dir(campaign_dir) / "proposals" / proposal["id"] / "proposal.json")])
         raise AuthorityError(f"unsupported authority foundation command {args.authority_command!r}")
     except AuthorityError as exc:
-        return _emit(args, ok=False, code=exc.code, message=str(exc))
+        return _emit(args, ok=False, code=exc.code, message=str(exc), data=exc.detail)
     except (ValueError, OSError) as exc:
         # Pydantic's ValidationError is a ValueError.  The Rulings page reads
         # only the JSON envelope, so a staged-YAML typo or unreadable file must
