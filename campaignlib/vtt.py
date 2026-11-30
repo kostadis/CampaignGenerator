@@ -28,6 +28,7 @@ TIMING_RE = re.compile(
     r"^\d{2}:\d{2}:\d{2}[.,]\d{3}\s*-->\s*\d{2}:\d{2}:\d{2}[.,]\d{3}(?:\s+\S.*)?$"
 )
 _CUE_NUMBER_RE = re.compile(r"^\d+$")
+_SIGNATURE_RE = re.compile(r"^\ufeff?WEBVTT(?:[ \t].*)?$", re.IGNORECASE)
 
 
 def speaker_labels(text: str) -> set[str]:
@@ -141,11 +142,15 @@ def parse(text: str) -> Transcript:
         blocks.append(current)
 
     tx = Transcript(signature=signature)
+    indices: set[int] = set()
     for block in blocks:
         if _is_note(block):
             if not any(GENERATED_MARK in ln for ln in block):
                 tx.notes.append(block)
             continue
+
+        if any(_SIGNATURE_RE.fullmatch(line) for line in block):
+            raise VttError("unexpected second WEBVTT header — recordings may be concatenated")
 
         # A cue is [number] timing payload..., or timing payload... when the
         # producer omitted numbers. Zoom always numbers; handle both.
@@ -165,6 +170,9 @@ def parse(text: str) -> Transcript:
         payload = block[head + 1:]
         if not payload:
             raise VttError(f"cue {index} has a timing line but no text")
+        if index in indices:
+            raise VttError(f"duplicate cue index {index} — recordings may be concatenated")
+        indices.add(index)
         tx.cues.append(Cue(index=index, timing=block[head].strip(), lines=payload))
 
     if not tx.cues:

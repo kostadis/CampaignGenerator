@@ -12,22 +12,10 @@ from pathlib import Path
 
 import pytest
 
+from session_doc import sd_agent
+from session_doc.sd_agent import build_parser, build_steps, resolve_vtt
+
 _REPO_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(_REPO_ROOT))
-
-import campaignlib  # noqa: E402
-
-# See tests/test_locate_quote_parity.py for why this guard exists.
-_resolved = Path(campaignlib.__file__).resolve().parent.parent
-if _resolved != _REPO_ROOT:
-    pytest.skip(
-        f"campaignlib resolved to {_resolved}, not this worktree ({_REPO_ROOT}) "
-        f"— this run would be testing main's code. Run this file on its own.",
-        allow_module_level=True,
-    )
-
-from session_doc import sd_agent  # noqa: E402
-from session_doc.sd_agent import build_parser, build_steps, resolve_vtt  # noqa: E402
 
 
 def _args(**over):

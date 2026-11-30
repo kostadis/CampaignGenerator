@@ -1,30 +1,15 @@
 """Tests for the Session Doc Editor verification surface (spec 007, Phase 6)."""
 
 import json
-import sys
-from pathlib import Path
 
 import pytest
 
-_REPO_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(_REPO_ROOT))
-
-import campaignlib  # noqa: E402
-
-# See tests/test_locate_quote_parity.py for why this guard exists.
-_resolved = Path(campaignlib.__file__).resolve().parent.parent
-if _resolved != _REPO_ROOT:
-    pytest.skip(
-        f"campaignlib resolved to {_resolved}, not this worktree ({_REPO_ROOT}).",
-        allow_module_level=True,
-    )
-
-from server.session_editor_config_shared import (  # noqa: E402
+from server.session_editor_config_shared import (
     SessionEditorConfig,
     VerifyKnobs,
 )
-from server.session_editor_config_service import ResolvedEditorConfig  # noqa: E402
-from server.routers.scene_editor import _parse_quote_report_counts  # noqa: E402
+from server.session_editor_config_service import ResolvedEditorConfig
+from server.routers.scene_editor import _parse_quote_report_counts
 
 
 # ── Config schema ────────────────────────────────────────────────────────────

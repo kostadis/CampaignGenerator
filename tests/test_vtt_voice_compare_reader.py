@@ -10,26 +10,11 @@ already separates NOTE blocks from cues, so the guard could be deleted.
 This file is the proof the rewire works.
 """
 
-import sys
-from pathlib import Path
 
 import pytest
 
-_REPO_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(_REPO_ROOT))
-
-import campaignlib  # noqa: E402
-
-# See tests/test_locate_quote_parity.py for why this guard exists.
-_resolved = Path(campaignlib.__file__).resolve().parent.parent
-if _resolved != _REPO_ROOT:
-    pytest.skip(
-        f"campaignlib resolved to {_resolved}, not this worktree ({_REPO_ROOT}).",
-        allow_module_level=True,
-    )
-
-from campaignlib.vtt import VttError, parse, render  # noqa: E402
-from session_doc.vtt_voice_compare import speaker_pairs  # noqa: E402
+from campaignlib.vtt import VttError, parse, render
+from session_doc.vtt_voice_compare import speaker_pairs
 
 RAW = """WEBVTT
 
