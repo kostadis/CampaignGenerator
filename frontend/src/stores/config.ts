@@ -264,11 +264,19 @@ export const useConfigStore = defineStore('config', () => {
   // backend/model/batch changes through here too, and none of those touches
   // a path. An unconditional refetch would put a wasted round trip on the
   // app's most-clicked control.
+  let runtimeWrites = Promise.resolve()
+
   async function updateRuntime(partial: Record<string, any>) {
     if (!loaded.value) return
-    await apiPut('/api/config/runtime', { values: partial })
-    await refresh()
-    if ('session_dir' in partial) await refreshEditor()
+    // A model blur and the backend click that caused it are separate writes.
+    // Finish each write and its refresh before applying the next selection.
+    const write = runtimeWrites.then(async () => {
+      await apiPut('/api/config/runtime', { values: partial })
+      await refresh()
+      if ('session_dir' in partial) await refreshEditor()
+    })
+    runtimeWrites = write.catch(() => {})
+    await write
   }
 
   // ── Session Doc Editor — the single write door ────────────────────

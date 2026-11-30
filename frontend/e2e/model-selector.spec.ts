@@ -120,6 +120,24 @@ test('each backend remembers its own model across a switch', async ({ page }) =>
   await expect(modelInput(page)).toHaveValue(UNLISTED_MODEL)
 })
 
+test('waits for the backend switch before accepting a model for it', async ({ page }) => {
+  let releaseSwitch!: () => void
+  const switchPending = new Promise<void>(resolve => { releaseSwitch = resolve })
+  await page.route('**/api/config/runtime', async route => {
+    if (route.request().postDataJSON().values.default_backend === 'dgx') await switchPending
+    await route.fallback()
+  })
+
+  await selectBackend(page, 'DGX')
+  try {
+    await expect(modelInput(page)).toBeDisabled()
+  } finally {
+    releaseSwitch()
+  }
+  await enterModel(page, 'Qwen/Qwen3-Next-80B')
+  await expect.poll(() => harness.runtime.default_models.dgx).toBe('Qwen/Qwen3-Next-80B')
+})
+
 test('switching to a backend with no remembered model leaves the field empty', async ({ page }) => {
   // Contract C13. Empty means "defer to this backend's own default" — not
   // another backend's model, and not a curated fallback.
