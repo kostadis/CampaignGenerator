@@ -9,12 +9,12 @@ from __future__ import annotations
 
 import re
 from functools import lru_cache
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import yaml
 
-from . import npc_check
+from . import npc_check, schema
 
 DATA_DIR = Path(__file__).resolve().parent / "data"
 ORDINAL_IDIOMS_PATH = DATA_DIR / "ordinal_idioms.yaml"
@@ -88,6 +88,8 @@ class SentenceClaim:
     claim: str
     citations: tuple[tuple[int, str], ...]
     inherited: bool
+    section: str = ""
+    position: int = 0
 
 
 _ABBREVIATIONS = frozenset({"st.", "mr.", "mrs.", "dr.", "vs.", "e.g.", "i.e.", "ch.", "lt.", "capt.",
@@ -159,16 +161,21 @@ def _valid_citations(text: str) -> list[tuple[int, str]]:
 
 def sentence_claims(draft_text: str) -> list[SentenceClaim]:
     claims: list[SentenceClaim] = []
+    section = ""
     for lineno, line in enumerate(draft_text.splitlines(), start=1):
+        if line.startswith("## "):
+            section = line[3:].strip()
+            continue
         if not line.strip():
             continue
         line_cits = _valid_citations(line)
-        for sentence in split_sentences(line):
+        for position, sentence in enumerate(split_sentences(line)):
             own = _valid_citations(sentence)
             claim = re.sub(r"[ \t]+", " ", npc_check.BRACKET_RE.sub("", sentence)).strip()
             claims.append(SentenceClaim(
                 line=lineno, sentence=sentence, claim=claim,
                 citations=tuple(own if own else line_cits), inherited=not own,
+                section=section, position=position,
             ))
     return claims
 
@@ -371,6 +378,7 @@ class NoiseRecord:
     sentence: str
     cited_scenes: tuple[str, ...]
     resolved_by: str
+    excerpt: str = ""
 
     def __post_init__(self):
         if self.check not in ("number", "status"):
@@ -385,13 +393,14 @@ class NoiseRecord:
     def to_dict(self) -> dict:
         return {"check": self.check, "noise_class": self.noise_class, "line": self.line,
                 "token": self.token, "sentence": self.sentence,
-                "cited_scenes": list(self.cited_scenes), "resolved_by": self.resolved_by}
+                "cited_scenes": list(self.cited_scenes), "resolved_by": self.resolved_by,
+                **({"excerpt": self.excerpt} if self.excerpt else {})}
 
     @classmethod
     def from_dict(cls, d: dict) -> "NoiseRecord":
         return cls(check=d["check"], noise_class=d["noise_class"], line=int(d["line"]),
                    token=d["token"], sentence=d["sentence"],
-                   cited_scenes=tuple(d.get("cited_scenes", ())), resolved_by=d["resolved_by"])
+                   cited_scenes=tuple(d.get("cited_scenes", ())), resolved_by=d["resolved_by"], excerpt=d.get("excerpt", ""))
 
 
 @dataclass(frozen=True)
@@ -442,22 +451,48 @@ def token_key(token: Token) -> tuple:
     return ("s", token.kind, token.surface.casefold())
 
 
-@dataclass(frozen=True)
-class FindingInfo:
-    """Structured facts behind one GM-facing number/ordinal finding."""
+_REFERENT_RE = re.compile(r"^[\s*_'’]*(?:[A-Z][\w’'-]+['’]s\s+)?([A-Za-z][\w-]*)")
+_REFERENT_STOP = frozenset(
+    "a an and are did had has have is of or remain remained remaining said says that the them then "
+    "there to was were will would".split()
+)
+_REFERENT_EQUIVALENTS = {"gp": "gold", "men": "man"}
 
-    tokens: tuple[str, ...]
-    sentence: str
-    cited_scenes: tuple[str, ...]
-    evidence_texts: tuple[str, ...]  # resolved cited occurrences, citation order
+
+def _referent(text: str, token: Token) -> str:
+    """Extract an explicit counted noun from the words immediately following a number."""
+    match = _REFERENT_RE.match(text[token.span[1]:])
+    if match is None:
+        return ""
+    word = match.group(1).casefold()
+    if word in _REFERENT_STOP:
+        return ""
+    word = _REFERENT_EQUIVALENTS.get(word, word)
+    if word.endswith("ies"):
+        return word[:-3] + "y"
+    if word.endswith("s") and not word.endswith(("ss", "us")):
+        return word[:-1]
+    return word
+
+
+def _count_tokens(text: str, cited_chapters=()) -> list[tuple[Token, str]]:
+    counted = tokens(text, cited_chapters)
+    result: list[tuple[Token, str]] = []
+    for index, tok in enumerate(counted):
+        noun = _referent(text, tok)
+        if not noun and index + 1 < len(counted):
+            next_token = counted[index + 1]
+            between = text[tok.span[1]:next_token.span[0]]
+            if re.fullmatch(r"\s*(?:and|or|to|[–—-])\s*", between):
+                noun = _referent(text, next_token)
+        result.append((tok, noun))
+    return result
 
 
 @dataclass(frozen=True)
 class NumberAnalysis:
     findings: tuple  # npc_verify.Finding
-    infos: dict  # Finding -> FindingInfo
     noise: tuple[NoiseRecord, ...]
-    noise_texts: tuple[str | None, ...]  # parallel to noise: resolving evidence text, if any
     accounting: CheckAccounting
     uncited_sentences: int  # examined nothing: no own or inherited citation
     unresolved_citations: tuple[str, ...]  # a citation with 0 or >1 occurrences contributed no text
@@ -474,19 +509,22 @@ def analyse_numbers(draft_text: str, evidence) -> NumberAnalysis:
     from .npc_verify import Finding
 
     findings: list = []
-    infos: dict = {}
     records: list[NoiseRecord] = []
-    texts: list[str | None] = []
     noise_counts = {c: 0 for c in CLASSES}
     examined = supported = finding_tokens = uncited = 0
     unresolved: list[str] = []
-    token_cache: dict[tuple[int, str], list[Token]] = {}
+    token_cache: dict[tuple[int, str], list[tuple[Token, str]] | None] = {}
 
     def evidence_tokens(cit):
         if cit not in token_cache:
             occ = evidence.items_at(*cit)
-            token_cache[cit] = (
-                [t for t in tokens(occ[0].text) if not t.label] if len(occ) == 1 else None)
+            if len(occ) == 1:
+                text = npc_check.BRACKET_RE.sub(lambda m: " " * len(m.group()), occ[0].text)
+                token_cache[cit] = [
+                    (t, noun) for t, noun in _count_tokens(text, (cit[0],)) if not t.label and not t.idiom
+                ]
+            else:
+                token_cache[cit] = None
         return token_cache[cit]
 
     line_citations = [_valid_citations(line) for line in draft_text.splitlines()]
@@ -494,8 +532,10 @@ def analyse_numbers(draft_text: str, evidence) -> NumberAnalysis:
         if not sc.citations:
             uncited += 1
             continue
+        if (sc.section == schema.MAP_SECTIONS[1][3:] or schema.MANUAL_CITATION_RE.search(sc.sentence)
+                or npc_check.SPAN_RE.search(sc.claim)):
+            continue
         all_citations = line_citations[sc.line - 1]
-        scenes = tuple(scene_name(c) for c in all_citations)
         resolvable = []
         for cit in all_citations:
             if evidence_tokens(cit) is None:
@@ -503,22 +543,24 @@ def analyse_numbers(draft_text: str, evidence) -> NumberAnalysis:
                     unresolved.append(scene_name(cit))
             else:
                 resolvable.append(cit)
-        if not resolvable:
-            # No cited occurrence resolves (0 or >1 matches): the old checker skipped such a
-            # sentence entirely, and its line already carries its own citation finding. Examine
-            # nothing, so no noise item is invented for a line that never produced a finding.
+        # A different sentence's target may provide attribution context, but cannot
+        # establish that this sentence has a resolved citation.
+        bound_targets = [c for c in resolvable if c in sc.citations]
+        if not bound_targets:
             continue
-        first_text = evidence.items_at(*resolvable[0])[0].text
+        scenes = tuple(scene_name(c) for c in resolvable)
+        first_text = evidence.items_at(*bound_targets[0])[0].text
 
         def note(cls, tok, resolved_by, text):
             nonlocal examined
             examined += 1
             noise_counts[cls] += 1
-            records.append(NoiseRecord("number", cls, sc.line, tok.surface, sc.sentence, scenes, resolved_by))
-            texts.append(text)
+            records.append(NoiseRecord("number", cls, sc.line, tok.surface, sc.sentence, scenes, resolved_by,
+                                       text or ""))
 
-        unsupported: list[Token] = []
-        for tok in tokens(sc.claim, tuple(c[0] for c in sc.citations)):
+        unsupported: list[tuple[Token, str]] = []
+        mismatched_referents: set[str] = set()
+        for tok, referent in _count_tokens(sc.claim, (c[0] for c in sc.citations)):
             if is_bare_one(tok):
                 continue
             if tok.label:
@@ -530,7 +572,10 @@ def analyse_numbers(draft_text: str, evidence) -> NumberAnalysis:
             key = token_key(tok)
             hits = []  # (citation, matched evidence token or None)
             for cit in resolvable:
-                hit = next((e for e in evidence_tokens(cit) if token_key(e) == key), None)
+                candidates = [(t, noun) for t, noun in evidence_tokens(cit) if token_key(t) == key]
+                hit = next((t for t, noun in candidates if referent == noun), None)
+                if referent and candidates and hit is None:
+                    mismatched_referents.add(referent)
                 hits.append((cit, hit))
             matched = [(c, h) for c, h in hits if h is not None]
             if len(matched) == len(hits) and any(c in sc.citations for c, _ in matched):
@@ -550,25 +595,181 @@ def analyse_numbers(draft_text: str, evidence) -> NumberAnalysis:
             else:
                 examined += 1
                 finding_tokens += 1
-                unsupported.append(tok)
+                unsupported.append((tok, referent))
         if unsupported:
-            code = ("ordinal-inconsistency" if any(t.kind == "ordinal" for t in unsupported)
+            code = ("ordinal-inconsistency" if any(t.kind == "ordinal" for t, _ in unsupported)
                     else "number-inconsistency")
-            listed = ", ".join(f'"{t.surface}"' for t in unsupported)
+            listed = ", ".join(f'"{t.surface}"' for t, _ in unsupported)
+            detail = f"draft says {listed}; no scene cited on this line contains it"
+            wrong_groups = sorted({noun for _, noun in unsupported} & mismatched_referents)
+            if wrong_groups:
+                detail += " for the counted referent " + ", ".join(wrong_groups)
+            nouns = {noun for _, noun in unsupported if noun}
+            excerpt_target = next(
+                (c for c in bound_targets if any(noun in nouns for _, noun in evidence_tokens(c))),
+                bound_targets[0],
+            )
+            targets = tuple(scene_name(c) for c in bound_targets)
             finding = Finding(
-                code, sc.line, sc.sentence,
-                f"draft says {listed}; no scene cited on this line contains it "
-                f"(cited: {', '.join(scenes)})")
+                code, sc.line, sc.sentence, f"{detail} (cited: {', '.join(targets)})",
+                section=sc.section, position=sc.position, targets=targets,
+                excerpt=evidence.items_at(*excerpt_target)[0].text,
+                tokens=tuple(t.surface for t, _ in unsupported),
+                comparison_target=scene_name(excerpt_target),
+            )
             findings.append(finding)
-            infos[finding] = FindingInfo(
-                tuple(t.surface for t in unsupported), sc.sentence, scenes,
-                tuple(evidence.items_at(*c)[0].text for c in resolvable))
 
     accounting = CheckAccounting(examined, supported, noise_counts, finding_tokens)
     accounting.check()
-    return NumberAnalysis(tuple(findings), infos, tuple(records), tuple(texts), accounting,
+    return NumberAnalysis(tuple(findings), tuple(records), accounting,
                           uncited, tuple(unresolved))
 
+
+# Use high-precision active/passive forms for concrete affected participants.
+_EVENT_ACTIONS = {
+    "rescue": ("rescued", "rescues", "rescue", "saved", "saves"),
+    "free": ("freed", "frees", "released", "releases"),
+    "kill": ("killed", "kills", "slays", "slew"),
+    "attack": ("attacked", "attacks", "struck", "strikes"),
+    "capture": ("captured", "captures", "seized", "seizes"),
+    "wound": ("wounded", "wounds", "injured", "injures"),
+    "destroy": ("destroyed", "destroys"),
+    "throw": ("threw", "throws", "tossed", "tosses", "thrown"),
+}
+_ACTIONS = {word: action for action, words in _EVENT_ACTIONS.items() for word in words}
+_ACTION_PATTERN = "|".join(_ACTIONS)
+_PERSON = r"[A-Z][\w'’-]*(?: [A-Z][\w'’-]*)*"
+_EVENT_ACTIVE = re.compile(rf"^({_PERSON}) ({_ACTION_PATTERN}) ({_PERSON})(?=\W|$)(.*)$")
+_EVENT_PASSIVE = re.compile(rf"^({_PERSON}) (?:was|is) ({_ACTION_PATTERN}) by ({_PERSON})(?=\W|$)(.*)$")
+_EVENT_WORDS = re.compile(r"[a-z]+")
+_EVENT_STOPS = frozenset(
+    "a an and at by for from in is it of on or remains the this to was were with".split()
+)
+
+
+def _claim_text(text: str) -> str:
+    return text.strip(" -*#.")
+
+
+def _event_roles(text: str) -> tuple[str, str, str, str] | None:
+    text = _claim_text(text)
+    active = _EVENT_ACTIVE.fullmatch(text)
+    passive = _EVENT_PASSIVE.fullmatch(text)
+    if active:
+        actor, verb, affected, setting = active.groups()
+    elif passive:
+        affected, verb, actor, setting = passive.groups()
+    else:
+        return None
+    return actor.casefold(), _ACTIONS[verb], affected.casefold(), setting.strip(" ,.").casefold()
+
+
+def _counted_values(sc: SentenceClaim) -> dict:
+    return {
+        (t.kind, noun): token_key(t)
+        for t, noun in _count_tokens(sc.claim, (c[0] for c in sc.citations))
+        if not (t.label or t.idiom or is_bare_one(t)) and noun
+    }
+
+
+def _same_counted_event(claim: SentenceClaim, bullet: SentenceClaim) -> bool:
+    claim_values = _counted_values(claim)
+    bullet_values = _counted_values(bullet)
+    if not any(claim_values[key] != bullet_values[key] for key in claim_values.keys() & bullet_values.keys()):
+        return False
+
+    def event_words(sc: SentenceClaim) -> set[str]:
+        return set(_EVENT_WORDS.findall(sc.claim.casefold())) - _EVENT_STOPS
+
+    # The referent alone cannot identify an event. Require shared contextual content
+    # and room for concise History paraphrases such as "remains concealed in the vault".
+    a, b = event_words(claim), event_words(bullet)
+    return len(a & b) >= 3 and len(a & b) / min(len(a), len(b)) >= 0.75
+
+
+def _event_role_difference(claim: str, bullet: str, excerpt: str) -> str:
+    stated = _event_roles(claim)
+    checked = _event_roles(bullet)
+    if stated is None or checked is None or stated[1::2] != checked[1::2]:
+        return ""
+    differing = [index for index in (0, 2) if stated[index] != checked[index]]
+    if len(differing) != 1:
+        return ""
+    changed, = differing
+    source_events = [
+        event for sc in sentence_claims(excerpt)
+        if (event := _event_roles(sc.claim)) is not None
+    ]
+    if any(event[:3] == stated[:3] and (event[3] == stated[3] or not stated[3])
+           for event in source_events):
+        return ""
+    matching = {
+        event[changed] for event in source_events
+        if all(event[i] == checked[i] for i in range(4) if i != changed)
+    }
+    # Require evidence of one event with the shared action, role and setting.
+    if matching == {checked[changed]}:
+        return "affected participant" if changed == 2 else "actor"
+    return ""
+
+
+def analyse_claims(draft_text: str, evidence) -> NumberAnalysis:
+    """Compare numbers and supported History events in one finding per prose sentence."""
+    from .npc_verify import Finding
+
+    analysis = analyse_numbers(draft_text, evidence)
+    claims = sentence_claims(draft_text)
+    findings = {(f.line, f.position): f for f in analysis.findings}
+    sections = npc_check.parse_sections(draft_text)
+    first, lines = sections.get(schema.MAP_SECTIONS[0], (0, []))
+    history_by_target: dict[tuple[int, str], list[tuple[SentenceClaim, str, str]]] = {}
+    bullets = npc_check.bullets(lines, first)
+    for index, bullet in enumerate(bullets):
+        if index + 1 < len(bullets) and bullets[index + 1].indent > bullet.indent:
+            continue
+        for checked in sentence_claims(bullet.text):
+            # An authored correction or a direct quotation has its own precedence path.
+            if schema.MANUAL_CITATION_RE.search(bullet.text) or npc_check.SPAN_RE.search(checked.claim):
+                continue
+            for target in checked.citations:
+                occurrences = evidence.items_at(*target)
+                if len(occurrences) == 1:
+                    checked = replace(checked, line=bullet.line + 1)
+                    history_by_target.setdefault(target, []).append((checked, bullet.text, occurrences[0].text))
+    for sc in claims:
+        if sc.section == schema.MAP_SECTIONS[0][3:] or sc.section == schema.MAP_SECTIONS[1][3:]:
+            continue
+        if schema.MANUAL_CITATION_RE.search(sc.sentence) or npc_check.SPAN_RE.search(sc.claim):
+            continue
+        key = (sc.line, sc.position)
+        numeric = findings.get(key)
+        for target in sc.citations:
+            for checked, bullet, excerpt in history_by_target.get(target, ()):
+                count_disagrees = numeric is not None and _same_counted_event(sc, checked)
+                role_difference = _event_role_difference(sc.claim, checked.claim, excerpt)
+                if not (count_disagrees or role_difference):
+                    continue
+                if count_disagrees:
+                    checked_analysis = analyse_numbers(bullet, evidence)
+                    if checked_analysis.findings:
+                        continue
+                target_name = scene_name(target)
+                difference = "number/ordinal" if count_disagrees else role_difference
+                detail = f"conflicting {difference} in the checked History bullet at line {checked.line} ({target_name})"
+                if numeric is not None:
+                    findings[key] = replace(
+                        numeric, detail=f"{numeric.detail}; {detail}", excerpt=excerpt,
+                        checked_bullet=bullet, comparison_target=target_name)
+                else:
+                    findings[key] = Finding(
+                        "same-citation-inconsistency", sc.line, sc.sentence, detail,
+                        section=sc.section, position=sc.position, targets=(target_name,),
+                        excerpt=excerpt, checked_bullet=bullet, comparison_target=target_name)
+                break
+            else:
+                continue
+            break
+    return replace(analysis, findings=tuple(findings[key] for key in sorted(findings)))
 
 def classify_numbers(draft_text: str, evidence):
     """``(findings, noise_records, accounting)`` for the number/ordinal check."""
@@ -614,7 +815,7 @@ def clause_spans(sentence: str) -> list[tuple[int, int]]:
     return spans
 
 
-def classify_status(draft_text: str, sections: dict, evidence):
+def classify_status(draft_text: str, sections: dict, evidence, *, admitted_only: bool = False):
     """``(findings, noise_records, accounting)`` for the status-word check (spec 041, R7).
 
     Scope is unchanged: the Last Observed State section plus the first MAP section. A literal status
@@ -628,6 +829,7 @@ def classify_status(draft_text: str, sections: dict, evidence):
     if isinstance(evidence, str):  # raw dossier text: parse it the way npc_verify.build_context does
         evidence = npc_check.EvidenceIndex.of(npc_check.split_chapters(_strip_frontmatter(evidence)))
     evidence_text = evidence.text
+    admitted_targets = evidence.targets
     scopes = [sections.get(LAST_STATE, (0, [])), sections.get(schema.MAP_SECTIONS[0], (0, []))]
     findings: list = []
     records: list[NoiseRecord] = []
@@ -651,6 +853,10 @@ def classify_status(draft_text: str, sections: dict, evidence):
             line_cits = _valid_citations(ln)
             for sentence in split_sentences(ln):
                 cits = _valid_citations(sentence) or line_cits
+                if admitted_only and cits:
+                    cits = [cit for cit in cits if cit in admitted_targets]
+                    if not cits:
+                        continue
                 scenes = tuple(scene_name(c) for c in cits)
                 clauses = clause_spans(sentence)
                 for m in _STATUS_RE.finditer(sentence):
@@ -678,7 +884,8 @@ def classify_status(draft_text: str, sections: dict, evidence):
                             findings.append(Finding(
                                 STATUS_UNSUPPORTED, lineno, sentence,
                                 f'draft says "{w}"; neither it nor a listed synonym appears in the evidence '
-                                f'(sentence cites: {", ".join(scenes) if scenes else "none"})'))
+                                f'(sentence cites: {", ".join(scenes) if scenes else "none"})',
+                                targets=scenes))
     accounting = CheckAccounting(examined, supported, noise_counts, len(findings))
     accounting.check()
     return findings, records, accounting

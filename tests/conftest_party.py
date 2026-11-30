@@ -37,77 +37,114 @@ CANNED_PARTY = {
     2: """\
 ## Events
 - Daz and Zalthir hold the gate of Brindol. [ch 002 / 002.01]
+  @support {"assertion":"Daz and Zalthir hold the gate of Brindol.","chapter":2,"target":"002.01","excerpt":"Daz and Zalthir hold the gate of Brindol."}
 - Zalthir wards the camp. [ch 002 / 002.02]
+  @support {"assertion":"Zalthir wards the camp.","chapter":2,"target":"002.02","excerpt":"Zalthir wards the camp."}
 
 ## Concluded
 - (none)
 
 ## Threads
 - [OPENED] **The Carver's march** — A horde is spoken of in whispers. [ch 002 / 002.02]
+  @support {"assertion":"A horde is spoken of in whispers.","chapter":2,"target":"002.02","excerpt":"A horde is spoken of in whispers."}
 - [OPENED] **The signet ring** — Ilvara leaves a signet ring at the fire. [ch 002 / 002.02]
+  @support {"assertion":"Ilvara leaves a signet ring at the fire.","chapter":2,"target":"002.02","excerpt":"Ilvara leaves a signet ring at the fire."}
 
 ## NPC Status
 - Ront | Alive | the wall | Friendly [ch 002 / 002.01]
+  @support {"assertion":"Ront is alive","chapter":2,"target":"002.01","excerpt":"Ront is alive."}
+  @support {"assertion":"Ront is at the wall","chapter":2,"target":"002.01","excerpt":"Ront is at the wall."}
+  @support {"assertion":"Ront is friendly toward the party","chapter":2,"target":"002.01","excerpt":"Ront is friendly toward the party."}
 - Ilvara Mizzrym | Alive | the camp | Bargaining [ch 002 / 002.02]
+  @support {"assertion":"Ilvara Mizzrym is alive","chapter":2,"target":"002.02","excerpt":"Ilvara Mizzrym is alive."}
+  @support {"assertion":"Ilvara Mizzrym is at the camp","chapter":2,"target":"002.02","excerpt":"Ilvara Mizzrym is at the camp."}
+  @support {"assertion":"Ilvara Mizzrym is bargaining","chapter":2,"target":"002.02","excerpt":"Ilvara Mizzrym is bargaining."}
 
 ## World
 - [NPC] **Ilvara Mizzrym** — A drow priestess of House Mizzrym who left a signet ring. [ch 002 / npcs]
+  @support {"assertion":"Ilvara Mizzrym is A drow priestess of House Mizzrym who left a signet ring.","chapter":2,"target":"npcs","excerpt":"A drow priestess of House Mizzrym who left a signet ring"}
 - [FACTION] **House Mizzrym** — Ilvara speaks for it. [ch 002 / npcs]
+  @support {"assertion":"Ilvara speaks for House Mizzrym.","chapter":2,"target":"npcs","excerpt":"Ilvara speaks for House Mizzrym."}
 
 ## Party
 - **Party** — The party holds the gate of Brindol. [ch 002 / 002.01]
+  @support {"assertion":"The party holds the gate of Brindol.","chapter":2,"target":"002.01","excerpt":"The party holds the gate of Brindol."}
 - [LEVEL] **Party** — 9 [ch 002 / 002.01]
+  @support {"assertion":"Party reached level 9","chapter":2,"target":"002.01","excerpt":"Party reached level 9."}
 - [LEVEL] **Zalthir** — 4 [ch 002 / 002.02]
 - **Zalthir** — Wards the camp. [ch 002 / 002.02]
+  @support {"assertion":"Zalthir wards the camp.","chapter":2,"target":"002.02","excerpt":"Zalthir wards the camp."}
 - **Daz and Zalthir** — Hold the gate together. [ch 002 / 002.01]
+  @support {"assertion":"Daz and Zalthir hold the gate together.","chapter":2,"target":"002.01","excerpt":"Daz and Zalthir hold the gate together."}
 - **Ront** — Keeps watch from the wall. [ch 002 / 002.01]
+  @support {"assertion":"Ront keeps watch from the wall.","chapter":2,"target":"002.01","excerpt":"Ront keeps watch from the wall."}
 - **Dazz** — Offers to carry the packs. [ch 002 / 002.01]
+  @support {"assertion":"Dazz offers to carry the packs.","chapter":2,"target":"002.01","excerpt":"Dazz offers to carry the packs."}
 - The party camps for the night. [ch 002 / 002.02]
 """,
     3: """\
 ## Events
 - Daz counts the banners of the march from the ridge. [ch 003 / 003.01]
+  @support {"assertion":"Daz counts the banners of the march from the ridge.","chapter":3,"target":"003.01","excerpt":"Daz counts the banners of the march from the ridge."}
 - House Mizzrym sends word that it will stand aside. [ch 003 / 003.02]
+  @support {"assertion":"House Mizzrym sends word that it will stand aside.","chapter":3,"target":"003.02","excerpt":"House Mizzrym sends word that it will stand aside."}
 
 ## Concluded
 - (none)
 
 ## Threads
 - [ADVANCED] **Carver march** — Daz counts the banners from the ridge. [ch 003 / 003.01]
+  @support {"assertion":"Daz counts the banners from the ridge.","chapter":3,"target":"003.01","excerpt":"Daz counts the banners from the ridge."}
 
 ## NPC Status
 - Ilvara Mizzrym | Alive | the parley | Smiling [ch 003 / 003.02]
+  @support {"assertion":"Ilvara Mizzrym is alive","chapter":3,"target":"003.02","excerpt":"Ilvara Mizzrym is alive."}
+  @support {"assertion":"Ilvara Mizzrym is at the parley","chapter":3,"target":"003.02","excerpt":"Ilvara Mizzrym is at the parley."}
+  @support {"assertion":"Ilvara Mizzrym is smiling","chapter":3,"target":"003.02","excerpt":"Ilvara Mizzrym is smiling."}
 
 ## World
 - [FACTION] **House Mizzrym** — It will stand aside while the horde passes. [ch 003 / 003.02]
+  @support {"assertion":"House Mizzrym will stand aside while the horde passes.","chapter":3,"target":"003.02","excerpt":"House Mizzrym will stand aside while the horde passes."}
 
 ## Party
 - **Daz** — Counts the march's banners from the ridge. [ch 003 / 003.01]
+  @support {"assertion":"Daz counts the march's banners from the ridge.","chapter":3,"target":"003.01","excerpt":"Daz counts the march's banners from the ridge."}
 - **Zalthir** — Reads a scroll aloud. [ch 003 / 003.01]
+  @support {"assertion":"Zalthir reads a scroll aloud.","chapter":3,"target":"003.01","excerpt":"Zalthir reads a scroll aloud."}
 - [LEVEL] **Zalthir** — 9 [ch 003 / 003.01]
 - **Ront** — Scouts ahead. [ch 003 / 003.01]
+  @support {"assertion":"Ront scouts ahead.","chapter":3,"target":"003.01","excerpt":"Ront scouts ahead."}
 """,
     4: """\
 ## Events
 - The march breaks against the gate. [ch 004 / 004.01]
+  @support {"assertion":"The march breaks against the gate.","chapter":4,"target":"004.01","excerpt":"The march breaks against the gate"}
 
 ## Concluded
 - The Carver's march ends at the gate. [ch 004 / 004.01]
+  @support {"assertion":"The Carver's march ends at the gate.","chapter":4,"target":"004.01","excerpt":"The Carver's march ends at the gate."}
 
 ## Threads
 - [ADVANCED] **The Carver's march** — The march breaks against the gate. [ch 004 / 004.01]
+  @support {"assertion":"The march breaks against the gate.","chapter":4,"target":"004.01","excerpt":"The march breaks against the gate"}
 - [RESOLVED] **The signet ring** — Nobody could say what became of the ring. [ch 004 / 004.02]
+  @support {"assertion":"Nobody could say what became of the ring.","chapter":4,"target":"004.02","excerpt":"Nobody could say what became of the ring."}
 
 ## NPC Status
 - Ront | Unknown | — | — [ch 004 / 004.01]
+  @support {"assertion":"Ront","chapter":4,"target":"004.01","excerpt":"Ront's whereabouts are unknown."}
 
 ## World
 - [THREAT] **The horde** — It has broken against the gate. [ch 004 / 004.01]
+  @support {"assertion":"The horde has broken against the gate.","chapter":4,"target":"004.01","excerpt":"The horde has broken against the gate."}
 
 ## Party
 - **Daz** — Is wounded in the fight. [ch 004 / 004.01]
+  @support {"assertion":"Daz is wounded in the fight.","chapter":4,"target":"004.01","excerpt":"Daz is wounded in the fight."}
 - **Zalthir** — Carries Daz back from the gate. [ch 004 / 004.01]
+  @support {"assertion":"Zalthir carries Daz back from the gate.","chapter":4,"target":"004.01","excerpt":"Zalthir carries Daz back from the gate."}
 - **Party** — The party holds the gate of Brindol. [ch 004 / end]
+  @support {"assertion":"The party holds the gate of Brindol.","chapter":4,"target":"end","excerpt":"The party holds the gate of Brindol"}
 """,
 }
 
@@ -133,10 +170,18 @@ def extract_args(root: Path, *extra: str) -> list[str]:
     ]
 
 
-def party_campaign(tmp_path: Path) -> Path:
+def party_campaign(tmp_path: Path, *, extra_scene_evidence: dict[str, list[str]] | None = None) -> Path:
     """Copy the fixture under ``tmp_path`` and build its 031 corpus; return the campaign root."""
     root = tmp_path / "camp"
     shutil.copytree(PARTY_FIXTURE, root)
+    for target, excerpts in (extra_scene_evidence or {}).items():
+        summary = next((root / "docs" / "summaries").glob(target.split(".")[0] + "-*.md"))
+        text = summary.read_text()
+        after_heading = text.index("\n", text.index(f"### {target} "))
+        next_heading = re.search(r"^#{2,4} ", text[after_heading + 1:], re.M)
+        offset = after_heading + 1 + next_heading.start() if next_heading else len(text)
+        text = text[:offset] + "\n".join(excerpts) + "\n\n" + text[offset:]
+        summary.write_text(text)
     rc, out, err = cs.run_cli(["build", *common(root)])
     assert rc == 0, f"fixture build failed ({rc}):\n{out}\n{err}"
     return root

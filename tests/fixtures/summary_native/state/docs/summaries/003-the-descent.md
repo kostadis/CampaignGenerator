@@ -8,6 +8,9 @@ Date: 2026-03-08
 
 The party broke out of Velkynvelve. Thorin Giantfriend led the way down the stair, and Ilvara watched from above without a word.
 
+The party breaks out of Velkynvelve.
+Ilvara watches the escape without a word.
+
 #### The party escapes the outpost.
 
 - The party escapes.
@@ -15,6 +18,12 @@ The party broke out of Velkynvelve. Thorin Giantfriend led the way down the stai
 ### 003.02 The Long Stair
 
 The party descended. Sarith pursued them as far as the landing and turned back.
+
+The party descends the long stair.
+The escape from Velkynvelve ends at the foot of the stair.
+Sarith Kzekarit is alive.
+Sarith Kzekarit is at the landing.
+Sarith Kzekarit gave up the chase.
 
 #### Sarith gives up the chase.
 
@@ -30,6 +39,10 @@ The party descended. Sarith pursued them as far as the landing and turned back.
 ### Thorin Giantfriend
 
 A dwarf who has joined the party.
+
+Thorin Giantfriend is alive.
+Thorin Giantfriend is at the long stair.
+Thorin Giantfriend leads the party.
 
 ### Ilvara
 

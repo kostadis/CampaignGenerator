@@ -630,6 +630,68 @@ def test_state_reports_the_extract_block_from_files(campaign):
     assert ex["drops_file"].endswith("state/notes/drops.md")
 
 
+@pytest.mark.parametrize(("backend", "model"), [("dgx", "fake-model"), ("claude-code", "claude-sonnet-5-5")])
+def test_extract_launcher_exposes_cli_support_drops(tmp_path, monkeypatch, backend, model):
+    from pipelines.summary_native import extract, notes
+    from tests import conftest_state as cs
+
+    root = cs.state_campaign(tmp_path)
+    monkeypatch.chdir(root)
+    monkeypatch.setattr(app.state, "platform", PlatformConfigService(root), raising=False)
+    models = cs.fake_models(monkeypatch)
+    supported = "Sarith watches the party through the bars."
+    unsupported = "Ilvara watches the party through the bars."
+
+    def reply(client, system, user, model, max_tokens):
+        answer = models.extract_render(client, system, user, model, max_tokens)
+        if "CHAPTERS IN THIS CHUNK: 002-002" not in user:
+            return answer
+        bullets = []
+        for claim in (supported, unsupported):
+            support = {"assertion": claim, "chapter": 2, "target": "002.01", "excerpt": supported}
+            bullets.extend([f"- {claim} [ch 002 / 002.01]", f"  @support {json.dumps(support)}"])
+        return answer.replace("## Events\n", "## Events\n" + "\n".join(bullets) + "\n")
+
+    monkeypatch.setattr(extract, "render_part", reply)
+
+    async def run_cli_adapter(cmd, cwd=None, **kwargs):
+        assert cwd == str(root)
+        assert cmd[:2] == [console_script("summary_native"), "extract"]
+        code, stdout, stderr = cs.run_cli(cmd[1:])
+        assert code == 0, stderr
+        for line in stdout.splitlines():
+            yield f"data: {line}\n\n"
+
+    monkeypatch.setattr("server.routers.grounding.stream_subprocess", run_cli_adapter)
+    params = {"since": 2, "until": 5}
+    run = client.get(f"{BASE}/run/extract", params={
+        **params, "summaries_dir": "docs/summaries", "chunk_chars": 1, "parallel": 1,
+        "backend": backend, "model": model,
+    })
+    assert run.status_code == 200 and "unsupported-claim 1" in run.text
+
+    manifest, checked = notes.load_checked(cs.range_dir(root))
+    state = client.get(f"{BASE}/state", params=params)
+    assert state.status_code == 200
+    summary = state.json()["extract"]
+    assert summary["complete"] and not summary["stale"]
+    assert summary["totals"]["dropped"] == sum(chunk["dropped"] for chunk in manifest["chunks"])
+    assert summary["totals"]["kept"] == sum(len(chunk.notes) for chunk in checked)
+    assert any(supported in note.text for note in checked[0].kept("event"))
+    assert all(unsupported not in note.text for note in checked[0].notes)
+
+    drafts = client.get(f"{BASE}/drafts", params=params)
+    assert drafts.status_code == 200
+    report = next(row for row in drafts.json() if row["doc"] == "drops")
+    assert report["status"] == "report" and report["path"] == summary["drops_file"]
+    report_path = root / report["path"]
+    assert report_path == cs.notes_dir(root) / "drops.md"
+    text = report_path.read_text()
+    assert "- unsupported-claim: 1" in text
+    assert f"unsupported-claim [ch 002 / 002.01] — {unsupported.rstrip('.')}" in text
+    assert f"- {supported} [ch 002 / 002.01]" not in text
+
+
 def test_state_marks_stale_notes_with_the_reason(campaign):
     root, _, _ = campaign
     _notes_manifest(root, registry_sha256="not-the-current-one")

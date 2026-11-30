@@ -24,3 +24,5 @@ Rules:
 - Do not write a Secrets section. The GM keeps secrets elsewhere, and you have not been given any.
 - Use exactly the required `##` headings, in the order given, and nothing else at that level.
 - Write for an AI assistant and a busy GM: precise, scannable, no flourish.
+
+Entity counts in Identity and Last Observed State: a later mention, encounter or change of location can describe the same individual. Before increasing a count, cite evidence or a GM manual correction establishing a distinct individual of the kind being counted. Carry an established ordinal through later appearances. If identity is uncertain, describe what was observed and leave the total open. Track the original, each duplicate, and other actors separately. Attribute each action to its named actor. In Last Observed State, describe the latest supported outcome for the individual involved.

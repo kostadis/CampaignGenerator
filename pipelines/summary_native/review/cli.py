@@ -645,7 +645,7 @@ def _create_verified_dossier_review(root:Path,dossiers:list[dict],*,dependencies
     },verification_complete=True,dependencies=dependencies))
     sources=list(source_map.values())
     custody=SourceCustodyGeneration(campaign_id=identity.campaign_id,review_id=review_id,generation=1,recorded_at=now,sources=tuple(sources))
-    manifest=ReviewManifest(campaign_id=identity.campaign_id,review_id=review_id,kind="npc_verification",generation=1,created_at=now,created_by="local-cli",selection=tuple(selection_refs),items=tuple({"campaign_id":identity.campaign_id,"review_id":review_id,"item_id":item.item_id,"revision":item.revision,"review_digest":item.review_digest} for item in items),source_manifest={"campaign_id":identity.campaign_id,"review_id":review_id,"generation":1,"digest":custody.custody_digest},rule_versions=({"rule_id":"npc-verify","version":"1"},))
+    manifest=ReviewManifest(campaign_id=identity.campaign_id,review_id=review_id,kind="npc_verification",generation=1,created_at=now,created_by="local-cli",selection=tuple(selection_refs),items=tuple({"campaign_id":identity.campaign_id,"review_id":review_id,"item_id":item.item_id,"revision":item.revision,"review_digest":item.review_digest} for item in items),source_manifest={"campaign_id":identity.campaign_id,"review_id":review_id,"generation":1,"digest":custody.custody_digest},rule_versions=({"rule_id":"npc-verify","version":npc_verify.VERIFIER_REVISION},))
     return create_review(root,manifest,custody,items)
 
 

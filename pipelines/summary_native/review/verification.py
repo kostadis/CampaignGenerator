@@ -89,6 +89,7 @@ _DIRECT_CATEGORIES: dict[str, frozenset[FindingCategory]] = {
     "manual-dropped": frozenset({FindingCategory.UNSUPPORTED_OR_CONTRADICTED}),
     "typography-normalised": frozenset({FindingCategory.TYPOGRAPHY_PRESENTATION}),
     "placeholder-speaker": frozenset({FindingCategory.MISSING_SOURCE_OR_POINTER}),
+    "same-citation-inconsistency": frozenset({FindingCategory.CITATION_NON_ENTAILMENT}),
     "status-claim-unsupported": frozenset({FindingCategory.CITATION_NON_ENTAILMENT}),
     "later-source-supersedes": frozenset({FindingCategory.LATER_SOURCE_SUPERSEDES}),
     "knowledge-leak": frozenset({FindingCategory.KNOWLEDGE_LEAK}),
@@ -233,79 +234,16 @@ def _evidence_index(selection: SelectedNpcVerification) -> npc_check.EvidenceInd
     whole-draft comparison or guesses among multiple occurrences.
     """
     evidence_text = selection.evidence_text or ""
-    index = npc_check.EvidenceIndex.of(npc_check.split_chapters(evidence_text))
-    lines = selection.draft_text.splitlines()
-    if any(
-        len(index.items_at(*cit)) == 1
-        for line in lines for _b, cit in npc_check.citation_parts(line) if cit[0] >= 0
-    ):
+    chapters = npc_check.split_chapters(evidence_text)
+    index = npc_check.EvidenceIndex.of(chapters)
+    if chapters:
         return index
+    lines = selection.draft_text.splitlines()
     cited_lines = [parts for parts in (npc_check.citation_parts(line) for line in lines) if len(parts) == 1]
     if len(cited_lines) == 1 and evidence_text.strip() and cited_lines[0][0][1][0] >= 0:
         chapter, target = cited_lines[0][0][1]
         return npc_check.EvidenceIndex((npc_check.Item(chapter, target, "scene", evidence_text.strip()),))
     return index
-
-
-def _marker_set(claim: str, citations=()) -> tuple[frozenset, str]:
-    """Number/ordinal marker set and the claim's marker-free skeleton, for same-citation checks."""
-    toks = noise.tokens(claim, tuple(c[0] for c in citations))
-    counted = [t for t in toks if not t.label and not t.idiom and not noise.is_bare_one(t)]
-    skeleton = claim.casefold()
-    for t in sorted(toks, key=lambda t: t.span[0], reverse=True):
-        skeleton = skeleton[:t.span[0]] + " <value> " + skeleton[t.span[1]:]
-    return frozenset(noise.token_key(t) for t in counted), re.sub(r"[^a-z]+", " ", skeleton).strip()
-
-
-@dataclass(frozen=True)
-class _SemanticResult:
-    findings: tuple[Finding, ...]
-    infos: dict
-    noise: tuple[noise.NoiseRecord, ...]
-    noise_texts: tuple
-    accounting: noise.CheckAccounting
-
-
-def _deterministic_semantic_advisories(selection: SelectedNpcVerification) -> _SemanticResult:
-    evidence = _evidence_index(selection)
-    analysis = noise.analyse_numbers(selection.draft_text, evidence)
-    findings: list[Finding] = list(analysis.findings)
-    infos = dict(analysis.infos)
-
-    by_occurrence: dict[tuple[tuple[int, str], str], list[tuple[int, str, frozenset]]] = {}
-    sentence_index: dict[int, int] = {}
-    for sc in noise.sentence_claims(selection.draft_text):
-        idx = sentence_index.get(sc.line, 0)
-        sentence_index[sc.line] = idx + 1
-        markers, skeleton = _marker_set(sc.claim, sc.citations)
-        if not markers:
-            continue
-        for cit in sc.citations:
-            if len(evidence.items_at(*cit)) == 1:
-                by_occurrence.setdefault((cit, skeleton), []).append(((sc.line, idx), sc.sentence, markers))
-
-    for (target, _skeleton), claims in by_occurrence.items():
-        marker_sets = {markers for _, _, markers in claims}
-        if len(claims) < 2 or len(marker_sets) < 2:
-            continue
-        first_key = min(key for key, _, _ in claims)
-        first_line = first_key[0]
-        for key, sentence, _markers_for_claim in claims:
-            if key == first_key:
-                continue
-            line = key[0]
-            finding = Finding(
-                "same-citation-inconsistency",
-                line,
-                sentence,
-                f"the same citation [ch {target[0]:03d} / {target[1]}] has a conflicting number/ordinal at line {first_line}",
-            )
-            findings.append(finding)
-            infos[finding] = noise.FindingInfo(
-                (), sentence, (noise.scene_name(target),),
-                (evidence.items_at(*target)[0].text,))
-    return _SemanticResult(
-        tuple(findings), infos, analysis.noise, analysis.noise_texts, analysis.accounting)
 
 
 def _explicit_metadata_findings(
@@ -372,6 +310,7 @@ def _stable_payload(selection: SelectedNpcVerification, finding: Finding, *, gro
             "line": finding.line,
             "text": finding.text,
             "detail": finding.detail,
+            **({"position": finding.position} if finding.code in npc_verify.CLAIM_CODES else {}),
         },
         ensure_ascii=False,
         sort_keys=True,
@@ -380,7 +319,7 @@ def _stable_payload(selection: SelectedNpcVerification, finding: Finding, *, gro
 
 
 def _evidence(selection: SelectedNpcVerification, finding: Finding, bound_text: str | None = None) -> Evidence:
-    evidence_text = selection.evidence_text
+    evidence_text = None if selection.result.restricted_evidence else selection.evidence_text
     if bound_text:
         return Evidence(
             source_id=selection.evidence_source_id,
@@ -448,7 +387,8 @@ def _item(
     evidence = _evidence(selection, finding, bound_text)
     draft_semantic = claim_text or failure_context or ""
     evidence_semantic = evidence.exact_excerpt or evidence.missing_reason or ""
-    rules = selection.rule_versions or (RuleBinding(rule_id="npc-verify", version="1"),)
+    rule_version = npc_verify.VERIFIER_REVISION if selection.result.check_ids else "1"
+    rules = selection.rule_versions or (RuleBinding(rule_id="npc-verify", version=rule_version),)
     try:
         return ReviewItem(
             item_id=f"npc-{fingerprint[:24]}",
@@ -524,20 +464,26 @@ def _noise_finding(record: noise.NoiseRecord) -> Finding:
     return Finding(record.legacy_code, record.line, record.sentence, message)
 
 
-def _semantic_kwargs(semantic: _SemanticResult, finding: Finding) -> dict:
-    info = semantic.infos.get(finding)
-    if info is None:
+def _semantic_kwargs(finding: Finding) -> dict:
+    if finding.code not in npc_verify.CLAIM_CODES:
         return {}
-    kwargs: dict = {"bound_text": info.evidence_texts[0] if info.evidence_texts else None}
-    if finding.code in {"number-inconsistency", "ordinal-inconsistency"}:
-        kwargs["extra_details"] = {
-            "check": "number",
-            "tokens": list(info.tokens),
-            "markers": list(info.tokens),
-            "sentence": info.sentence,
-            "cited_scenes": list(info.cited_scenes),
-        }
-    return kwargs
+    return {
+        "bound_text": finding.excerpt or None,
+        "extra_details": {
+            "check": "number" if finding.tokens else npc_verify.CLAIM_CHECK,
+            "tokens": list(finding.tokens),
+            "markers": list(finding.tokens),
+            "sentence": finding.text,
+            "section": finding.section,
+            "sentence_index": finding.position,
+            "cited_scenes": list(finding.targets),
+            "checked_bullet": finding.checked_bullet,
+            "comparison_target": finding.comparison_target,
+            "comparisons": ([finding.code] if finding.code == "same-citation-inconsistency"
+                            or not finding.checked_bullet
+                            else [finding.code, "same-citation-inconsistency"]),
+        },
+    }
 
 
 def _status_details(selection: SelectedNpcVerification, finding: Finding) -> dict:
@@ -546,11 +492,14 @@ def _status_details(selection: SelectedNpcVerification, finding: Finding) -> dic
     lines = selection.draft_text.splitlines()
     line_text = lines[finding.line - 1] if 0 < finding.line <= len(lines) else ""
     cits = noise._valid_citations(finding.text) or noise._valid_citations(line_text)
+    scenes = [noise.scene_name(c) for c in cits]
+    if selection.result.restricted_evidence:
+        scenes = [scene for scene in scenes if scene in finding.targets]
     return {
         "check": "status",
         "tokens": [word.group(1)] if word else [],
         "sentence": finding.text,
-        "cited_scenes": [noise.scene_name(c) for c in cits],
+        "cited_scenes": scenes,
     }
 
 
@@ -586,15 +535,20 @@ def adapt_selected_verifications(
 
     items: list[ReviewItem] = []
     noise_emitted_for: set[tuple[str, str]] = set()
+    claim_findings_emitted: set[tuple[str, str, Finding]] = set()
     for selection in materialized:
         metadata_failures, metadata_advisories = _explicit_metadata_findings(selection)
         failures = tuple(selection.result.failures) + metadata_failures
-        semantic = _deterministic_semantic_advisories(selection)
-        advisories = (
-            tuple(selection.result.advisories)
-            + metadata_advisories
-            + semantic.findings
-        )
+        result = selection.result
+        if result.check_ids:
+            comparison_findings = ()
+            number_noise = tuple(r for r in result.noise if r.check == "number")
+        else:
+            # Prepared legacy callers may have only a single already-admitted excerpt.
+            # A real scoped verifier result is authoritative even when no findings exist.
+            analysis = noise.analyse_claims(selection.draft_text, _evidence_index(selection))
+            comparison_findings, number_noise = analysis.findings, analysis.noise
+        advisories = tuple(result.advisories) + metadata_advisories + comparison_findings
         failures = tuple(dict.fromkeys(failures))
         advisories = tuple(dict.fromkeys(advisories))
         for ordinal, finding in enumerate(failures):
@@ -607,6 +561,11 @@ def adapt_selected_verifications(
                 ordinal=ordinal,
             ))
         for ordinal, finding in enumerate(advisories):
+            if finding.code in npc_verify.CLAIM_CODES:
+                key = (selection.draft_path, selection.evidence_path, finding)
+                if key in claim_findings_emitted:
+                    continue
+                claim_findings_emitted.add(key)
             items.append(_item(
                 campaign_id=campaign_id,
                 review_id=review_id,
@@ -617,7 +576,7 @@ def adapt_selected_verifications(
                 **(
                     {"extra_details": _status_details(selection, finding)}
                     if finding.code == npc_verify.STATUS_UNSUPPORTED
-                    else _semantic_kwargs(semantic, finding)
+                    else _semantic_kwargs(finding)
                 ),
             ))
         draft_key = (selection.draft_path, hashlib.sha256(selection.draft_text.encode("utf-8")).hexdigest())
@@ -633,7 +592,7 @@ def adapt_selected_verifications(
             seen_occurrences[base] = n + 1
             return base + (n,)
 
-        for ordinal, (record, bound) in enumerate(zip(semantic.noise, semantic.noise_texts)):
+        for ordinal, record in enumerate(number_noise):
             items.append(_item(
                 campaign_id=campaign_id,
                 review_id=review_id,
@@ -641,11 +600,11 @@ def adapt_selected_verifications(
                 finding=_noise_finding(record),
                 group="noise",
                 ordinal=ordinal,
-                bound_text=bound,
+                bound_text=record.excerpt or None,
                 extra_details=record.to_dict(),
                 noise_key=_noise_key(record),
             ))
-        for ordinal, record in enumerate(status_noise, start=len(semantic.noise)):
+        for ordinal, record in enumerate(status_noise, start=len(number_noise)):
             items.append(_item(
                 campaign_id=campaign_id,
                 review_id=review_id,

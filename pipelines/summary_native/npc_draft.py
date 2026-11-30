@@ -188,14 +188,13 @@ def build_prompt(evidence_md: str, header: str, manual: list[str], headings: lis
     """``(system, user)``. ``evidence_md`` is the evidence body verbatim; ``header`` the
     computed header block shown as read-only context; ``manual`` the numbered edits."""
     headings = headings if headings is not None else synth.load_outline(schema.NPC_OUTLINE)
-    edits = "\n".join(f"[manual {n}] {text}" for n, text in enumerate(manual, 1)) if manual else "(none)"
     user = (
         "READ-ONLY HEADER (computed from the evidence; context only, do not copy or restate it):\n\n"
         f"{header}\n"
         "EVIDENCE (verbatim; every item names the NPC; a mention is not a presence):\n\n"
         f"{evidence_md}\n"
         "GM MANUAL EDITS:\n\n"
-        f"{edits}\n\n"
+        f"{npc_chunked.prose_manual_block(manual)}\n\n"
         "OUTLINE: write exactly these `##` sections, in this order, and nothing else at that level:\n\n"
         + "\n".join(headings)
         + "\n"

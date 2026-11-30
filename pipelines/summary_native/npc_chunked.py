@@ -85,6 +85,17 @@ def manual_block(manual: list[str]) -> str:
     return "\n".join(f"[manual {n}] {t}" for n, t in enumerate(manual, 1)) if manual else "(none)"
 
 
+def prose_manual_block(manual: list[str]) -> str:
+    block = manual_block(manual)
+    if manual:
+        block += (
+            "\n\nIn Identity and Last Observed State, preserve the wording of any GM edit "
+            "that establishes or questions identity. If the GM leaves an encounter unresolved, "
+            "say so explicitly. Cite that edit beside the claim it supports."
+        )
+    return block
+
+
 def reduce_headings(headings: list[str]) -> list[str]:
     """The outline sections the reduce call writes: everything the map calls do not."""
     return [h for h in headings if h not in schema.MAP_SECTIONS]
@@ -116,7 +127,7 @@ def reduce_prompt(
         f"EVIDENCE OF THE LAST CHUNK ONLY (chapters {chunk_range(last_chunk)}), for Last Observed State:\n\n"
         f"{chunk_text(last_chunk)}\n"
         "GM MANUAL EDITS:\n\n"
-        f"{manual_block(manual)}\n\n"
+        f"{prose_manual_block(manual)}\n\n"
         "OUTLINE: write exactly these `##` sections, in this order, and nothing else at that level:\n\n"
         + "\n".join(reduce_headings(headings))
         + "\n"

@@ -305,20 +305,18 @@ def test_verify_md_has_classified_noise_section():
     assert "(resolved by: leaves)" in md and "examined 1 = supported 0 + noise 1 + findings 0" in md
 
 
-def test_verify_md_reports_number_noise_and_accounting_without_new_findings():
+def test_verify_md_reports_number_noise_and_advisory_accounting():
     draft = CLEAN.replace("As of chapter 006 he kept the first watch.", "In Chapter 006 he kept the first watch.")
     r = check(draft)
     assert any(n.check == "number" and n.noise_class == "label" for n in r.noise)
     assert r.accounting["number"]["examined"] >= 1 and "status-word" in r.accounting
     md = npc_verify.render_verify_md(r, "Jimjar")
     assert "[label]" in md and "number: examined" in md and "status: examined" not in md or "number: examined" in md
-    # reporting only: verdict, failures and advisories match the scoped (no number analysis) run
     scoped = npc_verify.verify_scoped(draft, EVIDENCE, CORPUS, "", MANUAL, npc_verify.CHECK_IDS)
     assert r.failures == scoped.failures and r.advisories == scoped.advisories and r.verdict == scoped.verdict
     assert not any("number-inconsistency" in a.code or "ordinal-inconsistency" in a.code for a in r.advisories)
-    # a number the evidence lacks is not surfaced here
     bad = check(CLEAN.replace("he kept the first watch.", "he kept 99 watches."))
-    assert bad.failures == [] and all(a.code != "number-inconsistency" for a in bad.advisories)
+    assert bad.passed and [a.code for a in bad.advisories] == ["number-inconsistency"]
     assert bad.accounting["number"]["findings"] == 1
 
 
@@ -549,10 +547,10 @@ def test_verify_md_lists_the_number_findings_the_accounting_counts():
     d = CLEAN.replace("Guides the party out of the pens. [ch 002 / 002.01]",
                       "Guides the party out of the pens, 9999 times. [ch 002 / 002.01]")
     r = check(d)
-    assert r.passed and r.advisories == [] and r.number_findings
+    assert r.passed and len(r.advisories) == 1
     md = npc_verify.render_verify_md(r, "Jimjar")
-    assert "Number/ordinal findings" in md and "number-inconsistency" in md and "9999" in md
-    assert npc_verify.VerificationResult.from_dict(r.to_dict()).number_findings == r.number_findings
+    assert "## Advisories" in md and "number-inconsistency" in md and "9999" in md
+    assert npc_verify.VerificationResult.from_dict(r.to_dict()).advisories == r.advisories
 
 
 def test_placeholder_speaker_is_a_missing_attribution_not_a_cosmetic_finding():
@@ -642,3 +640,28 @@ def test_apply_edits_refuses_a_draft_changed_during_verification(drafted, tmp_pa
     rc, _, err = run_cli(_args(root, "npc-verify", "--edits", edits, "--apply"))
     assert rc == 2 and "draft changed while verifying edits" in err
     assert draft.read_text() == concurrent and report.read_bytes() == before_report
+
+
+def test_checked_history_disagreement_requires_same_event_roles():
+    draft = """## Identity
+
+Jimjar rescued Eldeth at the gate. [ch 002 / 002.01]
+Jimjar rescued Eldeth by the river. [ch 002 / 002.01]
+
+## History with the Party
+
+- Jimjar rescued Topsy at the gate. [ch 002 / 002.01]
+- Jimjar rescued Eldeth by the river. [ch 002 / 002.01]
+"""
+    evidence = EVIDENCE.replace(
+        'Jimjar whispered, "Follow me and stay low." The party followed.',
+        "Jimjar rescued Topsy at the gate. Jimjar rescued Eldeth by the river.",
+    )
+    result = check(draft, manual=[], evidence=evidence)
+    assert result.passed
+    disagreement, = result.advisories
+    assert disagreement.code == "same-citation-inconsistency"
+    assert disagreement.line == 3
+    assert disagreement.section == "Identity"
+    assert "Topsy at the gate" in disagreement.checked_bullet
+    assert "002.01" in npc_verify.render_verify_md(result)

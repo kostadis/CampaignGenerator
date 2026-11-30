@@ -90,15 +90,33 @@ def _rich_canned() -> dict[int, str]:
     out = dict(cp.CANNED_PARTY)
     for ch, (after, added) in EXTRA.items():
         assert after in out[ch]
-        out[ch] = out[ch].replace(after, after + "\n".join(added) + "\n", 1)
+        offset = out[ch].index(after) + len(after)
+        while out[ch][offset:].startswith("  @support "):
+            offset = out[ch].index("\n", offset) + 1
+        additions = []
+        for bullet in added:
+            sentence, target = _extra_thread_evidence(bullet)
+            additions.extend([bullet, cs.attached_support(sentence, target)])
+        out[ch] = out[ch][:offset] + "\n".join(additions) + "\n" + out[ch][offset:]
     return out
+
+
+def _extra_thread_evidence(bullet):
+    (citation, _, target), = notes.cites(bullet)
+    sentence = bullet.split(" — ", 1)[1].removesuffix(citation).strip()
+    return sentence, target
 
 
 @pytest.fixture
 def ccamp(tmp_path, monkeypatch):
     for ch, text in _rich_canned().items():
         monkeypatch.setitem(cp.CANNED_PARTY, ch, text)
-    root = cp.party_campaign(tmp_path)
+    scene_evidence = {}
+    for _, added in EXTRA.values():
+        for bullet in added:
+            sentence, target = _extra_thread_evidence(bullet)
+            scene_evidence.setdefault(target, []).append(sentence)
+    root = cp.party_campaign(tmp_path, extra_scene_evidence=scene_evidence)
     base = cp.fake_party_models(monkeypatch)
     rc, out, err = cs.run_cli(cp.extract_args(root))
     assert rc == 0, out + err
@@ -476,7 +494,7 @@ def _attach(registry_doc):
     chunks = []
     for ch, text in _rich_canned().items():
         chapters = notes.load_chapters(cp.PARTY_FIXTURE / "docs" / "summaries", ch, ch)
-        chunks.append(notes.check_chunk(text, chapters))
+        chunks.append(notes.check_chunk(text, chapters, require_support=False))
     return thread_attach.attach(chunks, registry_doc)
 
 

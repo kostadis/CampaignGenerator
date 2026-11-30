@@ -903,3 +903,78 @@ def test_fresh_campaign_exposes_ordered_review_setup(route_app, monkeypatch):
             assert response.json() == {"authority_initialized": True, "review_initialized": True}
 
     asyncio.run(ordered_setup())
+
+
+def test_review_route_reverifies_the_dossier_after_history_evidence_and_prose_edits(route_app, monkeypatch):
+    from contextlib import redirect_stdout
+    from io import StringIO
+
+    from pipelines.summary_native.authority import AuthorityLedger
+    from pipelines.summary_native.authority_apply import initialize_ledger
+    from pipelines.summary_native.cli import main
+    from pipelines.summary_native.review.store import read_snapshot
+
+    app, campaign, _calls = route_app
+
+    async def local_cli(cmd, **_kwargs):
+        stream = StringIO()
+        with redirect_stdout(stream):
+            main(cmd[1:])
+        return json.loads(stream.getvalue())
+
+    monkeypatch.setattr(review_routes, "run_bounded_json", local_cli)
+    initialize_ledger(campaign, AuthorityLedger(version=2, campaign="review-routes", revision=1), actor="test")
+    client = TestClient(app)
+    assert client.post(f"{BASE}/init", json={}).status_code == 200
+    draft = campaign / "warden.md"
+    evidence = campaign / "evidence.md"
+    summary = campaign / "summary.md"
+    draft.write_text("""## Identity
+
+The third simulacrum guarded the vault. [ch 002 / entry]
+
+## History with the Party
+
+- The second simulacrum guarded the vault. [ch 002 / entry]
+""")
+    evidence.write_text("""## Chapter 002
+
+### Entry — Warden
+
+The second simulacrum guarded the vault.
+""")
+    summary.write_text("# Chapter 2\n")
+    (campaign / "selection.json").write_text(json.dumps({"dossiers": [{
+        "id": "warden", "npc": "Warden", "draft_path": draft.name,
+        "evidence_path": evidence.name, "summary_paths": [summary.name],
+    }]}))
+
+    def verify_in_launcher():
+        response = client.post(f"{BASE}/create", json={
+            "kind": "npc_verification", "selection": "selection.json",
+        })
+        assert response.status_code == 200, response.text
+        review_id = response.json()["data"]["review_id"]
+        _manifest, _custody, items = read_snapshot(campaign, review_id)
+        return review_id, [item for item in items if item.diagnostics[0].legacy_code == "ordinal-inconsistency"]
+
+    review_id, items = verify_in_launcher()
+    finding, = items
+    assert finding.diagnostics[0].details["checked_bullet"].startswith("- The second")
+    assert finding.locator.display_line == 3
+
+    draft.write_text(draft.read_text().replace("second simulacrum guarded the vault", "second simulacrum waited nearby"))
+    refreshed = client.post(f"{BASE}/{review_id}/refresh", json={"expected_generation": 1})
+    assert refreshed.status_code == 200, refreshed.text
+    assert finding.item_id in refreshed.json()["data"]["stale_item_ids"]
+    _, items = verify_in_launcher()
+    finding, = items
+    assert not finding.diagnostics[0].details["checked_bullet"]
+
+    evidence.write_text(evidence.read_text().replace("second simulacrum guarded the vault", "third simulacrum guarded the vault"))
+    _, items = verify_in_launcher()
+    finding, = items
+    assert finding.locator.display_line == 7
+
+    draft.write_text(draft.read_text().replace("second simulacrum waited nearby", "third simulacrum guarded the vault"))
+    assert verify_in_launcher()[1] == []

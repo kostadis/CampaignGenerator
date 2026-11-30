@@ -701,3 +701,12 @@ def test_every_drafting_prompt_forbids_placeholder_speakers(stem):
     assert "never a placeholder or empty speaker" in text
     for word in ("Speaker", "Unknown", "Unnamed", "Someone", "N/A", "blank attribution"):
         assert word in text
+
+
+def test_single_pass_manshoon_prompt_preserves_count_evidence_and_manual_correction():
+    fixture = Path(__file__).parent / "fixtures/claim_support/manshoon"
+    source = (fixture / "evidence.md").read_text()
+    correction = "Two simulacra in total. The second was later met at the obsidian door."
+    system, user = npc_draft.build_prompt(source, "", [correction])
+    assert "distinct individual" in system and "leave the total open" in system
+    assert source in user and correction in user

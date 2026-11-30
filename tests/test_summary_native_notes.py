@@ -142,13 +142,17 @@ def _raw(**sections: str) -> str:
     return "\n\n".join(f"{names[k]}\n{v}" for k, v in sections.items()) + "\n"
 
 
+def _check_structure(raw, chunk):
+    return notes.check_chunk(raw, chunk, require_support=False)
+
+
 def _reasons(cc):
     return [(d.kind, d.reason.split(" ")[0]) for d in cc.drops]
 
 
 class TestCheckChunk:
     def test_a_clean_output_is_kept_by_kind(self):
-        cc = notes.check_chunk(
+        cc = _check_structure(
             _raw(
                 Events="- Sarith holds the gate. [ch 002 / 002.01]",
                 Concluded="- (none)",
@@ -167,11 +171,11 @@ class TestCheckChunk:
 
     def test_every_absent_heading_is_missing_and_a_present_empty_one_is_not(self):
         raw = "## Events\n- (none)\n\n## Threads\n\n## Party\n- (none)\n"
-        cc = notes.check_chunk(raw, _chunk())
+        cc = _check_structure(raw, _chunk())
         assert cc.missing == ["## Concluded", "## NPC Status", "## World"]
         full = dict.fromkeys(("Events", "Concluded", "Threads", "Status", "World", "Party"), "- (none)")
-        assert notes.check_chunk(_raw(**full), _chunk()).missing == []
-        assert notes.check_chunk(_raw(**{**full, "World": ""}), _chunk()).missing == []
+        assert _check_structure(_raw(**full), _chunk()).missing == []
+        assert _check_structure(_raw(**{**full, "World": ""}), _chunk()).missing == []
         again = notes.CheckedChunk.from_dict(json.loads(json.dumps(cc.to_dict())))
         assert again.missing == cc.missing
 
@@ -181,35 +185,35 @@ class TestCheckChunk:
         assert "Incomplete chunks" not in notes.render_drops_md([])
 
     def test_uncited(self):
-        cc = notes.check_chunk(_raw(Events="- Sarith holds the gate."), _chunk())
+        cc = _check_structure(_raw(Events="- Sarith holds the gate."), _chunk())
         assert _reasons(cc) == [("event", "uncited")]
         assert cc.drops[0].text == "- Sarith holds the gate."
 
     def test_invalid_citation(self):
-        cc = notes.check_chunk(_raw(Events="- x [ch 002 / Factions]"), _chunk())
+        cc = _check_structure(_raw(Events="- x [ch 002 / Factions]"), _chunk())
         assert _reasons(cc) == [("event", "invalid-citation")]
         assert "[ch 002 / Factions]" in cc.drops[0].reason
 
     def test_outside_chunk(self):
-        cc = notes.check_chunk(_raw(Events="- x [ch 004 / 004.01]"), _chunk())
+        cc = _check_structure(_raw(Events="- x [ch 004 / 004.01]"), _chunk())
         assert _reasons(cc) == [("event", "outside-chunk")]
         # a real section name of a chapter that lacks it is also outside
-        cc = notes.check_chunk(_raw(Events="- x [ch 003 / items]"), _chunk())
+        cc = _check_structure(_raw(Events="- x [ch 003 / items]"), _chunk())
         assert _reasons(cc) == [("event", "outside-chunk")]
 
     def test_quoted_span_not_found(self):
-        cc = notes.check_chunk(_raw(Events='- She said "the web is a lie" [ch 002 / 002.02]'), _chunk())
+        cc = _check_structure(_raw(Events='- She said "the web is a lie" [ch 002 / 002.02]'), _chunk())
         assert _reasons(cc) == [("event", "quoted-span-not-found")]
         assert '"the web is a lie"' in cc.drops[0].reason
 
     def test_a_verbatim_span_is_kept(self):
-        cc = notes.check_chunk(
+        cc = _check_structure(
             _raw(Events='- She said "The web remembers every debt" [ch 002 / 002.02]'), _chunk()
         )
         assert cc.drops == [] and len(cc.kept("event")) == 1
 
     def test_missing_thread_tag_and_world_tag(self):
-        cc = notes.check_chunk(
+        cc = _check_structure(
             _raw(
                 Threads="- **The ring** — no tag. [ch 002 / 002.02]\n- [WRONG] **x** — y [ch 002 / 002.02]",
                 World="- **Velkynvelve** — no tag [ch 002 / locations]",
@@ -220,32 +224,32 @@ class TestCheckChunk:
                                 ("world", "missing-world-tag")]
 
     def test_malformed_row(self):
-        cc = notes.check_chunk(
+        cc = _check_structure(
             _raw(Status="- Sarith | Kinda | the gate | Hostile [ch 002 / 002.01]\n- Sarith, alive [ch 002 / 002.01]"),
             _chunk(),
         )
         assert _reasons(cc) == [("status_row", "malformed-row"), ("status_row", "malformed-row")]
 
     def test_a_status_row_is_parsed(self):
-        cc = notes.check_chunk(_raw(Status="- Sarith Kzekarit | Alive | the gate | Hostile [ch 002 / 002.01]"), _chunk())
+        cc = _check_structure(_raw(Status="- Sarith Kzekarit | Alive | the gate | Hostile [ch 002 / 002.01]"), _chunk())
         (n,) = cc.kept("status_row")
         assert (n.subject, n.status, n.location, n.disposition, n.cite) == (
             "Sarith Kzekarit", "Alive", "the gate", "Hostile", "[ch 002 / 002.01]")
         assert n.first_chapter == 2 and n.chunk == "002-003"
 
     def test_nested_bullet(self):
-        cc = notes.check_chunk(_raw(Events="- a [ch 002 / 002.01]\n  - nested [ch 002 / 002.01]"), _chunk())
+        cc = _check_structure(_raw(Events="- a [ch 002 / 002.01]\n  - nested [ch 002 / 002.01]"), _chunk())
         assert _reasons(cc) == [("event", "nested-bullet")]
         assert len(cc.kept("event")) == 1
 
     def test_heading_text_is_accepted_as_its_key_but_an_unknown_heading_is_not(self):
-        ok = notes.check_chunk(_raw(Events="- x [ch 003 / NPCs]"), _chunk())
+        ok = _check_structure(_raw(Events="- x [ch 003 / NPCs]"), _chunk())
         assert ok.drops == []
-        bad = notes.check_chunk(_raw(Events="- x [ch 003 / Factions]"), _chunk())
+        bad = _check_structure(_raw(Events="- x [ch 003 / Factions]"), _chunk())
         assert _reasons(bad) == [("event", "invalid-citation")]
 
     def test_subjects_and_tags_of_threads_and_world_notes(self):
-        cc = notes.check_chunk(
+        cc = _check_structure(
             _raw(Threads="- [ADVANCED] **The ring** — x [ch 002 / 002.02]",
                  World="- [NPC] **Ilvara Mizzrym** — y [ch 002 / npcs]"),
             _chunk(),
@@ -255,18 +259,18 @@ class TestCheckChunk:
         assert (w.tag, w.subject) == ("NPC", "Ilvara Mizzrym")
 
     def test_a_missing_section_is_just_empty(self):
-        cc = notes.check_chunk(_raw(Events="- x [ch 002 / 002.01]"), _chunk())
+        cc = _check_structure(_raw(Events="- x [ch 002 / 002.01]"), _chunk())
         assert cc.kept("party") == [] and cc.drops == []
 
     def test_counts(self):
-        cc = notes.check_chunk(
+        cc = _check_structure(
             _raw(Events="- a [ch 002 / 002.01]\n- b\n- c [ch 009 / 009.01]"), _chunk())
         c = cc.counts()
         assert c["kept"]["event"] == 1 and c["dropped"] == 2
         assert c["reasons"] == {"outside-chunk": 1, "uncited": 1}
 
     def test_json_round_trip(self):
-        cc = notes.check_chunk(
+        cc = _check_structure(
             _raw(Events="- a [ch 002 / 002.01]\n- b", Status="- S | Alive | x | y [ch 002 / 002.01]"), _chunk())
         again = notes.CheckedChunk.from_dict(json.loads(json.dumps(cc.to_dict(), sort_keys=True)))
         assert again == cc
@@ -294,14 +298,14 @@ class TestOutliers:
         assert "uncited: 26" in md
 
     def test_the_drops_report_lists_every_drop_with_its_reason(self):
-        cc = notes.check_chunk(_raw(Events="- gone\n- x [ch 004 / 004.01]"), _chunk())
+        cc = _check_structure(_raw(Events="- gone\n- x [ch 004 / 004.01]"), _chunk())
         md = notes.render_drops_md([cc])
         assert "- [event] uncited: - gone" in md
         assert "outside-chunk [ch 004 / 004.01]" in md
         assert "OUTLIER" not in md
 
     def test_the_report_is_deterministic(self):
-        cc = notes.check_chunk(_raw(Events="- gone"), _chunk())
+        cc = _check_structure(_raw(Events="- gone"), _chunk())
         assert notes.render_drops_md([cc]) == notes.render_drops_md([cc])
 
 
@@ -324,12 +328,12 @@ class TestCacheKey:
 
 class TestRouting:
     def _results(self):
-        a = notes.check_chunk(
+        a = _check_structure(
             _raw(Events="- late event [ch 003 / 003.01]\n- early event [ch 002 / 002.01]",
                  World="- [FACTION] **House Mizzrym** — f [ch 002 / items]\n- [NPC] **Ilvara** — n [ch 002 / npcs]",
                  Threads="- [OPENED] **The ring** — o [ch 002 / 002.02]"),
             _chunk(2, 3))
-        b = notes.check_chunk(
+        b = _check_structure(
             _raw(Events="- chapter four [ch 004 / 004.01]\n- early event [ch 002 / 002.01]",
                  Threads="- [RESOLVED] **The ring** — r [ch 004 / 004.02]"),
             _chunk(2, 4))
@@ -363,7 +367,7 @@ def _lvl_chapter(*scene_texts: str, number: int = 2) -> notes.Chapter:
 
 
 def _party_check(party: str, *scene_texts: str):
-    return notes.check_chunk(_raw(Party=party), [_lvl_chapter(*scene_texts)])
+    return _check_structure(_raw(Party=party), [_lvl_chapter(*scene_texts)])
 
 
 def _party_reasons(cc):
@@ -393,7 +397,7 @@ class TestPartySubject:
         assert _party_reasons(cc) == ["missing-party-subject"]
 
     def test_other_sections_are_unaffected(self):
-        cc = notes.check_chunk(_raw(Events="- A thing happens. [ch 002 / 002.01]"), [_lvl_chapter("x")])
+        cc = _check_structure(_raw(Events="- A thing happens. [ch 002 / 002.01]"), [_lvl_chapter("x")])
         assert cc.drops == [] and len(cc.kept("event")) == 1
 
 
@@ -444,15 +448,15 @@ class TestPartyLevelRows:
 
     def test_the_phrase_must_be_in_a_cited_section_not_just_the_chunk(self):
         ch = _lvl_chapter("quiet", "The party reaches 9th level.")
-        cc = notes.check_chunk(_raw(Party="- [LEVEL] **Party** — 9 [ch 002 / 002.01]"), [ch])
+        cc = _check_structure(_raw(Party="- [LEVEL] **Party** — 9 [ch 002 / 002.01]"), [ch])
         assert _party_reasons(cc) == ["level-not-in-cited-text"]
-        cc = notes.check_chunk(_raw(Party="- [LEVEL] **Party** — 9 [ch 002 / 002.01; ch 002 / 002.02]"), [ch])
+        cc = _check_structure(_raw(Party="- [LEVEL] **Party** — 9 [ch 002 / 002.01; ch 002 / 002.02]"), [ch])
         assert cc.drops == [] and cc.kept("party")[0].level == 9
 
     def test_a_section_key_citation_reads_that_sections_text(self):
         text = "# Chapter 2\n\n## Scenes\n\n### 002.01 One\n\nquiet\n\n## NPCs\n\n### Daz\n\nDaz reaches level 6 today.\n"
         ch = notes.Chapter(2, Path("002-x.md"), text, {"002.01", "npcs"})
-        cc = notes.check_chunk(_raw(Party="- [LEVEL] **Daz** — 6 [ch 002 / npcs]"), [ch])
+        cc = _check_structure(_raw(Party="- [LEVEL] **Daz** — 6 [ch 002 / npcs]"), [ch])
         assert cc.drops == [] and cc.kept("party")[0].level == 6
 
     def test_a_level_row_with_no_number_is_dropped(self):
@@ -537,6 +541,12 @@ class TestPartyGrammarFreshness:
         self._write(tmp_path, system_sha256=sha, range={"since": 2, "until": 70})
         assert freshness.check_party_grammar(tmp_path) is None
 
+    def test_the_pre_support_prompt_retains_party_grammar_compatibility(self, tmp_path):
+        from pipelines.summary_native import freshness
+
+        self._write(tmp_path, system_sha256="88b7df8f652c89943c49971bb721b9e721ec9f46a3fc787ed44518fdc2af217c")
+        assert freshness.check_party_grammar(tmp_path) is None
+
     def test_an_older_prompt_is_refused_with_the_extract_command(self, tmp_path):
         from pipelines.summary_native import freshness
 
@@ -574,12 +584,133 @@ class TestLeadingBoldCitation:
 
     def test_an_events_bullet_with_a_leading_citation_is_kept(self):
         ch = _lvl_chapter("The party foraged for water.")
-        cc = notes.check_chunk(_raw(Events="- **ch 002 / 002.01** — The party foraged for water."), [ch])
+        cc = _check_structure(_raw(Events="- **ch 002 / 002.01** — The party foraged for water."), [ch])
         assert cc.drops == []
         (n,) = cc.kept("event")
         assert n.text == "- The party foraged for water. [ch 002 / 002.01]" and n.first_chapter == 2
 
     def test_a_moved_citation_is_still_checked(self):
         ch = _lvl_chapter("quiet")
-        cc = notes.check_chunk(_raw(Events="- **ch 002 / 002.09** — Something else happened."), [ch])
+        cc = _check_structure(_raw(Events="- **ch 002 / 002.09** — Something else happened."), [ch])
         assert cc.kept("event") == [] and [d.reason.split(" ")[0] for d in cc.drops] == ["outside-chunk"]
+
+
+class TestClaimSupport:
+    @staticmethod
+    def attachment(assertion, excerpt=None, target="002.01", **kwargs):
+        return "  @support " + json.dumps({
+            "assertion": assertion, "chapter": 2, "target": target,
+            "excerpt": assertion if excerpt is None else excerpt, **kwargs,
+        })
+
+    @pytest.mark.parametrize(("section", "bullet", "assertion"), [
+        ("Events", "- Mira opens the gate.", "Mira opens the gate"),
+        ("Concluded", "- Mira opens the gate.", "Mira opens the gate"),
+        ("Threads", "- [RESOLVED] **Gate** — Mira opens the gate.", "Mira opens the gate"),
+        ("Status", "- Mira | Alive | — | —", "Mira is alive"),
+        ("World", "- [LOCATION] **Gate** — Mira opens the gate.", "Mira opens the gate"),
+        ("Party", "- **Mira** — Mira opens the gate.", "Mira opens the gate"),
+        ("Party", "- [LEVEL] **Mira** — 9", "Mira reached level 9"),
+    ])
+    def test_support_is_separate_from_the_note(self, section, bullet, assertion):
+        cited = bullet + " [ch 002 / 002.01]"
+        raw = _raw(**{section: cited + "\n" + self.attachment(assertion)})
+        cc = notes.check_chunk(raw, [_lvl_chapter(assertion + ".")])
+        assert not cc.drops
+        assert len(cc.notes) == 1
+        note = cc.notes[0]
+        assert note.text == cited
+        assert note.support[0].excerpt == assertion
+        assert notes.CheckedChunk.from_dict(cc.to_dict()) == cc
+        data = cc.to_dict()
+        data.pop("support_revision")
+        data["notes"][0].pop("support")
+        old = notes.CheckedChunk.from_dict(data)
+        assert old.support_revision is None
+        assert not old.notes[0].support
+        assert old.notes[0].note_id == note.note_id
+
+    def test_orphan_and_malformed_attachments_do_not_support_next_bullet(self):
+        bullet = "- Mira opens the gate. [ch 002 / 002.01]"
+        raw = _raw(Events="\n".join([self.attachment("Mira opens the gate"), bullet,
+                                     "  @support {", bullet]))
+        cc = notes.check_chunk(raw, [_lvl_chapter("Mira opens the gate.")])
+        assert not cc.notes
+        reasons = [drop.reason for drop in cc.drops]
+        for detail in ("orphan", "invalid", "missing"):
+            assert any(reason.startswith("unsupported-claim") and detail in reason for reason in reasons)
+
+    def test_excerpt_must_occur_at_its_cited_target(self):
+        bullet = "- Mira opens the gate. [ch 002 / 002.01]"
+        raw = _raw(Events=bullet + "\n" + self.attachment("Mira opens the gate"))
+        cc = notes.check_chunk(raw, [_lvl_chapter("Mira leaves.", "Mira opens the gate.")])
+        assert not cc.notes
+        assert "excerpt" in cc.drops[0].reason and "002.01" in cc.drops[0].reason
+
+    def test_repeated_excerpt_needs_position(self):
+        bullet = "- Mira opens the gate. [ch 002 / 002.01]"
+        excerpt = "Mira opens the gate"
+        ch = _lvl_chapter(f"{excerpt}. {excerpt}.")
+        raw = _raw(Events=bullet + "\n" + self.attachment(excerpt))
+        cc = notes.check_chunk(raw, [ch])
+        assert not cc.notes
+        assert "ambiguous" in cc.drops[0].reason
+        offset = notes.target_text(ch, "002.01").rindex(excerpt)
+        raw = _raw(Events=bullet + "\n" + self.attachment(excerpt, offset=offset))
+        cc = notes.check_chunk(raw, [ch])
+        assert not cc.drops
+        assert cc.notes[0].support[0].offset == offset
+
+    def test_multi_target_note_and_dialogue(self):
+        raw = _raw(Events="\n".join([
+            '- Mira says "Open the gate"; Ellis lights the fire. [ch 002 / 002.01; ch 002 / 002.02]',
+            self.attachment('Mira says "Open the gate"'),
+            self.attachment("Ellis lights the fire", target="002.02"),
+        ]))
+        cc = notes.check_chunk(raw, [_lvl_chapter('Mira says "Open the gate".', "Ellis lights the fire.")])
+        assert not cc.drops
+        assert [support.target for support in cc.notes[0].support] == ["002.01", "002.02"]
+
+    def test_bad_dialogue_precedes_invalid_attachment(self):
+        raw = _raw(Events='- Mira says "Open the gate". [ch 002 / 002.01]\n  @support {')
+        cc = notes.check_chunk(raw, [_lvl_chapter("Mira opens the gate.")])
+        assert cc.drops[0].reason.startswith("quoted-span-not-found")
+
+    @pytest.mark.parametrize(("section", "bullet"), [
+        ("World", "- [NPC] **Mira** — A prisoner."),
+        ("Party", "- **Mira** — Believes the door is trapped."),
+    ])
+    def test_labeled_assertion_remains_bound_to_its_subject(self, section, bullet):
+        source = "Ellis is a prisoner." if section == "World" else "Ellis believes the door is trapped."
+        raw = _raw(**{section: f"{bullet} [ch 002 / 002.01]\n" + self.attachment(source)})
+        cc = notes.check_chunk(raw, [_lvl_chapter(source)])
+        assert not cc.notes
+        assert cc.drops[0].reason.startswith("unsupported-claim")
+
+    def test_admitted_alias_references_the_same_person(self):
+        source = "Mira Swift opens the gate."
+        raw = _raw(Events="- The Keeper opens the gate. [ch 002 / 002.01]\n" + self.attachment(source))
+        ch = _lvl_chapter(source)
+        assert not notes.check_chunk(raw, [ch]).notes
+        assert len(notes.check_chunk(raw, [ch], aliases={"the keeper": "Mira Swift"}).notes) == 1
+
+    def test_orphan_report_omits_unvalidated_excerpt(self):
+        raw = _raw(Events=self.attachment("Mira leaves", excerpt="a model supplied unverified excerpt"))
+        checked = notes.check_chunk(raw, [_lvl_chapter("Mira leaves.")])
+        assert checked.drops
+        report = notes.render_drops_md([checked])
+        assert "@support on line" in report
+        assert "a model supplied unverified excerpt" not in report
+
+    def test_citation_and_attachment_without_an_assertion_are_insufficient(self):
+        raw = _raw(Events="- [ch 002 / 002.01]\n" + self.attachment("Mira leaves"))
+        cc = notes.check_chunk(raw, [_lvl_chapter("Mira leaves.")])
+        assert not cc.notes
+        assert "no material assertion" in cc.drops[0].reason
+
+    def test_an_attachment_cannot_cross_a_repeated_heading(self):
+        raw = _raw(Events="- Mira leaves. [ch 002 / 002.01]\n## Events\n" + self.attachment("Mira leaves"))
+        cc = notes.check_chunk(raw, [_lvl_chapter("Mira leaves.")])
+        assert not cc.notes
+        assert any("orphan" in drop.reason for drop in cc.drops)
+        assert any("missing support attachment" in drop.reason for drop in cc.drops)

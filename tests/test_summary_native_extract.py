@@ -6,6 +6,7 @@ makes each of the four fixture chapters its own chunk.
 
 from __future__ import annotations
 
+import hashlib
 import json
 
 import pytest
@@ -768,3 +769,128 @@ def test_a_failed_gm_refresh_retries_only_the_failed_chunk_on_the_next_run(camp,
     assert run_cli(args)[0] == 0
     assert [call["range"] for call in fm.extract_calls] == ["004-004"]
     assert checked.is_file()
+
+
+def test_legacy_raw_and_checked_are_reextracted(camp, fm):
+    assert run_cli(extract_args(camp))[0] == 0
+    nd = notes_dir(camp)
+    path = nd / "chunk03.004-004.checked.json"
+    checked = json.loads(path.read_text())
+    checked.pop("support_revision", None)
+    path.write_text(json.dumps(checked))
+    (nd / "chunk03.004-004.out.md").write_text("\n".join(
+        line for line in CANNED[4].splitlines() if not line.lstrip().startswith("@support")
+    ))
+    fm.extract_calls.clear()
+    assert run_cli(extract_args(camp))[0] == 0
+    assert [call["range"] for call in fm.extract_calls] == ["004-004"]
+    new = json.loads(path.read_text())
+    assert new["support_revision"] == notes.SUPPORT_REVISION
+
+
+def test_unsupported_content_is_recorded_as_a_drop(camp, fm, monkeypatch):
+    base = fm.extract_render
+
+    def unsupported(client, system, user, model, max_tokens):
+        raw = base(client, system, user, model, max_tokens)
+        if "CHAPTERS IN THIS CHUNK: 004-004" in user:
+            raw = raw.replace("## Events\n", "## Events\n- Mira opens the gate. [ch 004 / 004.01]\n")
+        return raw
+
+    monkeypatch.setattr(extract, "render_part", unsupported)
+    rc, out, err = run_cli(extract_args(camp))
+    assert rc == 0, err
+    nd = notes_dir(camp)
+    data = json.loads((nd / "chunk03.004-004.checked.json").read_text())
+    assert data["support_revision"] == notes.SUPPORT_REVISION
+    assert any(drop["reason"].startswith("unsupported-claim") for drop in data["drops"])
+    assert all("Mira" not in note["text"] for note in data["notes"])
+    report = (nd / "drops.md").read_text()
+    assert "- unsupported-claim: 1" in report
+    assert "unsupported-claim [ch 004 / 004.01] — Mira opens the gate" in report
+    assert "unsupported-claim 1" in out
+
+
+def test_selective_rechunk_preserves_legacy_provenance_across_runs(camp, fm):
+    assert run_cli(extract_args(camp))[0] == 0
+    nd = notes_dir(camp)
+    manifest_path = nd / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest.pop("support_revision")
+    old_system = "legacy system prompt"
+    manifest["system_sha256"] = hashlib.sha256(old_system.encode()).hexdigest()
+    untouched = {}
+    for entry in manifest["chunks"]:
+        stem = notes.chunk_stem(entry["index"], entry["chapters"])
+        path = nd / f"{stem}.checked.json"
+        old = json.loads(path.read_text())
+        old.pop("support_revision")
+        old.pop("raw_sha256")
+        for note in old["notes"]:
+            note.pop("support", None)
+        entry.pop("support_revision")
+        old["cache_key"] = entry["cache_key"] = notes.cache_key(
+            system=old_system, user=(nd / f"{stem}.user.md").read_text(),
+            backend=manifest["backend"], model=manifest["model"], max_tokens=manifest["max_tokens"],
+            chunk_chars=manifest["chunk_chars"], support_revision=None,
+        )
+        untouched[stem] = json.dumps(old)
+        path.write_text(untouched[stem])
+    manifest_path.write_text(json.dumps(manifest))
+    fm.extract_calls.clear()
+
+    for selected in ["004", "003"]:
+        rc, _, err = run_cli(extract_args(camp, "--rechunk", selected))
+        assert rc == 0, err
+    assert [call["range"] for call in fm.extract_calls] == ["004-004", "003-003"]
+    mixed_manifest, chunks = notes.load_checked(range_dir(camp))
+    assert "support_revision" not in mixed_manifest
+    assert [chunk.support_revision for chunk in chunks] == [None, notes.SUPPORT_REVISION, notes.SUPPORT_REVISION, None]
+    for stem in ("chunk01.002-002", "chunk04.005-005"):
+        assert (nd / f"{stem}.checked.json").read_text() == untouched[stem]
+
+
+def test_interrupted_extract_resumes_already_checked_modern_chunks(camp, fm, monkeypatch):
+    scheduled = extract._run_scheduled
+
+    def interrupt(todo, clients, per_endpoint, work, *, probe=None):
+        plan = todo[0]
+        endpoint, client = next(iter(clients.items()))
+        yield plan, work(client, plan, endpoint)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(extract, "_run_scheduled", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        run_cli(extract_args(camp))
+    (run,) = (range_dir(camp) / schema.STATE_DIR / "runs").iterdir()
+    interrupted = json.loads((run / "record.json").read_text())
+    assert interrupted["status"] == "running"
+    assert interrupted["support_revision"] == notes.SUPPORT_REVISION
+
+    fm.extract_calls.clear()
+    monkeypatch.setattr(extract, "_run_scheduled", scheduled)
+    rc, _, err = run_cli(extract_args(camp, "--resume", run.name))
+    assert rc == 0, err
+    assert sorted(call["range"] for call in fm.extract_calls) == RANGES[1:]
+    assert json.loads((run / "record.json").read_text())["status"] == "completed"
+
+
+def test_output_without_usable_support_is_retried_and_never_published(camp, fm, monkeypatch):
+    def omit_support(client, system, user, model, max_tokens):
+        raw = fm.extract_render(client, system, user, model, max_tokens)
+        if "CHAPTERS IN THIS CHUNK: 004-004" in user:
+            return "\n".join(line for line in raw.splitlines() if not line.lstrip().startswith("@support"))
+        return raw
+
+    monkeypatch.setattr(extract, "render_part", omit_support)
+    rc, _, err = run_cli(extract_args(camp))
+    assert rc == extract.EXIT_INCOMPLETE, err
+    assert "no candidate supplied usable support metadata" in err
+    bad_calls = [call for call in fm.extract_calls if call["range"] == "004-004"]
+    assert len(bad_calls) == 2 and "Add valid indented @support" in bad_calls[1]["user"]
+    nd = notes_dir(camp)
+    assert not (nd / "chunk03.004-004.checked.json").exists()
+    assert (nd / "chunk03.004-004.out.md").exists()
+    report = (nd / "drops.md").read_text()
+    assert "Incomplete chunks (unusable support metadata)" in report
+    assert "unsupported-claim [ch 004 / 004.01]" in report
