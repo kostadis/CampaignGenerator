@@ -261,11 +261,15 @@ Files matching no tier glob are labeled `unclassified` (FR-013) and are **still 
 
 **Decision**: Sort key, ascending, entirely from disk facts:
 
-1. `-relevance` — match count in the file, plus a whole-word bonus, plus a bonus when
+1. `-relevance` — match count in the file capped at two (#242), plus a whole-word bonus, plus a bonus when
    the match falls in a markdown heading or the file's basename.
 2. `tier_ordinal` — authoritative 0, search_accelerator 1, working_reference 2,
    staging 3, unclassified 4. This is FR-010's tiebreak.
 3. `campaign`, then `path`, then `line` — the total-order tail.
+
+With a limited result window, take up to one tenth of the limit per file (at least
+one hit) first. If any slots remain, fill them in relevance order. Present the
+selected hits in the order above.
 
 **Rationale for the tail**: without it, ties resolve by filesystem walk order, which
 varies between machines and after any `git checkout`. SC-009 demands identical results on
