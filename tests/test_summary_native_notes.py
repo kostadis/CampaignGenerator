@@ -630,6 +630,22 @@ class TestClaimSupport:
         assert not old.notes[0].support
         assert old.notes[0].note_id == note.note_id
 
+    @pytest.mark.parametrize("swapped", [True, False])
+    def test_compound_note_requires_each_attachment_to_support_its_own_assertion(self, swapped):
+        left, right = "Mira escaped.", "Borin opened the gate."
+        bullet = "- Mira escaped and Borin opened the gate. [ch 002 / 002.01; ch 002 / 002.02]"
+        raw = _raw(Events="\n".join([
+            bullet,
+            self.attachment(right if swapped else left, left),
+            self.attachment(left if swapped else right, right, target="002.02"),
+        ]))
+        result = notes.check_chunk(raw, [_lvl_chapter(left, right)])
+        if swapped:
+            assert not result.notes
+            assert right.rstrip(".") in result.drops[0].reason and "002.01" in result.drops[0].reason
+        else:
+            assert [ref.assertion for ref in result.notes[0].support] == [left, right]
+
     def test_orphan_and_malformed_attachments_do_not_support_next_bullet(self):
         bullet = "- Mira opens the gate. [ch 002 / 002.01]"
         raw = _raw(Events="\n".join([self.attachment("Mira opens the gate"), bullet,

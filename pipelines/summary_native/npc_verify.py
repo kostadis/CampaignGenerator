@@ -59,7 +59,7 @@ MANUAL_CHECK = "manual"
 STATUS_CHECK = "status-word"
 CLAIM_CHECK = "claim-comparison"
 CLAIM_CODES = ("number-inconsistency", "ordinal-inconsistency", "same-citation-inconsistency")
-VERIFIER_REVISION = "claim-comparison-1"
+VERIFIER_REVISION = "claim-comparison-2"
 CHECK_IDS = (
     CITATION_CHECK,
     QUOTE_CHECK,
@@ -557,7 +557,7 @@ def verify_scoped(
     return VerificationResult(
         verdict=FAIL if failures else PASS,
         failures=sorted(failures, key=lambda f: (f.line, f.code, f.text)),
-        advisories=sorted(advisories, key=lambda f: (f.line, f.code, f.text)),
+        advisories=sorted(advisories, key=lambda f: (f.line, f.position, f.code, f.text)),
         counts=counts,
         totals=totals,
         manual=manual_uses,

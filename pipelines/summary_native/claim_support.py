@@ -46,6 +46,9 @@ _WORD_FORMS = {
     "heal": "heal heals healed healing",
     "move": "move moves moved moving",
     "kill": "kill kills killed killing",
+    "die": "die dies died dying",
+    "revive": "revive revives revived reviving",
+    "return": "return returns returned returning",
     "be": "is am are was were be",
 }
 _LEMMA = {word: base for base, forms in _WORD_FORMS.items() for word in forms.split()}
@@ -62,12 +65,16 @@ _SCOPE = re.compile(
     r"\b(?:if|unless|until|only|would|could|should|might|may|must|perhaps|possibly|"
     r"allegedly|probably|not|never|no longer|tries|tried|attempts?|attempted|"
     r"poses?|posed|pretends?|pretended|appears?|seems?|believes?|believed|"
-    r"thought|thinks?|said|says?|reports?|reported|relays?|relayed|claims?|claimed|"
+    r"thought|thinks?|doubts?|doubted|denies|denied|said|says?|reports?|reported|relays?|relayed|claims?|claimed|"
     r"hopes?|wanted|wants?|plans?|planned|imagines?|imagined|rumou?red|rumou?r)\b",
     re.IGNORECASE,
 )
 _QUOTED = re.compile(r'"[^"]*"')
-_BOUNDARY = re.compile(r"[.!?;]+(?=\s|$)|\n+")
+_BOUNDARY = re.compile(
+    r"[.!?;]+(?=\s|$)|\n(?:[ \t]*\n)+|\n(?=[ \t]*(?:#{1,6}[ \t]|[-+*][ \t]|>[ \t]|\d+\.[ \t]))",
+)
+_SOURCE_ANCHOR = re.compile(r"^[ \t]*<!--\s*anchor:[^\n]+?-->[ \t]*(?:\n|$)", re.M)
+_HEADING_LINE = re.compile(r"^[ \t]*#{1,6}[ \t]+[^\n]+\n", re.M)
 _NAME = r"[A-Z][\w’'-]*(?:\s+(?:(?:of|the|and)\s+)?[A-Z][\w’'-]*)*"
 _SPEAKER = re.compile(rf"(?:^|(?<=\s))(?P<actor>(?:The )?{_NAME})\s*:\s*\"(?P<speech>[^\"]+)\"")
 _ENTITY_HEADING = re.compile(rf"### ((?:The )?{_NAME})$")
@@ -93,11 +100,16 @@ def _sentences(text: str) -> list[tuple[int, int, str]]:
     masked = _QUOTED.sub(lambda match: " " * len(match[0]), text)
     result = []
     start = 0
-    for boundary in _BOUNDARY.finditer(masked):
-        sentence = text[start:boundary.start()].strip(" \t\n-")
+    boundaries = [(match.start(), match.end()) for match in _BOUNDARY.finditer(masked)]
+    boundaries.extend(match.span() for match in _SOURCE_ANCHOR.finditer(text))
+    boundaries.extend((match.end() - 1, match.end()) for match in _HEADING_LINE.finditer(masked))
+    for left, right in sorted(boundaries):
+        if left < start:
+            continue
+        sentence = text[start:left].strip(" \t\n-")
         if sentence:
-            result.append((start, boundary.start(), sentence))
-        start = boundary.end()
+            result.append((start, left, sentence))
+        start = right
     sentence = text[start:].strip(" \t\n-")
     if sentence:
         result.append((start, len(text), sentence))
@@ -154,14 +166,34 @@ def _clauses(text: str) -> list[str]:
     return [*clauses, current]
 
 
-def _simple_actor(sentence: str) -> str:
+_SCENERY_OBJECTS = {"bridge", "door", "gate", "hatch", "window"}
+_TIME_ADJUNCT = re.compile(r"^(?:at|by) (?:dawn|dusk|noon|midnight)$", re.I)
+
+
+def _simple_actor(sentence: str, pronoun: str) -> str:
+    """Resolve only an explicit singular subject with no plausible second referent."""
     actor = _actor(sentence)
-    # Multiple named participants would make an adjacent pronoun ambiguous.
-    if not re.fullmatch(rf"(?:[Tt]he )?{_NAME}", actor) or re.search(r"\band\b", actor):
+    if not re.fullmatch(rf"(?:[Tt]he )?{_NAME}", actor) or re.search(r"\b(?:and|or)\b", actor):
         return ""
-    if re.search(r"\b[A-Z][\w'-]*\b", sentence[len(actor):]):
+    predicate = _FIRST_VERB.match(sentence[len(actor):].lstrip())
+    if not predicate:
         return ""
-    return actor
+    tail = predicate.string[predicate.end():].strip()
+    lemma = _LEMMA[predicate[0].casefold()]
+    if not tail or _TIME_ADJUNCT.fullmatch(tail) or (
+        lemma == "be" and tail.casefold() in {"alive", "dead", "missing", "imprisoned", "departed"}
+    ):
+        return actor
+    # The object in an ordinary door-opening clause cannot be the
+    # antecedent of a personal pronoun. For other objects, do not guess
+    # whether an unnamed or uncapitalized participant could be intended.
+    object_name = re.fullmatch(r"(?:the|a|an) (\w+)", tail, re.I)
+    if (
+        pronoun.casefold() in {"he", "she"} and lemma == "open"
+        and object_name and object_name[1].casefold() in _SCENERY_OBJECTS
+    ):
+        return actor
+    return ""
 
 
 def _speech_clauses(text: str) -> list[str]:
@@ -179,13 +211,16 @@ def _speech_clauses(text: str) -> list[str]:
             clauses.append(f'{speaker["actor"]} says {sentence}')
         # A named group opened as the subject of the dialogue can resolve a
         # subsequent plural pronoun within the same exchange.
-        topic = re.match(rf"^(?:The )?{_NAME}(?=\?)", utterance)
-        if topic:
-            referent = topic[0]
+        topic = re.fullmatch(
+            rf"((?:The )?{_NAME})\?(?:\s+The same group that (?:tried to )?"
+            r"(?:attack(?:ed)?|assassinat(?:e|ed)|ambush(?:ed)?|hunt(?:ed)?) (?:me|us)\?)?",
+            utterance.strip(),
+        )
+        referent = topic[1] if topic else ""
     return clauses
 
 
-def _source_clauses(item: SupportEvidence, aliases: Mapping[str, str]) -> list[str]:
+def _source_clauses(item: SupportEvidence, aliases: Mapping[str, str]) -> list[tuple[str, int, int]]:
     context = _plain(item.context)
     excerpt = _plain(item.excerpt)
     if not excerpt.strip():
@@ -207,13 +242,13 @@ def _source_clauses(item: SupportEvidence, aliases: Mapping[str, str]) -> list[s
             continue
         if start < offset + len(excerpt) and offset < stop and context[stop:stop + 1] != "?":
             fragment = context[max(start, offset):min(stop, offset + len(excerpt))]
-            excerpts.extend(_source_variants(sentence, previous, fragment, aliases))
+            excerpts.extend((variant, start, stop) for variant in _source_variants(sentence, previous, fragment, aliases))
             if heading and _tokens(sentence, aliases) == _tokens(fragment, aliases):
                 if re.match(r"^(?:A|An)\s", sentence):
-                    excerpts.append(f"{heading} is {sentence}")
+                    excerpts.append((f"{heading} is {sentence}", start, stop))
                 elif _FIRST_VERB.match(sentence) or (not previous and _PRONOUN.match(sentence)):
                     predicate = _PRONOUN.sub("", sentence, count=1).strip()
-                    excerpts.append(f"{heading} {predicate}")
+                    excerpts.append((f"{heading} {predicate}", start, stop))
         previous = sentence
     return excerpts
 
@@ -242,14 +277,9 @@ def _source_variants(
             and not re.search(r'[,"—:]|\b(?:and|or|but)\b', sentence, re.IGNORECASE)
         ):
             options.append(sentence)
-    if sentence_tokens == fragment_tokens and _PRONOUN.match(sentence):
-        # A quoted statement with one explicit speaker may introduce the
-        # speaker used in the next bullet.
-        speakers = list(_SPEAKER.finditer(previous))
-        if len(speakers) == 1 and not re.search(_NAME, speakers[0]["speech"][1:]):
-            options.append(_PRONOUN.sub(lambda _: speakers[0]["actor"], sentence, count=1))
-        antecedent = _simple_actor(previous)
-        # Two consecutive summary bullets can describe different events.
+    pronoun = _PRONOUN.match(sentence)
+    if sentence_tokens == fragment_tokens and pronoun:
+        antecedent = _simple_actor(previous, pronoun[0])
         if antecedent:
             options.append(_PRONOUN.sub(lambda _: antecedent, sentence, count=1))
     if not _SCOPE.search(sentence):
@@ -303,11 +333,52 @@ def _discrepancy(claim: str, source: list[str], aliases: Mapping[str, str]) -> s
     return "the cited excerpt does not establish this actor, action, recipient or other material detail together"
 
 
+_STATE_TIME = {"then", "later", "now", "finally", "subsequently", "afterward", "afterwards"}
+_PRIOR_STATE = re.compile(r"\b(?:earlier|previously|formerly|once)\b", re.I)
+
+
+def _later_vital_state(
+    target: str, start: int, end: int, subject: tuple[str, ...], aliases: Mapping[str, str],
+) -> str | None:
+    """Find the final explicit life-state observation after the matched assertion."""
+    target = _plain(target)
+    previous = target[start:end].strip(" \t\n-")
+    later_text = target[end:]
+    latest = None
+    for _, stop, sentence in _sentences(later_text):
+        pronoun = _PRONOUN.match(sentence)
+        antecedent = _simple_actor(previous, pronoun[0]) if pronoun else ""
+        previous = sentence
+        if (
+            later_text[stop:stop + 1] == "?" or _SCOPE.search(sentence)
+            or _QUOTED.search(sentence) or _PRIOR_STATE.search(sentence)
+        ):
+            continue
+        if antecedent:
+            sentence = _PRONOUN.sub(lambda _: antecedent, sentence, count=1)
+        for clause in _clauses(sentence):
+            tokens = _tokens(clause, aliases)
+            if tokens[:1] and tokens[0] in _STATE_TIME:
+                tokens = tokens[1:]
+            if tokens[:len(subject)] == subject:
+                predicate = tuple(word for word in tokens[len(subject):] if word not in _STATE_TIME)
+                if predicate in {("be", "alive"), ("return", "to", "life"), ("be", "revive")}:
+                    latest = "alive"
+                elif predicate in {("be", "dead"), ("be", "kill")} or predicate[:1] == ("die",):
+                    latest = "dead"
+            else:
+                _, action, affected = _role_parts(tokens)
+                if action in {"kill", "revive"} and affected == subject:
+                    latest = "dead" if action == "kill" else "alive"
+    return latest
+
+
 def check_claim_support(
     text: str,
     evidence: Sequence[SupportEvidence],
     *,
     aliases: Mapping[str, str] | None = None,
+    current_state: bool = False,
 ) -> SupportIssue | None:
     """Find the first assertion without bounded support in an admitted excerpt."""
     aliases = aliases or {}
@@ -317,7 +388,19 @@ def check_claim_support(
             claim = _tokens(clause, aliases)
             if not claim:
                 continue
-            if any(claim == _tokens(source, aliases) for _, clauses in sources for source in clauses):
+            matches = [
+                (item, start, stop)
+                for item, clauses in sources for source, start, stop in clauses
+                if claim == _tokens(source, aliases)
+            ]
+            if matches:
+                subject, action, affected = _role_parts(claim)
+                if current_state and action == "be" and affected in {("alive",), ("dead",)}:
+                    if all(
+                        _later_vital_state(item.context, start, stop, subject, aliases) not in {None, affected[0]}
+                        for item, start, stop in matches
+                    ):
+                        return SupportIssue(clause, matches[0][0].target, "a later observation changes this status")
                 continue
             if not sources:
                 return SupportIssue(clause, "", "no support excerpt is attached")
@@ -325,5 +408,5 @@ def check_claim_support(
                 sources,
                 key=lambda entry: len(set(claim) & set(_tokens(entry[0].assertion, aliases))),
             )
-            return SupportIssue(clause, item.target, _discrepancy(clause, variants, aliases))
+            return SupportIssue(clause, item.target, _discrepancy(clause, [source for source, _, _ in variants], aliases))
     return None

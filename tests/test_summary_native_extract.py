@@ -850,6 +850,40 @@ def test_selective_rechunk_preserves_legacy_provenance_across_runs(camp, fm):
         assert (nd / f"{stem}.checked.json").read_text() == untouched[stem]
 
 
+def test_selective_rechunk_preserves_revision_one_until_full_refresh(camp, fm, monkeypatch):
+    old_system = extract.load_system() + "\nHistorical revision-one prompt.\n"
+    old_sha = hashlib.sha256(old_system.encode()).hexdigest()
+    with monkeypatch.context() as historical:
+        historical.setattr(notes, "SUPPORT_REVISION", 1)
+        historical.setattr(extract, "load_system", lambda: old_system)
+        assert run_cli(extract_args(camp))[0] == 0
+    assert notes.SUPPORT_REVISION > 1
+    nd = notes_dir(camp)
+    old_paths = [nd / "chunk01.002-002.checked.json", nd / "chunk04.005-005.checked.json"]
+    original = [path.read_bytes() for path in old_paths]
+    fm.extract_calls.clear()
+
+    for selected in ["004", "003"]:
+        rc, _, err = run_cli(extract_args(camp, "--rechunk", selected))
+        assert rc == 0, err
+    assert [call["range"] for call in fm.extract_calls] == ["004-004", "003-003"]
+    mixed_manifest, chunks = notes.load_checked(range_dir(camp))
+    assert "support_revision" not in mixed_manifest
+    assert [chunk.support_revision for chunk in chunks] == [1, notes.SUPPORT_REVISION, notes.SUPPORT_REVISION, 1]
+    assert [entry["system_sha256"] for entry in mixed_manifest["chunks"] if entry["support_revision"] == 1] == [
+        old_sha, old_sha,
+    ]
+    assert [path.read_bytes() for path in old_paths] == original
+
+    fm.extract_calls.clear()
+    rc, _, err = run_cli(extract_args(camp))
+    assert rc == 0, err
+    assert sorted(call["range"] for call in fm.extract_calls) == ["002-002", "005-005"]
+    manifest, chunks = notes.load_checked(range_dir(camp))
+    assert manifest["support_revision"] == notes.SUPPORT_REVISION
+    assert {chunk.support_revision for chunk in chunks} == {notes.SUPPORT_REVISION}
+
+
 def test_interrupted_extract_resumes_already_checked_modern_chunks(camp, fm, monkeypatch):
     scheduled = extract._run_scheduled
 

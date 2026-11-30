@@ -92,8 +92,9 @@ class _Plan:
     user: str
     key: str
     stem: str
-    legacy_key: str | None = None
-    legacy_system_sha256: str | None = None
+    historical_key: str | None = None
+    historical_system_sha256: str | None = None
+    historical_revision: int | None = None
     aliases: dict[str, str] = field(default_factory=dict)
 
     @property
@@ -199,21 +200,23 @@ def _write_checked(nd: Path, plan: _Plan, cc: notes.CheckedChunk, raw: str) -> N
     _write_if_changed(nd / f"{plan.stem}.checked.json", _dumps(data))
 
 
-def _carry_legacy(nd: Path, plan: _Plan, entry: dict) -> notes.CheckedChunk | None:
+def _carry_historical(nd: Path, plan: _Plan, entry: dict) -> notes.CheckedChunk | None:
     """Carry checked local notes outside an explicit rechunk without upgrading their provenance."""
-    key = plan.legacy_key
+    key = plan.historical_key
     if key is None:
         return None
-    if entry.get("cache_key") != key or entry.get("status") != "checked" or entry.get("support_revision") is not None:
+    if entry.get("cache_key") != key or entry.get("status") != "checked":
         return None
     try:
         data = json.loads((nd / f"{plan.stem}.checked.json").read_text(encoding="utf-8"))
-        if data.get("cache_key") != key or data.get("support_revision") is not None:
+        if data.get("cache_key") != key or data.get("support_revision") != plan.historical_revision:
             return None
         checked = notes.CheckedChunk.from_dict(data)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
     if checked.missing or checked.chunk != plan.chapters:
+        return None
+    if checked.support_revision is not None and any(not note.support for note in checked.notes):
         return None
     plan.key = key
     return checked
@@ -522,11 +525,19 @@ def run_extract(
         key = notes.cache_key(**key_inputs, support_revision=notes.SUPPORT_REVISION)
         previous_entry = previous_chunks.get((k, rng), {})
         previous_digest = previous_entry.get("system_sha256") or previous_manifest.get("system_sha256")
-        legacy_key = None
-        if isinstance(previous_digest, str):
-            legacy_key = notes.cache_key(**key_inputs, support_revision=None, system_digest=previous_digest)
-        plans.append(_Plan(k, chunk, rng, system, user, key, notes.chunk_stem(k, rng),
-                           legacy_key, previous_digest if legacy_key else None, aliases))
+        previous_revision = previous_entry.get("support_revision")
+        historical_key = None
+        if isinstance(previous_digest, str) and (
+            previous_revision is None or (type(previous_revision) is int and 0 < previous_revision < notes.SUPPORT_REVISION)
+        ):
+            historical_key = notes.cache_key(
+                **key_inputs, support_revision=previous_revision, system_digest=previous_digest,
+            )
+        plans.append(_Plan(
+            k, chunk, rng, system, user, key, notes.chunk_stem(k, rng), historical_key=historical_key,
+            historical_system_sha256=previous_digest if historical_key else None,
+            historical_revision=previous_revision, aliases=aliases,
+        ))
 
 
     if rechunk is not None:
@@ -641,7 +652,7 @@ def run_extract(
         resume_staged = nd if staging and getattr(args, "resume", None) is not None else None
         cc = None if bypass_cache else _read_cached(published_nd, p, shared, write_dir=nd, staged=resume_staged)
         if cc is None and not selected:
-            cc = _carry_legacy(published_nd, p, previous_chunks.get((p.index, p.chapters), {}))
+            cc = _carry_historical(published_nd, p, previous_chunks.get((p.index, p.chapters), {}))
         if cc is not None and cc.missing:
             # Reported from the raw output with no model call. Its checked file is removed so the next
             # run extracts this chunk alone, as it does a chunk whose call failed.
@@ -844,9 +855,9 @@ def _finish(nd, plans, outcomes, args, backend, settings, absent, facts, since, 
             if cc.support_revision is not None:
                 entries[-1]["support_revision"] = cc.support_revision
                 rec["support_revision"] = cc.support_revision
-            else:
-                entries[-1]["system_sha256"] = p.legacy_system_sha256
-                rec["system_sha256"] = p.legacy_system_sha256
+            if cc.support_revision != notes.SUPPORT_REVISION:
+                entries[-1]["system_sha256"] = p.historical_system_sha256
+                rec["system_sha256"] = p.historical_system_sha256
         if o.error:
             rec["error"] = o.error
         if o.missing:

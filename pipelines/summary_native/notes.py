@@ -220,7 +220,7 @@ MISSING_PARTY_SUBJECT = "missing-party-subject"
 LEVEL_NOT_IN_CITED_TEXT = "level-not-in-cited-text"
 MALFORMED_LEVEL_ROW = "malformed-level-row"
 UNSUPPORTED_CLAIM = "unsupported-claim"
-SUPPORT_REVISION = 1
+SUPPORT_REVISION = 2
 _MISSING_SUPPORT = "missing support attachment"
 _INVALID_SUPPORT = "invalid support attachment"
 
@@ -584,6 +584,7 @@ def _check_support(
             or type(ref["chapter"]) is not int
             or any(not isinstance(ref[key], str) or not ref[key].strip()
                    for key in ("assertion", "target", "excerpt"))
+            or not re.search(r"\w", ref["assertion"])
             or ("offset" in ref and (type(ref["offset"]) is not int or ref["offset"] < 0))
         ):
             return (), _support_problem(prose, default_target, _INVALID_SUPPORT)
@@ -606,16 +607,27 @@ def _check_support(
         evidence.append(claim_support.SupportEvidence(assertion, anchor, excerpt, context, offset=offset))
     # With no known values, a status row asserts only the NPC's mention. Its
     # name (or an admitted alias) must occur in the quoted excerpt itself.
-    if note.kind == "status_row" and prose == note.subject:
+    mention_only = note.kind == "status_row" and prose == note.subject
+    if mention_only:
         canonical = (aliases or {}).get(prose.casefold(), prose)
         names = {prose, canonical, *(name for name, entity in (aliases or {}).items() if entity == canonical)}
-        issue = None if any(re.search(rf"(?<!\w){re.escape(name)}(?!\w)", ref.excerpt, re.I)
-                            for ref in refs for name in names) else claim_support.SupportIssue(
+        issue = None if all(any(re.search(rf"(?<!\w){re.escape(name)}(?!\w)", ref.excerpt, re.I)
+                                for name in names) for ref in refs) else claim_support.SupportIssue(
                                 prose, default_target, "the excerpt does not mention this NPC")
     else:
-        issue = claim_support.check_claim_support(prose, evidence, aliases=aliases)
+        issue = claim_support.check_claim_support(
+            prose, evidence, aliases=aliases, current_state=note.kind == "status_row",
+        )
     if issue is not None:
         return (), _support_problem(issue.assertion, issue.target or default_target, issue.detail)
+    for item in evidence:
+        # The complete note can have evidence at several targets. Each saved
+        # assertion must also be independently traceable to its own target.
+        if item.assertion == prose and (len(evidence) == 1 or mention_only):
+            continue
+        issue = claim_support.check_claim_support(item.assertion, [item], aliases=aliases)
+        if issue is not None:
+            return (), _support_problem(issue.assertion, item.target, issue.detail)
     return tuple(refs), None
 
 

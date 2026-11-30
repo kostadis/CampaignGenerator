@@ -665,3 +665,29 @@ Jimjar rescued Eldeth by the river. [ch 002 / 002.01]
     assert disagreement.section == "Identity"
     assert "Topsy at the gate" in disagreement.checked_bullet
     assert "002.01" in npc_verify.render_verify_md(result)
+
+
+def test_quote_checks_remain_separate_from_unquoted_claims_on_the_same_line():
+    draft = """## Identity
+
+The third simulacrum guarded the vault and said “Wait for the fourth bell.” [ch 002 / 002.01] Jimjar carried 7 keys. [ch 002 / 002.01]
+
+## History with the Party
+
+- The second simulacrum guarded the vault and said “Wait for the fourth bell.” [ch 002 / 002.01]
+"""
+    evidence = EVIDENCE.replace(
+        'Jimjar whispered, "Follow me and stay low." The party followed.',
+        "The second simulacrum guarded the vault and said “Wait for the fourth bell.” Jimjar carried 2 keys.",
+    )
+    result = check(draft, manual=[], evidence=evidence)
+
+    assert result.passed
+    assert result.totals["quoted_spans"] == 2
+    assert result.accounting["number"]["examined"] == 3
+    ordinal, cardinal = result.advisories
+    assert (ordinal.line, ordinal.position, ordinal.tokens) == (3, 0, ("third",))
+    assert ordinal.checked_bullet.startswith("- The second simulacrum")
+    assert ordinal.text.endswith("bell.” [ch 002 / 002.01]")
+    assert (cardinal.line, cardinal.position, cardinal.tokens) == (3, 1, ("7",))
+    assert cardinal.text.startswith("Jimjar carried")

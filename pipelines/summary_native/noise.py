@@ -104,15 +104,24 @@ def split_sentences(line: str) -> list[str]:
     """Split one draft line into sentences.
 
     A boundary is ``[.!?]`` followed by whitespace and an uppercase letter or opening quote. It is
-    never inside ``[...]``, after a listed abbreviation, or after a leading list numeral. A citation
-    bracket that trails the terminator stays with the sentence it closes.
+    never inside ``[...]`` or within a direct quote, after a listed abbreviation, or after a leading
+    list numeral. A closing quote and any trailing citation stay with the sentence they close.
     """
     out: list[str] = []
     n = len(line)
     start = 0
     depth = 0
+    quotes = {match.start(): match.end() for match in npc_check.SPAN_RE.finditer(line)}
     i = 0
     while i < n:
+        quote_end = quotes.get(i)
+        if quote_end is not None:
+            terminal = quote_end - 2
+            if depth or line[terminal] not in ".!?":
+                i = quote_end
+                continue
+            # Inspect the quote's final punctuation as a potential sentence break.
+            i = terminal
         c = line[i]
         if c == "[":
             depth += 1
@@ -122,7 +131,7 @@ def split_sentences(line: str) -> list[str]:
             j = i
             while j < n and line[j] in ".!?":
                 j += 1
-            end = j
+            end = quote_end if quote_end is not None else j
             while True:
                 m = _TRAILING_BRACKET_RE.match(line, end)
                 if not m:
@@ -142,7 +151,7 @@ def split_sentences(line: str) -> list[str]:
                     start = k
                     i = k
                     continue
-            i = j
+            i = quote_end if quote_end is not None else j
             continue
         i += 1
     tail = line[start:].strip()
@@ -171,7 +180,10 @@ def sentence_claims(draft_text: str) -> list[SentenceClaim]:
         line_cits = _valid_citations(line)
         for position, sentence in enumerate(split_sentences(line)):
             own = _valid_citations(sentence)
-            claim = re.sub(r"[ \t]+", " ", npc_check.BRACKET_RE.sub("", sentence)).strip()
+            # The quote verifier checks quoted text. Keep only the surrounding prose
+            # for semantic comparisons, and retain the complete sentence for reporting.
+            prose = npc_check.SPAN_RE.sub(" ", sentence)
+            claim = re.sub(r"[ \t]+", " ", npc_check.BRACKET_RE.sub("", prose)).strip()
             claims.append(SentenceClaim(
                 line=lineno, sentence=sentence, claim=claim,
                 citations=tuple(own if own else line_cits), inherited=not own,
@@ -451,12 +463,18 @@ def token_key(token: Token) -> tuple:
     return ("s", token.kind, token.surface.casefold())
 
 
-_REFERENT_RE = re.compile(r"^[\s*_'’]*(?:[A-Z][\w’'-]+['’]s\s+)?([A-Za-z][\w-]*)")
+_REFERENT_WORD = r"[A-Za-z][\w-]*"
+_REFERENT_RE = re.compile(rf"^[\s*_'’]*(?:[A-Z][\w’'-]+['’]s\s+)?({_REFERENT_WORD}(?: +{_REFERENT_WORD})*)")
 _REFERENT_STOP = frozenset(
     "a an and are did had has have is of or remain remained remaining said says that the them then "
     "there to was were will would".split()
 )
 _REFERENT_EQUIVALENTS = {"gp": "gold", "men": "man"}
+_REFERENT_MODIFIERS = frozenset(
+    "adult ancient black blue brass bronze brown copper crystal dark empty gold golden gray green grey "
+    "iron large little magical new old orange prismatic purple red small silver stone tall tiny white wooden "
+    "yellow young".split()
+)
 
 
 def _referent(text: str, token: Token) -> str:
@@ -464,7 +482,14 @@ def _referent(text: str, token: Token) -> str:
     match = _REFERENT_RE.match(text[token.span[1]:])
     if match is None:
         return ""
-    word = match.group(1).casefold()
+    words = match.group(1).casefold().split()
+    if words[:2] in (["gold", "piece"], ["gold", "pieces"]):
+        return "gold"
+    word = words[0]
+    for following in words[1:]:
+        if word not in _REFERENT_MODIFIERS or following in _REFERENT_STOP:
+            break
+        word = following
     if word in _REFERENT_STOP:
         return ""
     word = _REFERENT_EQUIVALENTS.get(word, word)
@@ -532,8 +557,7 @@ def analyse_numbers(draft_text: str, evidence) -> NumberAnalysis:
         if not sc.citations:
             uncited += 1
             continue
-        if (sc.section == schema.MAP_SECTIONS[1][3:] or schema.MANUAL_CITATION_RE.search(sc.sentence)
-                or npc_check.SPAN_RE.search(sc.claim)):
+        if sc.section == schema.MAP_SECTIONS[1][3:] or schema.MANUAL_CITATION_RE.search(sc.sentence):
             continue
         all_citations = line_citations[sc.line - 1]
         resolvable = []
@@ -728,8 +752,8 @@ def analyse_claims(draft_text: str, evidence) -> NumberAnalysis:
         if index + 1 < len(bullets) and bullets[index + 1].indent > bullet.indent:
             continue
         for checked in sentence_claims(bullet.text):
-            # An authored correction or a direct quotation has its own precedence path.
-            if schema.MANUAL_CITATION_RE.search(bullet.text) or npc_check.SPAN_RE.search(checked.claim):
+            # An authored correction has its own precedence path.
+            if schema.MANUAL_CITATION_RE.search(bullet.text):
                 continue
             for target in checked.citations:
                 occurrences = evidence.items_at(*target)
@@ -739,7 +763,7 @@ def analyse_claims(draft_text: str, evidence) -> NumberAnalysis:
     for sc in claims:
         if sc.section == schema.MAP_SECTIONS[0][3:] or sc.section == schema.MAP_SECTIONS[1][3:]:
             continue
-        if schema.MANUAL_CITATION_RE.search(sc.sentence) or npc_check.SPAN_RE.search(sc.claim):
+        if schema.MANUAL_CITATION_RE.search(sc.sentence):
             continue
         key = (sc.line, sc.position)
         numeric = findings.get(key)
