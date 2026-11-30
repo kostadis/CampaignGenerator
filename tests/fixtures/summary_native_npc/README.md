@@ -43,7 +43,7 @@ build the 031 corpus with `summary_native build --since 2 --until 6` (see
 | Spider (`npc_spider`) | global | 1 | 0 | 0 | 3 |
 | Thorin (`npc_thorin`) | `player character (players.yaml)` | 1 | 0 | 0 | 5 |
 | Kaelis (`npc_kaelis`) | `registry scope chapter-3: local` | 1 | 1 | 1 | 3 |
-| Mantol (`npc_mantol`) | `not in registry` | 1 | 0 | 0 | 4 |
+| Mantol (`npc_mantol`) | `registered as location` | 1 | 0 | 0 | 4 |
 | Quaggoth (`npc_quaggoth`) | `not in registry` | 1 | 0 | 0 | 5 |
 
 Notes: Jimjar's chapter 4 is mention-only (no entry); Sarith Kzekarit's `last_seen` is 6 on the

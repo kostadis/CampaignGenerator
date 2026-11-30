@@ -59,6 +59,8 @@ def test_decisions_and_status_survive_a_restart(tmp_path, monkeypatch):
 
     second = client_for(root, monkeypatch)  # a new app instance over the same campaign dir
     assert second is not first
+    assert second.app is not first.app
+    assert second.app.state.platform is not first.app.state.platform
     r = second.get(f"{BASE}/plans/{pid}/status")
     assert r.status_code == 200
     assert r.json() == status_before
