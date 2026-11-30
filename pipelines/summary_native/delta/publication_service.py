@@ -583,6 +583,11 @@ def retry_publication(root: Path, request_id: str) -> dict:
     root = root.resolve()
     remote = PublicationRemote.load(root)
     journal = AttemptJournal(root, campaign_id=remote.destination.campaign_id)
+    from . import publication_lineage
+
+    peek = journal.read(request_id)
+    if peek is not None and publication_lineage.is_lineage_request(peek.request):  # rename or retire (spec 050)
+        return publication_lineage.retry_lineage(root, request_id)  # takes the request lock itself
     with journal.lock(request_id):
         attempt = journal.read(request_id)
         if attempt is None:

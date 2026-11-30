@@ -116,6 +116,8 @@ def _extras(leaf: str, p: argparse.ArgumentParser) -> None:
     elif leaf == "npc destination":
         p.add_argument("--remote", default=None, metavar="ALIAS")
         p.add_argument("--branch-ref", default=None, metavar="REFS/HEADS/BRANCH")
+        p.add_argument("--lineage-plan", default=None, metavar="PLAN_ID",
+                       help="a signed rename/retire plan whose old dossier may differ from the log (spec 050)")
     elif leaf in ("npc status", "npc retry"):
         if leaf == "npc status":
             _plan_id(p)
