@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -529,8 +530,17 @@ def check_audit_fresh(range_dir: Path, track_files) -> str | None:
         return f"state/audit/items.json is unreadable; run {AUDIT_CMD} --force"
     now = track_files_facts(track_files)
     was = m.get("track_files_sha256") or []
+    if was and not now:
+        names = ", ".join(name for name, _ in was)
+        return (
+            f"the audit used {names}, but synthesis has no tracking files; "
+            "pass the same --track-file FILE arguments or set campaign_state.track_files "
+            "in config/grounding.yaml (beside config.yaml, paths relative to the campaign root)"
+        )
     if was != now:
-        differing = sorted({n for n, _ in now} ^ {n for n, _ in was} | {n for n, s in now if [n, s] not in was})
+        old_facts = Counter((name, digest) for name, digest in was)
+        new_facts = Counter((name, digest) for name, digest in now)
+        differing = sorted({name for name, _ in (old_facts - new_facts) | (new_facts - old_facts)})
         return f"the audit is stale (track file(s) changed: {', '.join(differing)}); run {AUDIT_CMD}"
     if m.get("notes_manifest_sha256") != sha_file(notes_dir(range_dir) / NOTES_MANIFEST):
         return f"the audit is stale (the checked notes changed); run {AUDIT_CMD}"

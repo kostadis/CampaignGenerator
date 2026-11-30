@@ -163,7 +163,10 @@ def run_audit(
         print("validation has blocking problems; fix the summaries, then build --force", file=sys.stderr)
         return EXIT_BLOCKING
     if not track_files:
-        return _refuse("no track files: pass --track-file FILE, or set grounding.yaml campaign_state.track_files")
+        return _refuse(
+            "no track files: pass --track-file FILE, or set campaign_state.track_files in "
+            "config/grounding.yaml (beside config.yaml, paths relative to the campaign root)"
+        )
     for p in track_files:
         if not p.is_file():
             return _refuse(f"track file {p}: no such file")
@@ -202,10 +205,11 @@ def run_audit(
         return _refuse("the track files hold no items (lines starting with `- `)")
     wordlist, _ = npc_forms.load_wordlist()
 
+    chapter_index = audit_select.ChapterIndex(by_number.values(), forms, wordlist)
     system = load_system()
     plans: list[_Plan] = []
     for it in items:
-        nums = audit_select.candidate_chapters(it.text, chapters, forms, wordlist, candidates_n)
+        nums = chapter_index.candidates(it.text, candidates_n)
         cands = [by_number[n] for n in nums]
         user = build_user(it, cands) if cands else ""
         key = cache_key(system=system, user=user or it.text, backend=backend, model=args.model,

@@ -4,9 +4,8 @@
 what its answer is worth is made here, by code (Principle II):
 
 * :func:`load_items` numbers the ``- `` lines of the track files ``A1``, ``A2`` ...;
-* :func:`candidate_chapters` picks the chapters an item is judged against (research R11): registry
-  name forms found in the item, plus words of four or more letters outside the packaged generic word
-  list, matched as whole words in each chapter's summary; the top ``n`` chapters with a hit;
+* :class:`ChapterIndex` ranks summary chapters by registry identities, phrases, and lexical
+  evidence, and supplies up to ``n`` chapters for the item judge;
 * :func:`check_verdict` accepts SUPPORTED only for a citation inside those candidates and a verbatim
   span from the cited chapter, and otherwise downgrades the answer to NOT FOUND (``unverified``) and
   says why;
@@ -17,7 +16,9 @@ Guarded by ``tests/test_summary_native_no_llm.py``.
 
 from __future__ import annotations
 
+import math
 import re
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -103,31 +104,153 @@ def item_tokens(text: str, forms: Iterable[str], wordlist) -> list[str]:
     return out
 
 
-def score_chapters(tokens: Sequence[str], chapters: Sequence) -> list[tuple[int, int]]:
-    """``[(chapter number, score)]`` for every chapter with a hit, best first.
+# Function words and tracking instructions carry little relevance by themselves.
+_QUERY_STOP = frozenset("""
+    about after again against also and are before being between both came come could did does
+    down during each every find for from gave give had has have here how into its just keep
+    know last like lost made make may meet might more most much must need next none now
+    only onto other our out over party quest reach rest said same see shall she should some
+    such take than that the their them then there these they this those through too under
+    until upon use very want was were what when where which while who will with would you your
+""".split())
+# Ignore apostrophes at the end of plural possessives and split hyphenated words into phrases.
+_SEARCH_WORD_RE = re.compile(r"[^\W\d_]+(?:['’][^\W\d_]+)*")
 
-    The score is the number of distinct tokens the chapter's summary contains as whole words; ties
-    go to the earlier chapter, so the order never depends on anything but the text.
-    """
-    pats = [_whole(t) for t in tokens]
-    scored = []
-    for ch in chapters:
-        n = sum(1 for p in pats if p.search(ch.text))
-        if n:
-            scored.append((ch.number, n))
-    return sorted(scored, key=lambda s: (-s[1], s[0]))
+
+def _search_words(text: str) -> tuple[str, ...]:
+    return tuple(
+        term.replace("’", "'").removesuffix("'s")
+        for term in _SEARCH_WORD_RE.findall(text.casefold())
+    )
+
+
+def _singular(term: str, wordlist) -> str:
+    """Fold a regular plural when the singular is a known English word."""
+    if term.endswith("s") and term[:-1] in wordlist:
+        return term[:-1]
+    return term
+
+
+@dataclass
+class _ChapterTerms:
+    number: int
+    passages: list[set[str]]
+    counts: Counter[tuple[str, ...]]
+    text: str
+    headings: str
+
+
+class ChapterIndex:
+    """Index only the in-range summary text that can be supplied to the judge."""
+
+    def __init__(self, chapters: Iterable[notes.Chapter], forms: Iterable[str], wordlist):
+        self.forms = frozenset(forms)
+        self.wordlist = wordlist
+        self.aliases: dict[str, list[str]] = defaultdict(list)
+        if isinstance(forms, Mapping):
+            for form, canonical in forms.items():
+                if not npc_forms.is_generic_token(form, wordlist):
+                    self.aliases[canonical].append(form)
+            self.owners = forms
+        else:
+            self.owners = {}
+        self.chapters = []
+        self.frequency: Counter[tuple[str, ...]] = Counter()
+        for chapter in chapters:
+            counts: Counter[tuple[str, ...]] = Counter()
+            passages = []
+            normalized_lines = []
+            headings = []
+            for line in chapter.text.splitlines():
+                raw_words = _search_words(line)
+                if not raw_words:
+                    continue
+                normalized = " ".join(raw_words)
+                normalized_lines.append(normalized)
+                if line.startswith(("# ", "### ")):
+                    headings.append(normalized)
+                words = tuple(_singular(word, wordlist) for word in raw_words)
+                counts.update((word,) for word in words)
+                counts.update(zip(words, words[1:]))
+                passages.append(set(words))
+            self.frequency.update(counts.keys())
+            self.chapters.append(
+                _ChapterTerms(chapter.number, passages, counts, "\n".join(normalized_lines), "\n".join(headings))
+            )
+
+    def rank(self, item: str) -> list[tuple[int, float]]:
+        """Return the strongest lexical evidence first, breaking ties by earlier chapter."""
+        raw_words = _search_words(item)
+        words = tuple(_singular(word, self.wordlist) for word in raw_words)
+        terms = {word for word in words if len(word) >= MIN_TOKEN_LETTERS and word not in _QUERY_STOP}
+        # Keep adjacent content phrases even if their words are all in the dictionary.
+        phrases = {(a, b) for a, b in zip(words, words[1:]) if a in terms and b in terms}
+        anchors = {word for word in terms if word not in self.wordlist}
+        query = {(word,) for word in terms} | phrases
+        weights = {
+            key: (2 if len(key) > 1 else 1) * self._rarity(self.frequency[key])
+            for key in query if self.frequency[key]
+        }
+        # An explicit name and its aliases contribute one entity signal. Use the best alias
+        # count so a chapter does not get extra credit merely for alternating spellings.
+        name_groups = {
+            self.owners.get(form, form): self.aliases.get(self.owners.get(form), [form])
+            for form in item_tokens(item, self.forms, self.wordlist)
+            if form in self.forms
+        }
+        name_hits = []
+        for aliases in name_groups.values():
+            phrases_for_name = {" ".join(_search_words(alias)) for alias in aliases} - {""}
+            patterns = [(phrase, _whole(phrase)) for phrase in sorted(phrases_for_name)]
+            hits = [
+                max((len(pattern.findall(ch.text)) for phrase, pattern in patterns if phrase in ch.text),
+                    default=0)
+                for ch in self.chapters
+            ]
+            if any(hits):
+                title_hits = [
+                    max((len(pattern.findall(ch.headings)) for phrase, pattern in patterns
+                         if phrase in ch.headings), default=0)
+                    for ch in self.chapters
+                ]
+                name_hits.append((hits, title_hits, self._rarity(sum(bool(hit) for hit in hits))))
+
+        scores: dict[int, float] = {}
+        for index, ch in enumerate(self.chapters):
+            # Named scene/location headings indicate focus; stray references in the body
+            # are weaker even when they recur in a chapter's recap and evidence bullets.
+            names = sum(
+                weight * (self._strength(hits[index])
+                          + (7 * self._strength(title_hits[index]) if title_hits[index] else 0))
+                for hits, title_hits, weight in name_hits if hits[index]
+            )
+            together = max((len(terms & passage) for passage in ch.passages), default=0)
+            if not (names or any(ch.counts[word,] for word in anchors)
+                    or any(ch.counts[phrase] for phrase in phrases) or together >= 2):
+                continue
+            score = names + sum(weight * self._strength(ch.counts[key])
+                                for key, weight in sorted(weights.items()) if ch.counts[key])
+            score += max(0, together - 1)
+            scores[ch.number] = max(scores.get(ch.number, 0), score)
+        return sorted(scores.items(), key=lambda result: (-result[1], result[0]))
+
+    def _rarity(self, frequency: int) -> float:
+        return 1 + math.log((1 + len(self.chapters)) / (1 + frequency))
+
+    @staticmethod
+    def _strength(count: int) -> float:
+        return 1 + math.log(min(count, 12))
+
+    def candidates(self, item: str, n: int = schema.DEFAULT_AUDIT_CANDIDATES) -> list[int]:
+        """The requested number of best matches, in chapter order for the judge."""
+        return sorted(number for number, _ in self.rank(item)[:max(n, 0)])
 
 
 def candidate_chapters(
-    item: str, chapters: Sequence, forms: Iterable[str], wordlist, n: int = schema.DEFAULT_AUDIT_CANDIDATES
+    item: str, chapters: Iterable[notes.Chapter], forms: Iterable[str], wordlist, n: int = schema.DEFAULT_AUDIT_CANDIDATES
 ) -> list[int]:
-    """The (at most ``n``) chapter numbers ``item`` is judged against, in chapter order.
-
-    Empty when the item has no distinctive token or no chapter contains one; the audit then reports
-    NOT FOUND (``no-candidates``) and makes no model call. Deterministic.
-    """
-    tokens = item_tokens(item, forms, wordlist)
-    return sorted(num for num, _ in score_chapters(tokens, chapters)[: max(n, 0)])
+    """Convenience wrapper for selecting candidates for a single item."""
+    return ChapterIndex(chapters, forms, wordlist).candidates(item, n)
 
 
 # ── Verdicts ────────────────────────────────────────────────────────────────

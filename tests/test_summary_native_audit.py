@@ -7,6 +7,7 @@ model. The CLI tests use ``conftest_state.FakeModels``, so nothing reaches a bac
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -83,6 +84,50 @@ def test_generic_words_and_partial_words_do_not_make_candidates(camp):
     assert sel.candidate_chapters("Defeat the Sarithian", chapters, forms, words, 3) == []
     # a single-word registry form that is also a dictionary word is generic, so it counts for nothing
     assert sel.item_tokens("Gate", {"gate"}, words) == []
+
+
+def _summary(number, text):
+    return notes.Chapter(number, Path(f"{number:03d}.md"), text)
+
+
+def test_combat_phrase_ranks_above_earlier_town_mentions(camp):
+    _, words = _forms_and_words(camp)
+    chapters = [
+        _summary(17, "Triboar is a crossroads town."),
+        _summary(23, "A fire giant travels along a distant road. The party knows Triboar."),
+        _summary(27, "The fire giants attack Triboar. The town is under fire giant attack."),
+    ]
+    item = "Defense of Triboar — fire giant attack"
+    assert sel.candidate_chapters(item, chapters, {}, words, n=1) == [27]
+    assert sel.candidate_chapters(item, list(reversed(chapters)), {}, words, n=1) == [27]
+
+
+def test_generic_nouns_can_match_an_exact_multiword_phrase(camp):
+    _, words = _forms_and_words(camp)
+    chapters = [
+        _summary(17, "He sits beneath the tree and remembers his grandfather."),
+        _summary(50, "The druids brought them to the Grandfather Tree."),
+    ]
+    assert sel.candidate_chapters("Grandfather Tree", chapters, {}, words, n=1) == [50]
+
+
+def test_name_query_can_retrieve_chapter_using_another_registry_alias(camp):
+    _, words = _forms_and_words(camp)
+    forms = {"khaspere drylund": "Khaspere Drylund", "lord drylund": "Khaspere Drylund",
+             "captain emerald": "Khaspere Drylund"}
+    chapters = [_summary(78, "The party questions Captain Emerald on the riverboat.")]
+    assert sel.candidate_chapters("Lord Drylund interrogation", chapters, forms, words) == [78]
+
+
+def test_named_scene_outranks_repeated_passing_mentions(camp):
+    _, words = _forms_and_words(camp)
+    title = "Grandfather Tree"
+    forms = {title.casefold(): title}
+    chapters = [
+        _summary(48, "They recalled the Grandfather Tree. " * 4),
+        _summary(50, "### 050.01 Arrival at the Grandfather Tree"),
+    ]
+    assert sel.candidate_chapters(title, chapters, forms, words, n=1) == [50]
 
 
 # ── The verdict check ───────────────────────────────────────────────────────
@@ -459,6 +504,34 @@ def test_campaign_state_renders_its_audit_section_from_audit_json(camp, fm):
     # byte-identical to the renderer's output for the file on disk: nothing else shaped the section
     data = json.loads((audit_dir(camp) / "audit.json").read_text())
     assert sel.render_audit_md(data).strip() in body
+
+
+def test_synth_reuses_explicit_audit_track_files_without_grounding_yaml(camp, fm):
+    assert run_cli(extract_args(camp))[0] == 0
+    fm.audit_answers["A1"] = A1_SHOWN
+    assert _audit(camp)[0] == 0
+    args = ["synth", "campaign_state", *common(camp), "--backend", "claude-code", "--model", "m"]
+    rc, _, err = run_cli(args)
+    assert rc == 2 and "audit used tracking.txt" in err and "pass the same --track-file" in err
+
+    rc, _, err = run_cli([*args, "--track-file", "docs/tracking/tracking.txt"])
+    assert rc == 0, err
+    draft = range_dir(camp) / schema.STATE_DIR / "drafts" / "campaign_state.draft.md"
+    assert '`SUPPORTED`' in draft.read_text()
+
+
+def test_synth_explicit_track_files_override_the_configured_list(camp, fm):
+    assert run_cli(extract_args(camp))[0] == 0
+    other = "docs/other.txt"
+    tracking = "docs/tracking/tracking.txt"
+    (camp / other).write_text("- Meet Sarith at the gate\n")
+    assert _audit(camp, "--track-file", other)[0] == 0
+    (camp / "config" / "grounding.yaml").write_text(
+        "campaign_state:\n  track_files: [docs/unused.txt]\n"
+    )
+    args = ["synth", "campaign_state", *common(camp), "--backend", "claude-code", "--model", "m"]
+    rc, _, err = run_cli([*args, "--track-file", other, "--track-file", tracking])
+    assert rc == 0, err
 
 
 def test_a_stale_audit_stops_campaign_state_naming_the_audit_step(camp, fm):

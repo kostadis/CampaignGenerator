@@ -40,6 +40,14 @@ def render_part(client, system: str, user: str, model: str, max_tokens: int) -> 
     return stream_api(client, system, user, model, max_tokens=max_tokens)
 
 
+def _render_checked_part(client, job: dict, model: str, max_tokens: int) -> str:
+    out = render_part(client, job["system"], job["user"], model, max_tokens)
+    for bracket, chapter, _ in notes.cites(out):
+        if chapter < 0:
+            raise ValueError(f"malformed citation {bracket}")
+    return out
+
+
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -782,9 +790,7 @@ def run_state_synth(
 
     track_paths: list[Path] = []
     if doc == "campaign_state":
-        for value in track_files:
-            p = Path(value).expanduser()
-            track_paths.append(p if p.is_absolute() else root / p)
+        track_paths = [schema.resolve_under(root, value) for value in track_files]
         problem = freshness.check_audit_fresh(range_dir, track_paths)
         if problem:
             return _refuse(problem)
@@ -1139,7 +1145,7 @@ def run_state_synth(
             label = j["heading"][3:]
             if j["user"]:
                 try:
-                    out = render_part(client, j["system"], j["user"], args.model, args.max_tokens)
+                    out = _render_checked_part(client, j, args.model, args.max_tokens)
                 except Exception as e:
                     fail(f"{label}: {type(e).__name__}: {e}")
                     print(
@@ -1170,7 +1176,7 @@ def run_state_synth(
             out = None
             if j["user"]:
                 try:
-                    out = render_part(client, j["system"], j["user"], args.model, args.max_tokens)
+                    out = _render_checked_part(client, j, args.model, args.max_tokens)
                 except Exception as e:
                     fail(f"{j['heading']}: {type(e).__name__}: {e}")
                     print(
@@ -1203,7 +1209,7 @@ def run_state_synth(
             continue
         label = j.get("label") or j["heading"][3:]
         try:
-            out = render_part(client, j["system"], j["user"], args.model, args.max_tokens)
+            out = _render_checked_part(client, j, args.model, args.max_tokens)
         except Exception as e:
             fail(f"{label}: {type(e).__name__}: {e}")
             print(
@@ -1229,7 +1235,7 @@ def run_state_synth(
         t0 = time.monotonic()
         label = f"Arc score: {aj['subject']}"
         try:
-            out = render_part(client, aj["system"], aj["user"], args.model, args.max_tokens)
+            out = _render_checked_part(client, aj, args.model, args.max_tokens)
         except Exception as e:
             fail(f"{label}: {type(e).__name__}: {e}")
             print(
