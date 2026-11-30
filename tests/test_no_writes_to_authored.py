@@ -85,6 +85,24 @@ def test_only_init_authored_writes_under_authored():
     assert not found, f"writes near authored/ outside init_authored: {found}"
 
 
+LINEAGE_MODULES = (
+    "npc_lineage.py", "npc_lineage_apply.py", "review/lineage.py", "delta/publication_lineage.py",
+    "delta/publication_remote.py",
+)
+
+
+def test_lineage_modules_never_write_near_authored():
+    """Spec 050 FR-009: rename and retire delete a published dossier, never anything under authored/."""
+    scanned = []
+    for name in LINEAGE_MODULES:
+        path = PKG / name
+        assert path.is_file(), f"{name} should exist"
+        scanned.append(name)
+        found = violations(path.read_text(encoding="utf-8"), name)
+        assert not found, f"writes near authored/ in {name}: {found}"
+    assert len(scanned) == len(LINEAGE_MODULES)
+
+
 def test_npc_authored_mutates_only_inside_init_authored():
     tree = ast.parse((PKG / "npc_authored.py").read_text(encoding="utf-8"))
     outside = []

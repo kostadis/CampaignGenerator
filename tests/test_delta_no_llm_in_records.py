@@ -38,6 +38,7 @@ ALLOWED_MODEL_FUNCTIONS: dict[str, frozenset[str]] = {
     "cli_npc_publish.py": frozenset(),
     "review_binding.py": frozenset(),
     "publication_attempt.py": frozenset(),
+    "publication_lineage.py": frozenset(),  # spec 050: rename/retire publication, no model call
     "publication_remote.py": frozenset(),
     "publication_service.py": frozenset(),
     "diff_view.py": frozenset(),

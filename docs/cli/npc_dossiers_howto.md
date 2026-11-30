@@ -23,6 +23,7 @@ subcommands of the `summary_native` console script:
 | `npc-verify` | no | re-checks a draft against the evidence; edits nothing | `draft/<stem>.verify.md` |
 | `npc-compose` | no | draft + your Secrets → the GM dossier; or creates an empty authored file | `gm/<stem>.md` |
 | `npc-publish` | no | the only writer of `docs/npcs/<slug>.md` | `docs/npcs/<slug>.md`, `publish_log.json` |
+| `npc-lineage` | no | renames or retires a *published* dossier under a plan you sign; the only thing that ever deletes one | `lineage/<plan>.json`, `lineage/receipts/`, `docs/npcs/<slug>.md`, `publish_log.json` |
 
 What the model decides: **prose only** — how to compress verified evidence into
 sentences. Identity (which NPC a line belongs to), order, attribution, scope
@@ -683,6 +684,110 @@ the authored file and re-publishing.
 
 ---
 
+## Renaming or retiring a published NPC
+
+**When.** You ruled a new canonical spelling for an NPC that is already published (Khalessa
+Draga is now Khelessa Draga), or a published dossier should not exist (a duplicate, or not an
+NPC). Publishing the corrected name creates a *second* dossier under a new slug and leaves the
+old one behind; if the old file was hand-patched after publication its bytes no longer match its
+`publish_log.json` digest, and every baseline check refuses the whole campaign. Do not delete the
+file or edit the log by hand: `npc-lineage` does both, keeps a record of where the dossier came
+from, and refuses on anything that does not match.
+
+**Before you start (rename).** The new name needs an ordinary signed draft in its chapter range
+(`npc-draft`, `npc-verify`, `npc-compose`, and the draft sign-off from `review npc sign`). The
+tool does not decide spelling; your ruling must already be in the summaries or the registry.
+
+### Plan, review, sign, publish
+
+```
+summary_native npc-lineage plan rename --old khalessa-draga --name "Khelessa Draga" --since 2 --until 76
+summary_native npc-lineage plan retire --old jimjar --reason "duplicate of Jim Jar"
+summary_native npc-lineage show    --plan 0c628aa34489861e     # the plan and every current check; writes nothing
+summary_native npc-lineage review  --plan 0c628aa34489861e     # creates the review with the sign-off item
+summary_native npc-lineage sign    --plan 0c628aa34489861e     # your signature on THESE plan bytes
+summary_native npc-lineage publish --plan 0c628aa34489861e     # local campaign: apply it
+summary_native npc-lineage status [--slug khelessa-draga]       # who superseded whom, and what was retired
+```
+
+`plan` writes only `docs/npcs/summary_native/lineage/<plan>.json`. It pins the **whole file digest
+of the old dossier**, and records `live_patched: true` when the file's body no longer matches the
+log. That is how a hand-patched dossier is accepted: only in exactly the bytes the plan names. A
+rename needs two signatures that are not interchangeable: the existing draft sign-off for the new
+dossier, and the `npc-lineage sign` signature on the plan. A signature on the draft alone never
+authorizes the removal of the old dossier.
+
+`publish` (local) is for a campaign with **no** publication destination; with one configured it
+refuses and tells you to use the remote path. It applies the whole change as one transaction: the
+new dossier, the removal of the old one, the log and a receipt. A fault before the transaction is
+journaled changes nothing. A fault after it leaves a pending journal; every other publisher
+refuses until you run `summary_native authority recover <id>`, which **completes** the operation
+(it rolls forward and never rolls back). So an interrupted rename ends either fully applied or
+untouched. Re-running a plan that already applied is a no-op.
+
+### The remote destination (sparse checkout)
+
+```
+summary_native delta npc destination --remote origin --branch-ref refs/heads/published --lineage-plan 0c628aa34489861e
+summary_native npc-publish --config config/config.yaml --lineage-plan 0c628aa34489861e                 # preview
+summary_native npc-publish --config config/config.yaml --lineage-plan 0c628aa34489861e --preview-sha SHA   # confirm
+summary_native delta npc retry --request-id ID                                                              # after a crash
+```
+
+`--lineage-plan` on `delta npc destination` is for the Out of the Abyss case: the destination
+branch holds the same live-patched file, so the ordinary designation refuses the baseline. With a
+current signature on the plan, exactly that one slug, in exactly the plan's bytes and log entry, may
+differ from its logged digest; any other slug that differs still refuses. Confirm pushes **one Git
+commit** (new dossier, old dossier deleted, log, receipt, request manifest) with the existing
+fast-forward-only push, so the destination sees all of it or none of it, then applies the same change
+locally. If the push was accepted but the acknowledgement was lost, or the local step was
+interrupted, `delta npc retry` finishes it (run `authority recover` first if a local journal is pending).
+
+### What is written, and where
+
+* the successor's log entry carries `supersedes`: the predecessor's slug, published digest, the
+  digest of the bytes actually retired (`observed_sha256`, different when live-patched), run, range,
+  published time and the plan id. A chain (A to B to C) nests; history is never flattened.
+* `lineage/receipts/<plan>.json` records what was retired (slug, digests, run, range, and your
+  reason for a retirement) and the successor. There is no tombstone file in `docs/npcs/`.
+* `lineage/retired.json` is the durable retired-slugs record, written in the same change set (local journal
+  and remote commit) as the rename or retire. Ordinary `npc-publish` refuses a slug listed there, and the
+  baseline check refuses a retired slug that reappears.
+* an ordinary republish of a renamed successor carries its `supersedes` chain forward, locally and through
+  the destination.
+* `baseline` check understands `supersedes` as above.
+* `docs/npcs/authored/` is never written.
+
+### Every refusal, decoded
+
+| Code | What it means and what to do |
+|---|---|
+| `NPC_LINEAGE_NOT_PUBLISHED` | the slug is not in `publish_log.json`. The tool retires only what it published. |
+| `NPC_LINEAGE_TARGET_MISSING` | the log names the slug but `docs/npcs/<slug>.md` is gone. Nothing was changed; restore the file or repair the log by a normal republish. |
+| `NPC_LINEAGE_TARGET_FOREIGN` | the file has no publication header; it was not published by the tool. |
+| `NPC_LINEAGE_AUTHORED_SLUG` | a hand-built dossier `authored/<slug>.md` owns the old or new slug. |
+| `NPC_LINEAGE_HAND_BUILT` | the log says the old slug is a hand-built dossier. |
+| `NPC_RENAME_SAME_SLUG` | the new name maps to the same slug. That is an ordinary republish, not a rename. |
+| `NPC_RENAME_TARGET_OCCUPIED` | the new slug is already published; renaming would overwrite another dossier. |
+| `NPC_RENAME_SLUG_COLLISION` | the new name collides with another registry NPC's slug. |
+| `NPC_RENAME_DRAFT_NOT_READY` | the new draft is missing, unverified, or changed since the plan was built. Fix the draft, then build a new plan. |
+| `NPC_RENAME_DRAFT_SIGNOFF_MISSING` | the new draft has no current exact-draft sign-off (`review npc sign`). |
+| `NPC_RETIRE_NO_REASON` | a retirement needs `--reason`. Exit 2. |
+| `NPC_RETIRE_LAST_NPC` | **retiring the only published NPC is refused.** An empty publish log is not a baseline. |
+| `NPC_LINEAGE_PLAN_INVALID` | the plan file is missing, malformed, edited after it was built, or built for another campaign. |
+| `NPC_LINEAGE_LOG_CHANGED` | the old dossier's log entry changed since the plan. Build a new plan. Exit 3. |
+| `NPC_LINEAGE_OLD_BYTES_CHANGED` | the old dossier differs from the bytes the plan recorded (and from its logged digest). Build a new plan. Exit 3. |
+| `NPC_LINEAGE_LIVE_PATCH_UNRECORDED` | the old dossier was edited after a plan that did not record live-patched bytes. Build a new plan. Exit 3. |
+| `NPC_LINEAGE_NO_SIGNOFF` | no current `npc-lineage sign` on this exact plan and these old bytes. |
+| `NPC_LINEAGE_DESTINATION_CONFIGURED` | the campaign has a publication destination; use `npc-publish --lineage-plan`. Exit 2. |
+| `NPC_LINEAGE_OLD_ENTRY_INVALID` | the old dossier's log entry lacks a non-empty `run`, `range` or `published_at`, a sha256 `published_sha256`, or has a malformed `supersedes` chain, so it could not be recorded as lineage the baseline check accepts. Nothing was changed; repair the entry (a normal republish of the old slug restores it) and build a new plan. |
+| `NPC_PUBLISH_SLUG_RETIRED` | ordinary `npc-publish` (local or through the destination) was asked to publish a slug a rename or retire retired (`lineage/retired.json`). The slug is not brought back; the same text appears in the baseline check if it reappears published. |
+| `NPC_LINEAGE_PENDING_TRANSACTION` | a local transaction is pending; `authority recover` it. Exit 5. |
+
+Every refusal is raised before anything is written; the campaign and the destination are unchanged.
+
+---
+
 ## A/B the Spark against Claude
 
 The point of the exercise is a fair comparison: same NPC, same evidence, same
@@ -940,7 +1045,9 @@ verification is deterministic and model-free, and never submits an LLM call.
 - It does not draft one-off or local NPCs (a registry scoped by time and place is
   the next feature), or player characters.
 - It does not publish automatically, and it never writes `docs/npcs/<slug>.md`
-  except through `npc-publish`.
+  except through `npc-publish` and, to rename or retire a published dossier, `npc-lineage`.
+  `npc-publish` never deletes; only a signed lineage plan removes a published dossier.
+- It has no web page for rename or retire yet; that is CLI only.
 - It does not rewrite the existing distilled dossiers. The migration moves them,
   byte-identical, into `docs/npcs/distilled/`.
 - It cannot judge whether a draft is *good*. Verification proves every quote is

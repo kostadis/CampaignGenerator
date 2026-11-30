@@ -77,8 +77,34 @@ def _npc_publish(args) -> int:
     return _publish_selection(args, root, list(args.member or []))
 
 
+def _lineage_publish(args, root: Path) -> int:
+    """``npc-publish --lineage-plan ID``: preview, then (with ``--preview-sha``) confirm a rename or retire."""
+    from . import publication_lineage
+
+    if args.plan or args.name or any((args.all_, args.authored_all, args.source, args.force)):
+        raise DeltaRefusal("--lineage-plan publishes exactly one signed lineage plan; give no --plan, --name or "
+                           "selection flags", EXIT_USAGE)
+    if not args.preview_sha:
+        pv = publication_lineage.preview_lineage(root, args.lineage_plan)
+        destination = pv["destination"]
+        new = pv["new"]
+        what = (f"rename {pv['old']['slug']} -> {new['slug']}" if new else f"retire {pv['old']['slug']}")
+        _emit(args, {**pv, "published": False},
+              f"Preview {pv['preview_sha256']} to {what}"
+              + (" (the old dossier was live-patched)" if pv["old"]["live_patched"] else "") + "\n"
+              f"Destination {destination['endpoint']} {destination['branch_ref']} "
+              f"(campaign {destination['campaign_id']})\n"
+              f"Published baseline {pv['baseline']['revision']}\n"
+              "Re-run with --preview-sha to confirm this exact change.")
+        return EXIT_OK
+    rec = publication_lineage.confirm_lineage(root, args.lineage_plan, args.preview_sha)
+    return _emit_publication(args, {**rec, "plan_id": args.lineage_plan})
+
+
 @_guard
 def direct_publish(args, root: Path) -> int:
+    if getattr(args, "lineage_plan", None):
+        return _lineage_publish(args, root)
     if any((args.all_, args.authored_all, args.source, args.force, args.npc_root, args.out_root,
             args.summaries_dir, args.registry, args.canon, args.since is not None, args.until is not None)):
         raise DeltaRefusal(
@@ -154,12 +180,18 @@ def _npc_destination(args) -> int:
     root = _campaign(args)
     if (args.remote is None) != (args.branch_ref is None):
         raise DeltaRefusal("provide both --remote and --branch-ref to designate a destination", EXIT_USAGE)
+    lineage = None
+    if getattr(args, "lineage_plan", None):
+        from pipelines.summary_native import npc_lineage
+        from .publication_remote import exempt_for
+
+        lineage = npc_lineage.load_plan(root, args.lineage_plan)
     remote = (
-        configure_destination(root, remote_alias=args.remote, branch_ref=args.branch_ref)
+        configure_destination(root, remote_alias=args.remote, branch_ref=args.branch_ref, lineage_plan=lineage)
         if args.remote is not None else PublicationRemote.load(root)
     )
     revision = remote.fetch_head()
-    baseline = remote.baseline_at(revision)
+    baseline = remote.baseline_at(revision, lineage_exempt=exempt_for(lineage) if lineage else None)
     designated = remote.designation_at(revision)
     destination = remote.destination
     directory = f"Campaign directory {destination.campaign_prefix}\n" if destination.campaign_prefix else ""

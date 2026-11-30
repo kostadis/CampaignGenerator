@@ -33,6 +33,19 @@ _GIT_CONTEXT = {
 }
 
 
+@dataclass(frozen=True)
+class LineageExempt:
+    """The one published slug a signed lineage plan may retire while its bytes differ from the log.
+
+    It is accepted only when the old file's whole-file digest and its log entry are exactly what the plan
+    recorded; any other slug, or any other bytes, is still a broken baseline.
+    """
+
+    slug: str
+    file_sha256: str
+    log_entry: dict
+
+
 class PublicationRemoteError(DeltaRefusal):
     """The destination could not be validated or a Git operation could not be confirmed."""
 
@@ -357,18 +370,18 @@ class PublicationRemote:
         assert raw is not None
         return raw
 
-    def baseline_at(self, revision: str) -> dict[str, dict]:
+    def baseline_at(self, revision: str, *, lineage_exempt: LineageExempt | None = None) -> dict[str, dict]:
         def read(path: str) -> bytes | None:
             return self.read_at(revision, path)
 
-        return _verify_baseline(read, "fetched branch")
+        return _verify_baseline(read, "fetched branch", lineage_exempt=lineage_exempt)
 
-    def verify_local_baseline(self, revision: str) -> None:
+    def verify_local_baseline(self, revision: str, *, lineage_exempt: LineageExempt | None = None) -> None:
         def read(path: str) -> bytes | None:
             return _local_bytes(self.campaign_root, path)
 
-        remote = self.baseline_at(revision)
-        local = _verify_baseline(read, "local campaign")
+        remote = self.baseline_at(revision, lineage_exempt=lineage_exempt)
+        local = _verify_baseline(read, "local campaign", lineage_exempt=lineage_exempt)
         if local != remote:
             raise PublicationRemoteError("the local NPC publication log does not match the fetched receipt lineage", EXIT_STALE)
         for slug in sorted(local):
@@ -445,19 +458,53 @@ class PublicationRemote:
         raise PublicationRemoteError("Git push ended without confirming publication")
 
 
-def _verify_baseline(read: Callable[[str], bytes | None], label: str) -> dict[str, dict]:
+def _check_supersedes(read: Callable[[str], bytes | None], log: Mapping[str, dict], slug: str, record) -> None:
+    """A ``supersedes`` record is well formed, and what it names is really gone (no split-brain)."""
+    depth = 0
+    while record is not None:
+        depth += 1
+        if depth > 64 or not isinstance(record, dict):
+            raise ValueError(f"invalid lineage record on {slug}")
+        old = record.get("slug")
+        try:
+            safe = isinstance(old, str) and PurePosixPath(_path(old)).name == old
+        except PublicationRemoteError:
+            safe = False
+        if (not safe
+                or not all(isinstance(record.get(k), str) and record[k] for k in ("run", "range", "published_at", "lineage_plan"))
+                or not all(isinstance(record.get(k), str) and _SHA256.fullmatch(record[k])
+                           for k in ("published_sha256", "observed_sha256"))):
+            raise ValueError(f"invalid lineage record on {slug}")
+        if old in log or read(f"docs/npcs/{old}.md") is not None:
+            raise ValueError(f"{old} is recorded as retired by {slug} but is still published")
+        record = record.get("supersedes")
+
+
+def _verify_baseline(read: Callable[[str], bytes | None], label: str, *,
+                     lineage_exempt: LineageExempt | None = None) -> dict[str, dict]:
     try:
         data = read(PUBLISH_LOG_REL)
         log = json.loads(data) if data is not None else None
         if not isinstance(log, dict) or not log:
             raise ValueError("no NPC publication log")
+        try:
+            retired = npc_publish.parse_retired(read(npc_publish.RETIRED_REL))
+        except npc_publish.PublishRefusal as exc:
+            raise ValueError(str(exc)) from None
         for slug, entry in log.items():
             if not isinstance(entry, dict) or PurePosixPath(_path(slug)).name != slug:
                 raise ValueError("invalid NPC publication entry")
+            if slug in retired:
+                raise ValueError(npc_publish.retired_refusal(slug, retired[slug]))
             digest = entry.get("published_sha256")
             target = read(f"docs/npcs/{slug}.md")
             if not isinstance(digest, str) or not _SHA256.fullmatch(digest) or target is None:
                 raise ValueError(f"missing published target or digest for {slug}")
+            _check_supersedes(read, log, slug, entry.get("supersedes"))
+            if (lineage_exempt is not None and slug == lineage_exempt.slug
+                    and hashlib.sha256(target).hexdigest() == lineage_exempt.file_sha256
+                    and entry == lineage_exempt.log_entry):
+                continue  # the signed lineage plan names exactly these bytes; the rename retires them
             # Existing publication hashes use text-mode newline normalization.
             body, header = npc_publish.published_body_sha(target.decode().replace("\r\n", "\n").replace("\r", "\n"))
             if body != digest or header != digest:
@@ -480,7 +527,15 @@ def configure_destination(
     *,
     remote_alias: str,
     branch_ref: str,
+    lineage_plan=None,
 ) -> PublicationRemote:
+    """Designate the campaign's published branch after verifying both baselines.
+
+    ``lineage_plan`` (spec 050) is a signed ``npc_lineage.LineagePlan``: the ONE slug it retires may differ
+    from its logged digest, in exactly the bytes the plan recorded, so a destination can be designated before
+    the rename is pushed. Without a current GM sign-off on that plan the exemption is refused; every other
+    slug must still match its log.
+    """
     root, git_root, prefix = _checkout(campaign_root)
     remote = _resolve(root, git_root, prefix, remote_alias, branch_ref)
     prior = _local_bytes(root, DESTINATION_REL)
@@ -488,8 +543,14 @@ def configure_destination(
         if _destination_record(prior) != remote.destination.record():
             raise PublicationRemoteError("requested destination conflicts with the existing campaign designation")
         return remote
+    exempt = None
+    if lineage_plan is not None:
+        from pipelines.summary_native import npc_lineage
+
+        npc_lineage.require_signoff(root, lineage_plan)
+        exempt = exempt_for(lineage_plan)
     head = remote.fetch_head()
-    remote.verify_local_baseline(head)
+    remote.verify_local_baseline(head, lineage_exempt=exempt)
     target = root / DESTINATION_REL
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -505,6 +566,11 @@ def configure_destination(
     except OSError as exc:
         raise PublicationRemoteError(f"cannot save publication destination at {DESTINATION_REL}") from exc
     return remote
+
+
+def exempt_for(plan) -> LineageExempt:
+    """The baseline exemption a lineage plan earns for its old slug."""
+    return LineageExempt(plan.old_slug, plan.old["file_sha256"], plan.old["log_entry"])
 
 
 def journal_git_dir(campaign_root: Path | str) -> Path:

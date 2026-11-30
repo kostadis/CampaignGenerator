@@ -369,6 +369,7 @@ def _prepare(root: Path, plan: DeltaPlan, request: PublicationRequest, preview: 
             root, plan.plan_id, graph, items=[row["stem"] for row in rows],
         ),
         published_log=log, read_target=lambda target: remote.read_at(head, target.relative_to(root).as_posix()),
+        retired=npc_publish.parse_retired(remote.read_at(head, npc_publish.RETIRED_REL)),
     )
     held = {item.name: item.refusal or holds[item.slug] for item in items if item.refusal or item.slug in holds}
     if held:
@@ -396,7 +397,7 @@ def _prepare(root: Path, plan: DeltaPlan, request: PublicationRequest, preview: 
     for item in items:
         path = item.target.relative_to(root).as_posix()
         receipt_path = (npc_update.receipts_dir(root, plan.plan_id) / f"{item.slug}.json").relative_to(root).as_posix()
-        target, entry, receipt = npc_publish.prepare_member_publication(item, stamp)
+        target, entry, receipt = npc_publish.prepare_member_publication(item, stamp, log.get(item.slug))
         changes[path] = target
         log[item.slug] = entry
         changes[receipt_path] = receipt
@@ -583,6 +584,11 @@ def retry_publication(root: Path, request_id: str) -> dict:
     root = root.resolve()
     remote = PublicationRemote.load(root)
     journal = AttemptJournal(root, campaign_id=remote.destination.campaign_id)
+    from . import publication_lineage
+
+    peek = journal.read(request_id)
+    if peek is not None and publication_lineage.is_lineage_request(peek.request):  # rename or retire (spec 050)
+        return publication_lineage.retry_lineage(root, request_id)  # takes the request lock itself
     with journal.lock(request_id):
         attempt = journal.read(request_id)
         if attempt is None:

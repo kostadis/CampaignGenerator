@@ -175,6 +175,8 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--name", nargs="+", action="extend", default=None, metavar="NAME", help="publish these NPCs")
             p.add_argument("--plan", default=None, metavar="ID", help="the NPC delta plan with native review")
             p.add_argument("--preview-sha", default=None, metavar="SHA", help="confirm the saved publication preview")
+            p.add_argument("--lineage-plan", default=None, metavar="PLAN_ID",
+                           help="publish one signed rename/retire plan to the destination (spec 050)")
             p.add_argument("--json", action="store_true", help="emit machine-readable output on stdout")
             p.add_argument("--all", dest="all_", action="store_true", help=argparse.SUPPRESS)
             p.add_argument("--authored-all", action="store_true", help=argparse.SUPPRESS)
@@ -309,6 +311,8 @@ def build_parser() -> argparse.ArgumentParser:
     preview.add_argument("--json", action="store_true")
     from pipelines.summary_native.review.cli import add_parser as add_review_parser
     add_review_parser(sub)
+    from pipelines.summary_native.cli_lineage import add_parser as add_lineage_parser
+    add_lineage_parser(sub)
     from pipelines.summary_native.delta.cli import add_delta_parser
     add_delta_parser(sub)
     return parser
@@ -358,6 +362,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "review":
         from pipelines.summary_native.review.cli import run as run_review
         return run_review(args)
+    if args.command == "npc-lineage":
+        from pipelines.summary_native.cli_lineage import run as run_lineage
+        return run_lineage(args)
     if args.command == "delta":
         from pipelines.summary_native.delta.cli import run as run_delta
         return run_delta(args)

@@ -643,6 +643,15 @@ new_workspace ~/campaigns/icespire --name "Icespire Peak"
 
 Generates a `config.yaml` with absolute paths so it works from any directory. Pass `--world-state`, `--mechanics`, `--planning`, `--party`, or `--campaign-state` to point at existing files instead of creating placeholders.
 
+## summary_native npc-lineage
+
+Rename or retire an already-published NPC dossier while keeping its lineage (no model call):
+`summary_native npc-lineage plan rename|retire` → `review` → `sign` → `publish` (a campaign with no
+publication destination), or `summary_native npc-publish --lineage-plan ID` (the remote destination;
+designate a blocked destination with `summary_native delta npc destination --lineage-plan ID`).
+`status` prints a slug's predecessor chain. See
+[npc_dossiers_howto.md](npc_dossiers_howto.md#renaming-or-retiring-a-published-npc).
+
 ## Logs
 
 Logs are saved to `log_dir` (from config) as timestamped markdown files. Single-beat logs include the system prompt, user prompt, and response. Session logs include all beats and all pipeline stages in one combined file (stem: `session_arc`).

@@ -345,7 +345,7 @@ It is **generated** (#250 R4). The raw `*.transcript.vtt` is the archive and is 
 
 This rule exists because the previous arrangement — a chat-driven spell pass editing the tape directly — put 74 unrecorded substitutions into Phandalin ch46, three of which inserted a surname no player spoke. To fix a mishearing, add an entry (`cue`, `was`, `now`, `verified`, `note`) and re-apply. `was` is checked against the tape on every apply, so a stale entry fails loudly rather than pasting an old repair over new words. See `docs/cli/transcript_corrections_howto.md`.
 
-### `docs/npcs/` holds published dossiers; only `npc-publish` writes them
+### `docs/npcs/` holds published dossiers; only `npc-publish` (and a signed `npc-lineage` plan) writes them
 
 `docs/npcs/<slug>.md` is what the gm-assistant skills read. It holds **only published dossiers**, plus
 three subdirectories: `authored/` (everything a person writes: `<slug>.authored.yaml` and hand-built
@@ -356,9 +356,15 @@ there by `server.migrate_npc_dossiers`) and `summary_native/` (generated range f
 - **`authored/` is never written by a tool.** `npc-compose --init` creates an empty file only when none
   exists; nothing else opens one for writing. `tests/test_no_writes_to_authored.py` fails the build if a
   writer appears.
-- **Only `npc-publish` writes `docs/npcs/<slug>.md`**, and only for NPCs the GM names or an explicit
-  `--all` / `--authored-all`. It refuses a failed verification, a target it did not publish, and a target
-  whose sha256 differs from `publish_log.json` (a hand-edit). On an unmigrated campaign (loose
+- **Only `npc-publish` and `npc-lineage` write `docs/npcs/<slug>.md`**, and `npc-publish` writes only for NPCs
+  the GM names or an explicit `--all` / `--authored-all`. It refuses a failed verification, a target it did not
+  publish, and a target whose sha256 differs from `publish_log.json` (a hand-edit). **`npc-publish` never
+  deletes**; the one exception is a signed lineage plan (`npc-lineage plan rename|retire`, then the GM's
+  `npc-lineage sign`, then `npc-lineage publish` or `npc-publish --lineage-plan`), which removes a slug the
+  publish log proves the tool published, in one journaled transaction (or one Git commit on a remote
+  destination), pins the old file's exact bytes (a live-patched dossier is accepted only when the plan
+  records those bytes), and leaves a `supersedes` record on the successor's log entry and a receipt. Never
+  delete a published dossier or edit `publish_log.json` by hand. See `docs/cli/npc_dossiers_howto.md`. On an unmigrated campaign (loose
   files directly in `docs/npcs/`), the readers (`planning --build-dossiers`, `registry check`) refuse with
   the migration command instead of reading them as distilled dossiers.
 - **Secrets never enter a prompt.** Drafting reads an authored file through `load_manual()`, which
@@ -366,7 +372,7 @@ there by `server.migrate_npc_dossiers`) and `summary_native/` (generated range f
   byte-for-byte into the GM dossier and nowhere else. A test asserts the text is in no draft and no
   `runs/*/*.user.md`. The published dossier **does** include Secrets: it is GM-only.
 - **`npc_draft` is the only model step.** Every other `npc_*` module (`npc_link`, `npc_forms`,
-  `npc_check`, `npc_chunked`, `npc_verify`, `npc_compose`, `npc_authored`, `npc_publish`, `npc_slug`) is
+  `npc_check`, `npc_chunked`, `npc_verify`, `npc_compose`, `npc_authored`, `npc_publish`, `npc_slug`, `npc_lineage`, `npc_lineage_apply`) is
   AST-guarded no-LLM in `tests/test_summary_native_no_llm.py`, and chunked drafting puts a code check
   between every model call and the next, so no model output feeds another model call unchecked.
 

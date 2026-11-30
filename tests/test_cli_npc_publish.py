@@ -85,3 +85,18 @@ def test_cli_and_server_share_one_summaries_dir_resolver(tmp_path):
     assert value is None and "docs/summaries" in why
     (tmp_path / "docs/summaries").mkdir(parents=True)
     assert resolve_summaries_dir(tmp_path, None, None) == ("docs/summaries", "")
+
+
+# ── Spec 050: --lineage-plan ────────────────────────────────────────────────
+
+
+def test_lineage_plan_flag_is_exclusive_with_a_delta_selection(tmp_path, capsys):
+    from pipelines.summary_native.delta.cli_npc_publish import direct_publish
+    import argparse
+
+    args = argparse.Namespace(
+        lineage_plan="0" * 16, plan="abc", name=["Jimjar"], all_=False, authored_all=False, source=None,
+        force=False, preview_sha=None, json=False,
+    )
+    assert direct_publish(args, tmp_path) == 2
+    assert "exactly one signed lineage plan" in capsys.readouterr().err
