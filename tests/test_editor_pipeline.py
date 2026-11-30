@@ -1026,14 +1026,7 @@ def test_build_enhance_cmd_refuses_incompatible_batch_selection(tmp_path):
         scene_editor._build_enhance_cmd(None, cfg)
 
 
-# ── _scene_extraction_file_new: resolution when the plan title has drifted ───
-#
-# The UI builds the Stage-2 filename by slugifying the scene name taken from
-# the PLAN, but sd_plan retitles scenes, so the plan title often no longer
-# slugifies to what Stage 2 wrote. When that happened the file read as missing,
-# has_extraction went False, and the editor greyed out Narrate for a scene the
-# CLI would narrate fine — sd_narrate.py:235 already does "name match, fallback
-# to index", so the UI was strictly stricter than the engine it fronts.
+# ── Stage-2 extraction resolution by scene ordinal ─────────────────────────
 
 
 def _sx_cfg(tmp_path: Path):
@@ -1056,9 +1049,38 @@ def test_shared_scene_resolver_prefers_exact_identity_before_prefix(tmp_path):
     )
 
     got = session_io.resolve_scene_extraction_file(
-        sx, scene_index=5, scene_name="The Statue Returned")
+        sx, scene_index=5, scene_name="The Statue Returned", match_scene_name=True)
 
     assert got == identity_match
+
+
+def test_raw_stage_joins_on_index_when_a_different_scene_has_the_plan_title(tmp_path):
+    sx, cfg = _sx_cfg(tmp_path)
+    expected = sx / "05_original_title.md"
+    expected.write_text("---\nscene: Original Title\n---\n\nintended scene\n")
+    (sx / "06_retitled.md").write_text("---\nscene: Retitled\n---\n\nwrong scene\n")
+
+    assert scene_editor._scene_extraction_file_new(cfg, 5, "Retitled") == expected
+    assert not scene_editor._scene_extraction_file_new(cfg, 4, "Retitled").exists()
+
+
+def test_prev_extraction_uses_retitled_scenes_raw_stage_snapshot(tmp_path):
+    sd, gm, sx, nd = _seed_session_dir(tmp_path)
+    (sx / "01_scene_one.md").rename(sx / "01_original_title.md")
+    (sx / "01_original_title.md").write_text("current raw", encoding="utf-8")
+    (sx / "01_original_title.md.prev").write_text("previous raw", encoding="utf-8")
+    (sx / "01_original_title.scaffold.md").write_text("edited", encoding="utf-8")
+    cfg = _cfg(
+        session_recap=str(gm),
+        scene_extractions_dir=str(sx),
+        narration_dir=str(nd),
+    )
+
+    assert scene_editor.api_get_prev_extraction(1, cfg) == {
+        "exists": True,
+        "content": "previous raw",
+        "current": "current raw",
+    }
 
 
 def test_shared_scene_resolver_uses_prefix_to_disambiguate_duplicate_identity(
@@ -1077,7 +1099,7 @@ def test_shared_scene_resolver_uses_prefix_to_disambiguate_duplicate_identity(
     )
 
     got = session_io.resolve_scene_extraction_file(
-        sx, scene_index=2, scene_name="Combat")
+        sx, scene_index=2, scene_name="Combat", match_scene_name=True)
 
     assert got == second
 
@@ -1130,7 +1152,7 @@ def test_shared_scene_resolver_uses_scaffold_precedence(tmp_path):
     assert got != plain
 
 
-def test_scene_file_prefers_the_exact_slug(tmp_path):
+def test_scene_file_resolves_a_matching_title(tmp_path):
     sx, cfg = _sx_cfg(tmp_path)
     (sx / "05_the_return_of_the_statue.md").write_text("body", encoding="utf-8")
     got = scene_editor._scene_extraction_file_new(cfg, 5, "The Return Of The Statue")

@@ -507,6 +507,19 @@ def test_default_path_uses_stream_api_not_run_single_batch(monkeypatch, tmp_path
     ]
 
 
+def test_sequential_narration_uses_scene_prefix_over_matching_title(monkeypatch, tmp_path):
+    paths = _write_fixtures(tmp_path)
+    paths["plan"].write_text(PLAN_TEXT.replace("scene: Scene One", "scene: Scene Two"))
+    fake_stream = FakeStreamAPI([SCENE1_NARRATION])
+    monkeypatch.setattr(sd_narrate, "stream_api", fake_stream)
+    monkeypatch.setattr(sys, "argv", _base_argv(paths, "--scene", "1"))
+
+    sd_narrate.main()
+
+    assert SCENE_ONE_BODY.strip() in fake_stream.calls[0]["user"]
+    assert SCENE_TWO_BODY.strip() not in fake_stream.calls[0]["user"]
+
+
 def test_sequential_single_scene_rerun_replaces_only_that_scene(monkeypatch, tmp_path):
     paths = _write_fixtures(tmp_path)
     paths["out_dir"].mkdir()

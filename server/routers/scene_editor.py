@@ -502,7 +502,7 @@ def _scene_extraction_file_new(cfg: ResolvedEditorConfig, n: int, scene_name: st
     sx = _scene_extractions_dir(cfg)
     if not sx:
         return None
-    resolved = resolve_scene_extraction_file(sx, n, scene_name)
+    resolved = resolve_scene_extraction_file(sx, n)
     if resolved is not None:
         return resolved
     slug = _slugify(scene_name) or f"scene_{n}"
@@ -605,7 +605,9 @@ def _scene_source_candidate(
     directory = directory.expanduser()
     directory_exists = directory.is_dir()
     candidate = (
-        resolve_scene_extraction_file(directory, scene_index, scene_name)
+        resolve_scene_extraction_file(
+            directory, scene_index, scene_name, match_scene_name=layer == "smoothed",
+        )
         if directory_exists else None
     )
     if candidate is None:
@@ -1169,10 +1171,9 @@ def _build_enhance_cmd(request, cfg: ResolvedEditorConfig) -> list[str] | tuple[
         "--output", str(summary),
     ]
     cmd += _selection_args(request, cfg)
-    # Deliberately no --party/--party-config. enhance_summary gates its whole
-    # roster block on `if party_path is not None`, so --party-config alone is
-    # inert, and adding --party would newly switch on speaker-attribution
-    # checking in Stage 1 — a behaviour change, not plumbing. Tracked at #265.
+    party_config = _party_config_path(cfg)
+    if party_config is not None:
+        cmd += ["--party-config", str(party_config)]
     return cmd
 
 
@@ -1997,9 +1998,11 @@ def api_get_prev_extraction(n: int, cfg: ResolvedEditorConfig = Depends(get_edit
     scenes = _load_scenes(cfg)
     if n < 1 or n > len(scenes):
         return JSONResponse({"exists": False, "content": ""}, status_code=404)
-    s = scenes[n - 1]
-    slug = _slugify(s.get("scene", "")) or f"scene_{n}"
-    raw = sx / f"{n:02d}_{slug}.md"
+    raw = _scene_extraction_file_new(cfg, n, scenes[n - 1].get("scene", ""))
+    if raw is None:
+        return {"exists": False, "content": ""}
+    if raw.name.endswith(".scaffold.md"):
+        raw = raw.with_name(raw.name.removesuffix(".scaffold.md") + ".md")
     prev = raw.with_name(raw.name + ".prev")
     if not prev.exists():
         return {"exists": False, "content": ""}
