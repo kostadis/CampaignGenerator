@@ -60,6 +60,12 @@ def pytest_sessionstart():
         )
 
 
+@pytest.fixture(autouse=True)
+def isolate_backend_environment(monkeypatch):
+    """Tests opt into the backend they exercise, independent of the operator's shell."""
+    monkeypatch.delenv("CG_BACKEND", raising=False)
+
+
 @pytest.fixture(scope="session")
 def fixture_workspace() -> Path:
     assert FIXTURE_WORKSPACE.is_dir(), f"pinned fixture workspace missing: {FIXTURE_WORKSPACE}"

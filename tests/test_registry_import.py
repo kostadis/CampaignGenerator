@@ -836,8 +836,8 @@ def test_check_aliases_json_grouping_no_drift_when_registry_agrees(tmp_path, cap
     assert "0 grouping-drift" in out
 
 
-def test_check_aliases_json_fallback_path_scanned_when_ensemble_absent(tmp_path, capsys):
-    """docs/aliases.json must be scanned when docs/ensemble/aliases.json is absent."""
+def test_check_ignores_projected_aliases_when_ensemble_absent(tmp_path, capsys):
+    """The registry projection is never an independent source of alias groupings."""
     campaign_dir = _init(tmp_path)
     assert registry.main(["add", str(campaign_dir), "--name", "Ilvara Mizzrym", "--type", "npc", "--yes"]) == 0
     assert registry.main(["add", str(campaign_dir), "--name", "Ilvara", "--type", "npc", "--yes"]) == 0
@@ -849,6 +849,6 @@ def test_check_aliases_json_fallback_path_scanned_when_ensemble_absent(tmp_path,
     )
 
     rc = registry.main(["check", str(campaign_dir)])
-    assert rc == 1
+    assert rc == 0
     out = capsys.readouterr().out
-    assert "aliases.json groups" in out
+    assert "aliases.json groups" not in out

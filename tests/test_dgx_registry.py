@@ -23,6 +23,8 @@ QWEN25 = "Qwen/Qwen2.5-14B-Instruct-AWQ"          # can_think: false
 
 @pytest.fixture
 def dgx_client(monkeypatch):
+    pytest.importorskip("dgxlib", reason="DGX registry requires its optional installation")
+    pytest.importorskip("openai")
     monkeypatch.setenv("DGX_MODEL", QWEN3)
     monkeypatch.delenv("DGX_NO_THINKING", raising=False)
     monkeypatch.delenv("DGX_READ_TIMEOUT", raising=False)
@@ -45,6 +47,8 @@ def test_thinking_per_call_override_on(dgx_client):
 
 
 def test_non_reasoning_model_forced_off(monkeypatch):
+    pytest.importorskip("dgxlib", reason="DGX registry requires its optional installation")
+    pytest.importorskip("openai")
     monkeypatch.setenv("DGX_MODEL", QWEN25)
     c = _OpenAICompatClient("http://127.0.0.1:1")
     assert c.extra_body_for(QWEN25, True) == {}
@@ -62,6 +66,7 @@ def test_client_retains_resolved_registry_config(dgx_client):
 
 
 def test_client_exposes_registry_declared_max_concurrency(monkeypatch):
+    pytest.importorskip("openai")
     cfg = SimpleNamespace(
         read_timeout=60,
         max_concurrency=8,
@@ -75,6 +80,8 @@ def test_client_exposes_registry_declared_max_concurrency(monkeypatch):
 
 
 def test_dgx_read_timeout_env_overrides_registry(monkeypatch):
+    pytest.importorskip("dgxlib", reason="DGX registry requires its optional installation")
+    pytest.importorskip("openai")
     monkeypatch.setenv("DGX_MODEL", QWEN3)
     monkeypatch.setenv("DGX_READ_TIMEOUT", "42")
     c = _OpenAICompatClient("http://127.0.0.1:1")

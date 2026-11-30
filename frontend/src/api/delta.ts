@@ -6,9 +6,42 @@
  * `fetchStatus`. Sources are always an explicit list (Principle X); backend and model are
  * never sent from the page, the router resolves them from the owning config model.
  */
-import { ApiError, apiFetch, apiPost } from './client'
+import { ApiError, apiFetch } from './client'
 
 export const DELTA_BASE = '/api/summary-native/delta'
+
+interface DeltaEnvelope<T> {
+  ok: boolean
+  code: string
+  message: string
+  data: T
+}
+
+export async function readDelta<T = unknown>(path: string, options?: RequestInit): Promise<T> {
+  try {
+    const result = await apiFetch<DeltaEnvelope<T>>(path, options)
+    if (!result.ok) throw new ApiError(200, result, result.message)
+    return result.data
+  } catch (error) {
+    if (error instanceof ApiError && isDeltaEnvelope(error.data)) {
+      throw new ApiError(error.status, error.data, error.data.message)
+    }
+    throw error
+  }
+}
+
+function isDeltaEnvelope(value: unknown): value is DeltaEnvelope<unknown> {
+  return !!value && typeof value === 'object' && 'data' in value && 'ok' in value
+    && 'code' in value && 'message' in value && typeof value.message === 'string'
+}
+
+export function postDelta<T = unknown>(path: string, body: unknown): Promise<T> {
+  return readDelta(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify(body),
+  })
+}
 
 export type RunStatusName =
   | 'running' | 'failed' | 'stale' | 'awaiting_review' | 'partial' | 'recovery_required' | 'complete'
@@ -52,27 +85,27 @@ export function fetchChapters(summariesDir: string): Promise<ChapterListing> {
 export function createPlan(sources: string[], product: string[], stop?: string) {
   const body: Record<string, unknown> = { sources, product }
   if (stop) body.stop = stop
-  return apiPost(`${DELTA_BASE}/plans`, body)
+  return postDelta(`${DELTA_BASE}/plans`, body)
 }
 
-export const fetchStatus = (planId: string) => apiFetch<DeltaStatus>(`${planPath(planId)}/status`)
-export const fetchBaseline = (planId: string) => apiFetch(`${planPath(planId)}/baseline`)
-export const fetchReceipt = (planId: string) => apiFetch(`${planPath(planId)}/receipt`)
-export const fetchReview = (planId: string) => apiFetch(`${planPath(planId)}/review`)
-export const reviewHandoff = (planId: string) => apiPost(`${planPath(planId)}/review/handoff`, {})
-export const ingestSources = (planId: string) => apiPost(`${planPath(planId)}/sources`, {})
+export const fetchStatus = (planId: string) => readDelta<DeltaStatus>(`${planPath(planId)}/status`)
+export const fetchBaseline = (planId: string) => readDelta(`${planPath(planId)}/baseline`)
+export const fetchReceipt = (planId: string) => readDelta(`${planPath(planId)}/receipt`)
+export const fetchReview = (planId: string) => readDelta(`${planPath(planId)}/review`)
+export const reviewHandoff = (planId: string) => postDelta(`${planPath(planId)}/review/handoff`, {})
+export const ingestSources = (planId: string) => postDelta(`${planPath(planId)}/sources`, {})
 
 /**
  * POST /associations/{id}/decision — body `{plan, decision, reviewer, reason?}`; decision and reviewer are
  * explicit (the CLI refuses a decision with no reviewer, exit 2), plan is required by the CLI.
  */
 export function decideAssociation(id: string, decision: Decision, reviewer: string, reason?: string, plan?: string) {
-  return apiPost(`${DELTA_BASE}/associations/${encodeURIComponent(id)}/decision`, body(decision, reviewer, reason, plan))
+  return postDelta(`${DELTA_BASE}/associations/${encodeURIComponent(id)}/decision`, body(decision, reviewer, reason, plan))
 }
 
 /** POST /grounding/proposals/{id}/decision — body `{plan?, decision, reviewer, reason?}`. */
 export function decideProposal(id: string, decision: Decision, reviewer: string, reason?: string, plan?: string) {
-  return apiPost(`${DELTA_BASE}/grounding/proposals/${encodeURIComponent(id)}/decision`, body(decision, reviewer, reason, plan))
+  return postDelta(`${DELTA_BASE}/grounding/proposals/${encodeURIComponent(id)}/decision`, body(decision, reviewer, reason, plan))
 }
 
 function body(decision: Decision, reviewer: string, reason?: string, plan?: string) {
@@ -84,11 +117,11 @@ function body(decision: Decision, reviewer: string, reason?: string, plan?: stri
 
 /** POST /plans/{id}/npc/{subject}/attest — body `{reason, publication}`; both required. */
 export function attestUnchanged(planId: string, subject: string, reason: string, publication: string) {
-  return apiPost(`${planPath(planId)}/npc/${encodeURIComponent(subject)}/attest`, { reason, publication })
+  return postDelta(`${planPath(planId)}/npc/${encodeURIComponent(subject)}/attest`, { reason, publication })
 }
 
 /** POST /plans/{id}/grounding/preview — body `{}`; the response carries the preview sha. */
-export const previewGrounding = (planId: string) => apiPost(`${planPath(planId)}/grounding/preview`, {})
+export const previewGrounding = (planId: string) => postDelta(`${planPath(planId)}/grounding/preview`, {})
 
 // ── streamed stages ────────────────────────────────────────────────────────
 
@@ -146,8 +179,10 @@ export type StreamStageName =
   | 'census' | 'associations/propose' | 'npc/draft' | 'npc/verify'
   | 'grounding/propose' | 'grounding/check' | 'resume'
 
-export const runStage = (planId: string, stage: StreamStageName, onLine?: (l: string) => void) =>
-  streamStage(`/plans/${encodeURIComponent(planId)}/${stage}`, {}, onLine)
+export const runStage = (planId: string, stage: StreamStageName, onLine?: (l: string) => void,
+  allowHistoricalParse = false) =>
+  streamStage(`/plans/${encodeURIComponent(planId)}/${stage}`,
+    allowHistoricalParse ? { allow_historical_parse: true } : {}, onLine)
 
 export interface NpcPublishPreview {
   plan_id?: string
@@ -199,40 +234,39 @@ export interface NpcPublicationResult {
  */
 export function previewNpcPublish(planId: string, members: string[]): Promise<NpcPublishPreview> {
   if (!members.length) throw new Error('no members selected; npc publish needs an explicit member list.')
-  return apiPost(`${planPath(planId)}/npc/publish/preview`, { members }) as Promise<NpcPublishPreview>
+  return postDelta(`${planPath(planId)}/npc/publish/preview`, { members }) as Promise<NpcPublishPreview>
 }
 
 /** POST /plans/{id}/npc/publish — body `{members, preview_sha}`: an explicit list plus a previewed digest. */
 export function publishNpcs(planId: string, members: string[], previewSha: string) {
   if (!members.length) throw new Error('no members selected; npc publish needs an explicit member list.')
   if (!previewSha) throw new Error('preview the NPC publication first; publishing needs its sha.')
-  return publicationResult(apiFetch(`${planPath(planId)}/npc/publish`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify({ members, preview_sha: previewSha }),
-  }))
+  return publicationResult(postDelta(`${planPath(planId)}/npc/publish`, { members, preview_sha: previewSha }))
 }
 
 async function publicationResult(request: Promise<NpcPublicationResult>): Promise<NpcPublicationResult> {
   try {
     return await request
   } catch (error) {
-    if (error instanceof ApiError && error.data && typeof error.data === 'object'
-      && 'publication_status' in error.data && typeof error.data.publication_status === 'string') {
-      return error.data as NpcPublicationResult
+    if (error instanceof ApiError && isDeltaEnvelope(error.data)) {
+      const data = error.data.data
+      if (data && typeof data === 'object' && 'publication_status' in data
+        && typeof data.publication_status === 'string') {
+        return data as NpcPublicationResult
+      }
     }
     throw error
   }
 }
 
 const npcPath = `${DELTA_BASE}/npc`
-export const fetchNpcDestination = () => apiFetch<NpcDestinationDetails>(`${npcPath}/destination`)
+export const fetchNpcDestination = () => readDelta<NpcDestinationDetails>(`${npcPath}/destination`)
 export const designateNpcDestination = (remote: string, branchRef: string) =>
-  apiPost<NpcDestinationDetails>(`${npcPath}/destination`, { remote, branch_ref: branchRef })
+  postDelta<NpcDestinationDetails>(`${npcPath}/destination`, { remote, branch_ref: branchRef })
 export const fetchNpcPublicationStatus = (planId: string) =>
-  apiFetch<{ requests: NpcPublicationResult[] }>(`${npcPath}/publication/status?plan=${encodeURIComponent(planId)}`)
+  readDelta<{ requests: NpcPublicationResult[] }>(`${npcPath}/publication/status?plan=${encodeURIComponent(planId)}`)
 export const retryNpcPublication = (requestId: string) =>
-  publicationResult(apiPost(`${npcPath}/publication/${encodeURIComponent(requestId)}/retry`, {}))
+  publicationResult(postDelta(`${npcPath}/publication/${encodeURIComponent(requestId)}/retry`, {}))
 
 /** POST /plans/{id}/grounding/apply — body `{preview_sha}`. */
 export function applyGrounding(planId: string, previewSha: string, onLine?: (l: string) => void) {

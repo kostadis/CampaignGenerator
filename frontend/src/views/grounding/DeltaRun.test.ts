@@ -29,6 +29,10 @@ const CONFIRMED = {
   remote_revision: 'commit-2', receipt_refs: ['receipts/brannoc.json'],
 }
 
+const envelope = (data: unknown, ok = true) => ({
+  ok, code: ok ? 'OK' : 'REFUSED', message: ok ? 'Completed' : 'Refused', data,
+})
+
 function stub(status: any = { status: 'running', stages: STAGES, members: [] },
               publication: { result?: Record<string, unknown>; code?: number; requests?: unknown[] } = {}) {
   const calls: Call[] = []
@@ -47,7 +51,7 @@ function stub(status: any = { status: 'running', stages: STAGES, members: [] },
       }
     } else if (url.endsWith('/npc/publish')) {
       const code = publication.code ?? 200
-      return new Response(JSON.stringify(publication.result ?? CONFIRMED), { status: code })
+      return new Response(JSON.stringify(envelope(publication.result ?? CONFIRMED, code === 200)), { status: code })
     } else if (url.endsWith('/retry')) {
       payload = { ...CONFIRMED, local_reconciliation_pending: true }
     } else if (url.endsWith('/npc/destination')) {
@@ -56,6 +60,7 @@ function stub(status: any = { status: 'running', stages: STAGES, members: [] },
         next_action: 'Commit the designation to the publication branch with Git.',
       }
     }
+    if (!url.includes('/chapters')) payload = envelope(payload)
     return { ok: true, status: 200, json: async () => payload, text: async () => JSON.stringify(payload) } as Response
   }))
   return calls
@@ -79,6 +84,17 @@ async function loadChapters(w: ReturnType<typeof mount>) {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('DeltaRun', () => {
+  it('sends historical parsing consent with just the next resume', async () => {
+    const { w, calls } = await mountWithPlan()
+    await w.get('[data-testid=allow-history]').setValue(true)
+    await w.get('[data-testid=resume]').trigger('click')
+    await flushPromises()
+    await w.get('[data-testid=resume]').trigger('click')
+    await flushPromises()
+    expect(calls.filter(call => call.url.endsWith('/resume')).map(call => call.body))
+      .toEqual([{ allow_historical_parse: true }, {}])
+  })
+
   it('renders the stepper from /status with each stage artifact path and sha', async () => {
     const { w, calls } = await mountWithPlan()
     expect(calls.some(c => c.url.endsWith('/plans/p1/status'))).toBe(true)

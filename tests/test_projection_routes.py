@@ -245,3 +245,61 @@ def test_no_literals_in_router_detects_a_violation():
         _DOCS_SHAPED.match(n.value) for n in ast.walk(tree)
         if isinstance(n, ast.Constant) and isinstance(n.value, str)
     )
+
+
+def test_planning_note_choices_are_explicit_and_saved(campaign, tmp_path):
+    (tmp_path / "notes" / "nested").mkdir(parents=True)
+    (tmp_path / "notes" / "scratch.md").touch()
+    (tmp_path / "notes" / "nested" / "chosen.md").touch()
+    choices = client.get("/api/projections/planning-notes")
+    assert choices.status_code == 200
+    assert choices.json()["files"] == ["notes/nested/chosen.md", "notes/scratch.md"]
+    assert choices.json()["planning_notes"] == []
+    assert client.put("/api/projections/config", json={
+        "inputs": {"planning_notes": ["notes/nested/chosen.md"], "speculations": []},
+    }).status_code == 200
+    assert campaign.get_config().inputs.planning_notes == ["notes/nested/chosen.md"]
+    assert client.get("/api/projections/planning-notes").json()["planning_notes"] == [
+        "notes/nested/chosen.md"
+    ]
+
+
+def test_event_spine_discovery_lists_concrete_chapter_paths(campaign, tmp_path):
+    chapters = tmp_path / "docs/ensemble/per_chapter"
+    for name in ("chapter_02", "chapter_01"):
+        (chapters / name).mkdir(parents=True)
+        (chapters / name / "merged.json").touch()
+    result = client.get("/api/ensemble/corpus")
+    assert result.status_code == 200
+    assert result.json()["files"] == [
+        "docs/ensemble/per_chapter/chapter_01/merged.json",
+        "docs/ensemble/per_chapter/chapter_02/merged.json",
+    ]
+
+
+def test_exact_event_spine_run_refuses_incomplete_selection(campaign, tmp_path, captured):
+    chapter = tmp_path / "docs/ensemble/per_chapter/chapter_01"
+    chapter.mkdir(parents=True)
+    (chapter / "merged.json").touch()
+    result = _run("/api/projections/run/recent-events", {
+        "exact": "true",
+        "corpus": ["docs/ensemble/per_chapter/chapter_01/merged.json",
+                   "docs/ensemble/per_chapter/chapter_02/merged.json"],
+    })
+    assert "chapter_02/merged.json" in result.text
+    assert not captured
+
+
+def test_projection_build_preflight_reports_missing_store_without_running(campaign, captured, monkeypatch):
+    monkeypatch.setattr("server.routers.projections.get_sections", lambda doc: {
+        "doc": doc,
+        "sections": [
+            {"name": "recent_events", "state": "no-input", "missing": ["docs/ensemble/events.jsonl"]},
+            {"name": "party", "state": "unbuilt", "missing": []},
+        ],
+    })
+    result = _run("/api/projections/run/build", {
+        "doc": "campaign_state", "sections": ["party"], "preflight": "true",
+    })
+    assert "recent_events: docs/ensemble/events.jsonl" in result.text
+    assert not captured

@@ -419,3 +419,11 @@ class TestNoDriftInTheRouterForSpec033:
         for name in ("DEFAULT_PROSE_BACKEND", "DEFAULT_PROSE_MODEL", "DEFAULT_PROSE_EFFORT", "DEFAULT_WORLD_BUDGETS"):
             assert name in shared
         assert "claude-sonnet" not in shared and "700" not in shared
+
+
+def test_synth_max_tokens_can_be_persisted_and_overridden():
+    configured = SummaryNativeRun.model_validate({"max_tokens": 24000}).model_dump()
+    assert resolve.resolve_synth_max_tokens(configured) == 24000
+    assert resolve.resolve_synth_max_tokens(configured, explicit=12000) == 12000
+    assert resolve.resolve_synth_max_tokens({}) == schema.DEFAULT_SYNTH_MAX_TOKENS
+    assert schema.DEFAULT_SYNTH_MAX_TOKENS >= 32000

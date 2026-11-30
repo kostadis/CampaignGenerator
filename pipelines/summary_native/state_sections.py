@@ -21,6 +21,7 @@ from pathlib import Path
 
 from campaignlib.players_config import load_players_config
 from campaignlib.registry import load_registry
+from campaignlib.textproc import norm_subject
 from pipelines.summary_native import audit_select, freshness, notes, schema, thread_attach
 
 # ── Timeline and completed encounters ───────────────────────────────────────
@@ -219,12 +220,20 @@ def build_identity(entities, plays) -> Identity:
 
 
 def load_identity(registry_path: Path | None, players_path: Path | None, *, source_bytes=None) -> Identity:
-    """:func:`build_identity` from the entity registry and ``players.yaml`` files.
+    """:func:`build_identity` from the entity registry and ``players.yaml`` files."""
+    identity, _ = load_identity_with_npc_exclusions(registry_path, players_path, source_bytes=source_bytes)
+    return identity
+
+
+def load_identity_with_npc_exclusions(registry_path: Path | None, players_path: Path | None, *, source_bytes=None
+                                      ) -> tuple[Identity, set[str]]:
+    """Load registry/PC identity and explicit GM non-entity rulings together.
 
     Raises ``ValueError`` for a registry or roster that does not load (``load_registry`` itself
     refuses a name or alias claimed by two entities). A missing file is an empty one.
     """
     entities = []
+    not_entities: set[str] = set()
     if registry_path is not None and (source_bytes is not None or Path(registry_path).is_file()):
         if source_bytes is None:
             registry = load_registry(registry_path)
@@ -234,6 +243,7 @@ def load_identity(registry_path: Path | None, players_path: Path | None, *, sour
                 handle.flush()
                 registry = load_registry(handle.name)
         entities = [(e.name, list(e.aliases)) for e in registry.entities]
+        not_entities = set(registry.not_entities)
     plays: list[str] = []
     if players_path is not None and (source_bytes is not None or Path(players_path).is_file()):
         if source_bytes is None:
@@ -244,7 +254,7 @@ def load_identity(registry_path: Path | None, players_path: Path | None, *, sour
                 handle.flush()
                 players = load_players_config(Path(handle.name))
         plays = [n for p in players.players for n in p.plays]
-    return build_identity(entities, plays)
+    return build_identity(entities, plays), not_entities
 
 
 # ── The NPC current-status table ────────────────────────────────────────────
@@ -261,12 +271,15 @@ def npc_status_table(
     forms: dict[str, str],
     pcs: set[str],
     ambiguous: dict[str, list[str]] | None = None,
+    *,
+    not_entities: set[str] | None = None,
 ) -> tuple[str, str]:
     """``(table markdown, identity report markdown)``.
 
     One row per entity. A row's name resolves to its registry canonical name by exact casefolded
     name or alias; a name that does not resolve keys on itself, is marked ``⚠`` and is listed in the
-    report. Rows for player characters are dropped. Of an entity's rows the latest one with a known
+    report. Unresolved descriptions such as "the vampire" go to the report instead of the table.
+    Rows for player characters and names the GM ruled out are dropped. Of an entity's rows the latest one with a known
     status is kept: an ``Unknown`` row means the chapter did not say, not that the status changed,
     so it never replaces a known status. A *later* ``Unknown`` row is shown beside the known one,
     with its citation, for the GM to read.
@@ -276,16 +289,58 @@ def npc_status_table(
     groups: dict[str, dict] = {}
     unresolved: set[str] = set()
     dropped_pc: set[str] = set()
+    dropped_non_entity: set[str] = set()
+    dropped_descriptors: set[str] = set()
+    ruled = {norm_subject(name) for name in not_entities or ()}
+    by_normalized_name: dict[str, set[str]] = {}
+    for form, canonical in forms.items():
+        by_normalized_name.setdefault(norm_subject(form), set()).add(canonical)
+    for form, canonicals in ambiguous.items():
+        by_normalized_name.setdefault(norm_subject(form), set()).update(canonicals)
+
+    def registered_name(name: str) -> str | None:
+        lookup = name.casefold()
+        if lookup in forms or lookup in ambiguous:
+            return forms.get(lookup)
+        key = norm_subject(name)
+        candidates = by_normalized_name.get(key, set()) if key else set()
+        if len(candidates) == 1:
+            return next(iter(candidates))
+        if candidates:
+            return None
+        # A composite display label only resolves if every piece is an explicit
+        # name for the same entity. A conflicting name or unruled descriptor is left for review.
+        composite = re.fullmatch(r"(.+?) \(([^()]+)\)", lookup)
+        nickname = re.fullmatch(r'(.+?) ["“]([^"”]+)["”] (.+)', lookup)
+        if composite:
+            primary, aside = composite.groups()
+            parts = [primary, *(part.strip() for part in aside.split("/"))]
+        elif nickname:
+            first, alias, last = nickname.groups()
+            parts = [f"{first} {last}", alias]
+        else:
+            honorific = re.fullmatch(r"(?:high lord|high marshal|lord|lady) (\S+ .+)", lookup)
+            return forms.get(honorific[1]) if honorific else None
+        names = {forms.get(part) for part in parts}
+        return next(iter(names)) if len(names) == 1 and None not in names else None
+
     for r in results:
         for row in r.kept("status_row"):
             name = row.subject or ""
-            canon = forms.get(name.casefold())
-            key = canon or name
-            if key.casefold() in pc_keys or name.casefold() in pc_keys:
+            plain_name = name.strip().removesuffix("⚠").strip()
+            if norm_subject(plain_name) in ruled:
+                dropped_non_entity.add(name)
+                continue
+            canon = registered_name(plain_name)
+            if canon is None and re.match(r"^(?:[Tt]he\s+|.+['’]s\s+)[a-z]", plain_name):
+                dropped_descriptors.add(plain_name)
+                continue
+            key = canon or plain_name
+            if key.casefold() in pc_keys or plain_name.casefold() in pc_keys:
                 dropped_pc.add(name)
                 continue
             if canon is None:
-                unresolved.add(name)
+                unresolved.add(plain_name)
             g = groups.setdefault(key.casefold(), {"key": key, "rows": [], "forms": set(), "resolved": canon is not None})
             g["rows"].append(row)
             g["forms"].add(name)
@@ -318,6 +373,12 @@ def npc_status_table(
         rep.append(f"- {n}" + (f" (claimed by more than one entity: {', '.join(claimed)})" if claimed else ""))
     rep += ["", f"## Player-character rows dropped ({len(dropped_pc)})", ""]
     rep += [f"- {n}" for n in sorted(dropped_pc, key=lambda s: (s.casefold(), s))]
+    if dropped_descriptors:
+        rep += ["", f"## Unresolved descriptor rows omitted ({len(dropped_descriptors)})", ""]
+        rep += [f"- {n}" for n in sorted(dropped_descriptors, key=lambda s: (s.casefold(), s))]
+    if dropped_non_entity:
+        rep += ["", f"## Rows dropped because the GM ruled not an entity ({len(dropped_non_entity)})", ""]
+        rep += [f"- {n}" for n in sorted(dropped_non_entity, key=lambda s: (s.casefold(), s))]
     return "\n".join(lines), "\n".join(rep) + "\n"
 
 

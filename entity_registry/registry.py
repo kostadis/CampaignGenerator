@@ -111,6 +111,7 @@ from campaignlib.npc import DossierLayoutError, load_alias_map, refuse_unmigrate
 from campaignlib.party import load_pc_names
 from campaignlib.registry import (
     Entity,
+    NOT_ENTITY_REASONS,
     Registry,
     find_registry,
     load_registry,
@@ -986,6 +987,38 @@ def _find_inventory_files(campaign_dir: Path) -> "list[Path]":
     return found
 
 
+_SUMMARY_NATIVE_EVIDENCE = "docs/npcs/summary_native/*/evidence"
+_SUMMARY_NATIVE_LINKS = "docs/npcs/summary_native/*/link_manifest.json"
+
+
+def _summary_native_evidence(campaign_dir: Path):
+    return sorted(p for p in campaign_dir.glob(_SUMMARY_NATIVE_EVIDENCE) if p.is_dir())
+
+
+def _missing_evidence(directories: list[Path]):
+    from pipelines.summary_native.npc_link import read_evidence_files
+
+    for directory in directories:
+        for evidence in read_evidence_files(directory.parent):
+            if evidence.stem.startswith("npc_") and evidence.exclusion == "not in registry" and evidence.subject:
+                yield evidence
+
+
+def _uses_summary_native(campaign_dir: Path, directories: list[Path]) -> bool:
+    if directories or any(campaign_dir.glob(_SUMMARY_NATIVE_LINKS)):
+        return True
+    config = campaign_dir / "config/grounding.yaml"
+    if config.is_file():
+        import yaml
+
+        try:
+            data = yaml.safe_load(config.read_text(encoding="utf-8"))
+        except yaml.YAMLError:
+            return False
+        return isinstance(data, dict) and "summary_native" in data
+    return False
+
+
 def _resolved_entity_names(reg: Registry, names: "list[str]") -> "set[str]":
     """Display names (or 'MISSING') that ``names`` resolve to via _find_owner."""
     resolved = set()
@@ -996,24 +1029,17 @@ def _resolved_entity_names(reg: Registry, names: "list[str]") -> "set[str]":
 
 
 def collect_check_findings(campaign_dir: Path, reg: Registry) -> dict:
-    """Compute grouping-drift, fuzzy-near-dup, and presence-drift findings for
-    ``reg`` against every legacy store still on disk under ``campaign_dir``.
+    """Compare registry decisions with discovered campaign artifacts.
 
-    Pure — no printing, no exit code, no argparse; the only I/O is reading
-    whichever legacy stores (``.dedup_state.json``, inventory markdown files,
-    ``.alias_decisions.json``, dossier frontmatter, ``aliases.json``) happen to
-    exist under ``campaign_dir``. ``cmd_check`` (the CLI entry point below)
-    owns loading the registry, argparse, and rendering this dict to
-    stdout/exit-code; the web UI's ``GET /api/ensemble/registry`` endpoint
-    calls this directly on an already-loaded ``Registry`` to serve the same
-    findings as structured JSON, without going through argparse or stdout.
-
-    Returns ``{"grouping": [...], "fuzzy": [...], "missing_from_registry":
-    [...], "missing_from_legacy": [...]}`` — the same finding strings
-    ``cmd_check`` used to print, now handed back as a dict instead.
+    Summary Native evidence supersedes ensemble aliases once the campaign uses
+    Summary Native. Module inventories inform the separate provenance report.
+    Discovery is limited to the active paths below and ignores docs/archive/.
     """
     grouping_findings: list[str] = []
     fuzzy_findings: list[str] = []
+    module_divergence: list[str] = []
+    evidence_dirs = _summary_native_evidence(campaign_dir)
+    summary_native = _uses_summary_native(campaign_dir, evidence_dirs)
     legacy_display_names: list[str] = []  # for presence drift
 
     # Distilled-dossier state lives under docs/npcs/distilled/ (spec 032 FR-022b).
@@ -1046,19 +1072,24 @@ def collect_check_findings(campaign_dir: Path, reg: Registry) -> dict:
     # (a2) inventory grouping drift --------------------------------------------
     for inv_path in _find_inventory_files(campaign_dir):
         text = inv_path.read_text(encoding="utf-8")
+        if "GENERATED from docs/entity_registry.yaml" in text:
+            continue
         rel = inv_path.relative_to(campaign_dir)
+        module_source = rel.parent == Path("docs/background") or "staging/review only" in text
+        target = module_divergence if module_source else grouping_findings
         for group in _inventory_bullet_groups(text):
-            legacy_display_names.extend(group)
+            if not module_source:
+                legacy_display_names.extend(group)
             resolved = _resolved_entity_names(reg, group)
             if len(resolved) > 1 or "MISSING" in resolved:
-                grouping_findings.append(
+                target.append(
                     f"inventory {rel} groups {group!r} but registry resolves them "
                     f"to {sorted(resolved)}"
                 )
 
     # (a3) alias-decisions grouping drift --------------------------------------
     decisions_path = campaign_dir / "docs" / "ensemble" / ".alias_decisions.json"
-    if decisions_path.is_file():
+    if not summary_native and decisions_path.is_file():
         try:
             decisions_data = json.loads(decisions_path.read_text(encoding="utf-8"))
         except json.JSONDecodeError as exc:
@@ -1109,9 +1140,7 @@ def collect_check_findings(campaign_dir: Path, reg: Registry) -> dict:
 
     # (a5) aliases.json grouping drift ------------------------------------------
     aliases_json_path = campaign_dir / "docs" / "ensemble" / "aliases.json"
-    if not aliases_json_path.is_file():
-        aliases_json_path = campaign_dir / "docs" / "aliases.json"
-    if aliases_json_path.is_file():
+    if not summary_native and aliases_json_path.is_file():
         try:
             aliases_data = json.loads(aliases_json_path.read_text(encoding="utf-8"))
         except json.JSONDecodeError as exc:
@@ -1130,27 +1159,19 @@ def collect_check_findings(campaign_dir: Path, reg: Registry) -> dict:
                 )
 
     # (b) fuzzy near-duplicates — suppress settled GM rulings ------------------
-    suppressed: set[frozenset] = set()
-    for pair in reg.distinct:
-        if len(pair) == 2:
-            suppressed.add(frozenset(norm_subject(x) for x in pair))
-    for group in reg.rejected_aliases:
-        keys = [norm_subject(m) for m in group]
-        for a, b in itertools.combinations(keys, 2):
-            suppressed.add(frozenset((a, b)))
-
-    catalog: list[tuple[str, str, int]] = []  # (display, norm_key, entity_idx)
-    for idx, e in enumerate(reg.entities):
-        catalog.append((e.name, norm_subject(e.name), idx))
-        for alias in e.aliases:
-            catalog.append((alias, norm_subject(alias), idx))
+    suppressed = _suppressed_pairs(reg)
+    suppressed_entities = {
+        frozenset(_find_owner(reg, key) for key in pair)
+        for pair in suppressed
+    }
+    catalog = _registry_catalog(reg)
 
     reported_pairs: set[frozenset] = set()
     for (s1, k1, i1), (s2, k2, i2) in itertools.combinations(catalog, 2):
         if i1 == i2 or k1 == k2:
             continue
         pair_key = frozenset((k1, k2))
-        if pair_key in suppressed or pair_key in reported_pairs:
+        if pair_key in suppressed or frozenset((i1, i2)) in suppressed_entities or pair_key in reported_pairs:
             continue
         ratio = SequenceMatcher(None, k1, k2).ratio()
         if ratio >= NEAR_MISS_THRESHOLD:
@@ -1162,8 +1183,14 @@ def collect_check_findings(campaign_dir: Path, reg: Registry) -> dict:
             )
 
     # (c) presence drift — informational ---------------------------------------
+    known = reg.known_names(extra=load_pc_names(campaign_dir))
+    known.update(norm_subject(name) for name in reg.not_entities)
+    unknown_evidence = {
+        e.subject for e in _missing_evidence(evidence_dirs)
+        if norm_subject(e.subject) not in known
+    }
     missing_from_registry = sorted(
-        {n for n in legacy_display_names if _find_owner(reg, norm_subject(n)) is None}
+        {n for n in legacy_display_names if _find_owner(reg, norm_subject(n)) is None} | unknown_evidence
     )
     missing_from_legacy: list[str] = []
     if legacy_display_names:
@@ -1178,6 +1205,7 @@ def collect_check_findings(campaign_dir: Path, reg: Registry) -> dict:
 
     return {
         "grouping": grouping_findings,
+        "module_divergence": module_divergence,
         "fuzzy": fuzzy_findings,
         "missing_from_registry": missing_from_registry,
         "missing_from_legacy": missing_from_legacy,
@@ -1224,8 +1252,13 @@ def cmd_check(args: argparse.Namespace) -> int:
     else:
         print("  none")
 
+    if findings["module_divergence"]:
+        print("\n=== Departures from module inventories (informational) ===")
+        for finding in findings["module_divergence"]:
+            print(f"  {finding}")
+
     print("\n=== Presence drift (informational) ===")
-    print(f"  in legacy store(s) but not in registry ({len(missing_from_registry)}):")
+    print(f"  in scanned source(s) but not in registry ({len(missing_from_registry)}):")
     for n in missing_from_registry:
         print(f"    {n}")
     print(f"  in registry but not in any scanned legacy store ({len(missing_from_legacy)}):")
@@ -1250,11 +1283,8 @@ def cmd_check(args: argparse.Namespace) -> int:
 # Identity is a precision decision — this command only surfaces candidates;
 # it never decides who is who. No API calls.
 
-# Registry candidates are sourced from the ensemble fact analysis
-# (_MERGED_JSON_GLOBS) whenever the campaign has one. Raw summaries
-# (_SUMMARY_GLOBS) are UPSTREAM of the ensemble — they produce it — so they are
-# only a legacy fallback for campaigns that have no ensemble at all. See
-# _gather_triage_sources for the auto-detect and the rationale.
+# When neither derived corpus exists, older campaigns can still triage
+# the summary and extraction files they used before the ensemble workflow.
 _SUMMARY_GLOBS = [
     "summaries/*/session-summary.md",
     "summaries/*/scene_extractions_new/*.md",
@@ -1293,20 +1323,11 @@ def _merged_json_text(path: Path) -> "str | None":
     return "\n".join(parts)
 
 
-def _gather_triage_sources(campaign_dir: Path, bible: "Path | None") -> "tuple[list[tuple[str, str]], list[str]]":
-    """[(source_label, text)] for every source file found, tolerating any/all
-    being absent, plus the list of glob patterns (+ bible path) that matched
-    at least one file — for the ``generated_from`` field of the queue JSON.
+def _gather_triage_sources(campaign_dir: Path, bible: "Path | None", source: str = "auto") -> "tuple[list[tuple[str, str]], list[str]]":
+    """Return legacy text sources and the patterns that matched them.
 
-    Source auto-detection: the registry is sourced from the ensemble fact
-    analysis (``_MERGED_JSON_GLOBS`` — the hand-curated top-level merge plus the
-    per-chapter merges that surface gaps the curated set misses) whenever the
-    campaign has an ensemble. Raw summaries are UPSTREAM of the ensemble — they
-    *produce* it — so they are deliberately NOT scanned when an ensemble exists;
-    scanning them re-derives entities from noisy transcript prose and pulls in
-    archived (``summaries/old``) content. Only campaigns with no ensemble at all
-    fall back to scanning summaries directly. An explicit ``--bible`` is always
-    honored on top of whichever source was selected.
+    Summary Native packs are handled separately because their frontmatter
+    already identifies subjects. An explicitly selected bible augments either source.
     """
     sources: list[tuple[str, str]] = []
     generated_from: list[str] = []
@@ -1337,7 +1358,10 @@ def _gather_triage_sources(campaign_dir: Path, bible: "Path | None") -> "tuple[l
         next(campaign_dir.glob(pattern), None) is not None
         for pattern in _MERGED_JSON_GLOBS
     )
-    if has_ensemble:
+    if source == "summary-native":
+        if _summary_native_evidence(campaign_dir):
+            generated_from.append(_SUMMARY_NATIVE_EVIDENCE)
+    elif has_ensemble or source == "ensemble":
         _add_json(_MERGED_JSON_GLOBS)
     else:
         _add_summaries(_SUMMARY_GLOBS)
@@ -1410,7 +1434,11 @@ def cmd_triage_candidates(args: argparse.Namespace) -> int:
 
     reg = load_registry(path)
     bible = Path(args.bible) if args.bible else None
-    sources, generated_from = _gather_triage_sources(campaign_dir, bible)
+    directories = _summary_native_evidence(campaign_dir)
+    source = getattr(args, "source", "auto")
+    if source == "auto" and directories:
+        source = "summary-native"
+    sources, generated_from = _gather_triage_sources(campaign_dir, bible, source)
 
     total_count: "dict[str, int]" = defaultdict(int)
     source_labels: "dict[str, set[str]]" = defaultdict(set)
@@ -1419,7 +1447,15 @@ def cmd_triage_candidates(args: argparse.Namespace) -> int:
             total_count[surface] += n
             source_labels[surface].add(label)
 
+    if source == "summary-native":
+        for evidence in _missing_evidence(directories):
+            subject = evidence.subject
+            total_count[subject] += evidence.n_entries + evidence.n_scenes + evidence.n_moments
+            source_labels[subject].add(evidence.path.relative_to(campaign_dir).as_posix())
+            source_labels[subject].update(re.findall(r"^- Source: (.+)$", evidence.body, re.MULTILINE))
+
     known = reg.known_names(extra=load_pc_names(campaign_dir))
+    known.update(norm_subject(name) for name in reg.not_entities)
     catalog = _registry_catalog(reg)
     suppressed = _suppressed_pairs(reg)
 
@@ -1436,6 +1472,7 @@ def cmd_triage_candidates(args: argparse.Namespace) -> int:
             "count": count,
             "sources": sorted(source_labels[surface]),
             "near_miss": _best_near_miss(reg, norm, catalog, suppressed),
+            **({"kind": "fix_at_source"} if "*(" in surface or ")*" in surface else {}),
         })
 
     candidates.sort(key=lambda c: (-c["count"], c["surface"]))
@@ -1464,6 +1501,26 @@ def cmd_triage_candidates(args: argparse.Namespace) -> int:
 # Validated negative-writers: the (separate) interactive triage skill records
 # GM "these are NOT the same entity" rulings through these, not raw YAML
 # edits, so every negative still passes through campaignlib.registry.validate.
+
+def cmd_mark_not_entity(args: argparse.Namespace) -> int:
+    path = _registry_path(Path(args.campaign_dir))
+    try:
+        reg = load_registry(path)
+        ruled_names = {norm_subject(name): name for name in reg.not_entities}
+        for raw in args.names:
+            name = raw.strip()
+            existing = ruled_names.setdefault(norm_subject(name), name)
+            ruling = {"reason": args.reason}
+            if args.note:
+                ruling["note"] = args.note
+            reg.not_entities[existing] = ruling
+        save_registry(reg, path)
+    except (OSError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    print(f"Recorded not-an-entity rulings for {', '.join(args.names)} in {path}")
+    return 0
+
 
 def cmd_mark_distinct(args: argparse.Namespace) -> int:
     campaign_dir = Path(args.campaign_dir)
@@ -1934,7 +1991,9 @@ def main(argv: "list[str] | None" = None) -> int:
 
     pc = sub.add_parser(
         "check",
-        help="surface drift between the registry and legacy scattered stores (report-only)",
+        help="report registry drift and departures from module inventories",
+        epilog="Summary Native supersedes legacy ensemble aliases. Discovery ignores docs/archive/ "
+               "and registry projections.",
     )
     pc.add_argument("campaign_dir")
     pc.set_defaults(func=cmd_check)
@@ -1949,7 +2008,16 @@ def main(argv: "list[str] | None" = None) -> int:
     ptc.add_argument("--bible", default=None, help="also scan this bible file's text")
     ptc.add_argument("--min-len", type=int, default=spell_canon.DEFAULT_MIN_LEN)
     ptc.add_argument("--min-count", type=int, default=1)
+    ptc.add_argument("--source", choices=("auto", "ensemble", "summary-native"), default="auto",
+                     help="auto prefers Summary Native evidence, then the ensemble, then legacy summaries")
     ptc.set_defaults(func=cmd_triage_candidates)
+
+    pne = sub.add_parser("mark-not-entity", help="record GM rulings on non-entity names")
+    pne.add_argument("campaign_dir")
+    pne.add_argument("names", nargs="+")
+    pne.add_argument("--reason", required=True, choices=sorted(NOT_ENTITY_REASONS))
+    pne.add_argument("--note")
+    pne.set_defaults(func=cmd_mark_not_entity)
 
     pmd = sub.add_parser(
         "mark-distinct",

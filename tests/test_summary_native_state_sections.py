@@ -504,3 +504,20 @@ class TestSessionPrepContract:
                 pointers += 1
                 assert re.search(r"→ docs/npcs/[a-z0-9-]+\.md$", ln.rstrip()), ln
         assert pointers == 1 and fallbacks == 2  # Ilvara is published in the fixture; Kalan and Sarith are not
+
+
+def test_npc_table_resolves_annotated_aliases_and_excludes_gm_ruled_descriptors():
+    result = _rows(
+        "- Iymrith | Alive | dune | — [ch 002 / 002.02]",
+        "- Iymrith (Adimond Kroskas) | Dead | doorway | — [ch 004 / 004.02]",
+        "- Adimond Kroskas ⚠ | Unknown | — | — [ch 005 / 005.01]",
+        "- The dragon | Alive | dune | — [ch 002 / 002.02]",
+        "- Blagothkus’s son | Dead | the hall | — [ch 004 / 004.02]",
+    )
+    forms, pcs, ambiguous = state_sections.build_identity([("Iymrith", ["Adimond Kroskas"])], [])
+    table, report = state_sections.npc_status_table(
+        [result], forms, pcs, ambiguous, not_entities={"The dragon"})
+    (row,) = _data_rows(table)
+    assert row.startswith("| Iymrith | Dead |")
+    assert "The dragon" in report and "ruled not an entity" in report
+    assert "Blagothkus’s son" in report and "Unresolved descriptor" in report

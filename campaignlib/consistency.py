@@ -246,7 +246,8 @@ def normalize_grouped_response(
         action = match.group("action")
 
         if open_key is None and text[cursor:match.start()].strip():
-            raise GroupedConsistencyProtocolError("text outside section markers")
+            position = "text between sections" if completed_order else "leading text before first section"
+            raise GroupedConsistencyProtocolError(position)
 
         if key != "CROSS" and key not in requested_set:
             raise GroupedConsistencyProtocolError(f"unknown section {key}")
@@ -285,7 +286,7 @@ def normalize_grouped_response(
     if open_key is not None:
         raise GroupedConsistencyProtocolError(f"section {open_key} is incomplete")
     if text[cursor:].strip():
-        raise GroupedConsistencyProtocolError("text outside section markers")
+        raise GroupedConsistencyProtocolError("trailing text after last section")
 
     expected_order = requested + ["CROSS"]
     missing = [key for key in expected_order if key not in sections]

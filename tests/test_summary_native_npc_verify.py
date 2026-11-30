@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -561,3 +562,83 @@ def test_placeholder_speaker_is_a_missing_attribution_not_a_cosmetic_finding():
 
     assert npc_verify.verifier_category(npc_verify.PLACEHOLDER) == "missing_source"
     assert _DIRECT_CATEGORIES["placeholder-speaker"] == frozenset({FindingCategory.MISSING_SOURCE_OR_POINTER})
+
+
+def test_mixed_manual_citation_names_the_format_problem():
+    result = check(CLEAN.replace("[ch 002 / entry] [manual 1]", "[ch 002 / entry; manual 1]"))
+    invalid = next(f for f in result.failures if f.code == "invalid")
+    assert "mixed manual citation" in invalid.detail
+    assert "[ch …] [manual N]" in invalid.detail
+
+
+@pytest.mark.parametrize("valid", [True, False])
+def test_apply_edits_only_writes_a_verified_draft_and_records_edit_hash(drafted, tmp_path, valid):
+    import hashlib
+
+    root, _ = drafted
+    draft = root / OUT / "draft/npc_jimjar.md"
+    verification = draft.with_name("npc_jimjar.verify.md")
+    original = draft.read_text()
+    report = verification.read_text()
+    old = "- ok [ch 002 / 002.01]"
+    new = "- fine [ch 002 / 002.01]" if valid else "- invalid [ch 002 / 002.99]"
+    edits = _write_edits(tmp_path, [{"stem": draft.stem, "old": old, "new": new, "count": original.count(old)}])
+    digest = hashlib.sha256(Path(edits).read_bytes()).hexdigest()
+    rc, _, err = run_cli(_args(root, "npc-verify", "--edits", edits, "--apply"))
+    assert rc == (0 if valid else 5), err
+    if valid:
+        assert new in draft.read_text() and digest in draft.read_text().splitlines()[0]
+        assert digest in verification.read_text()
+        assert run_cli(_args(root, "npc-verify"))[0] == 0
+        assert digest in verification.read_text()
+    else:
+        assert draft.read_text() == original and verification.read_text() == report
+
+
+def test_apply_edits_rolls_back_when_replacing_the_report_fails(drafted, tmp_path, monkeypatch):
+    from pipelines.summary_native import cli
+
+    root, _ = drafted
+    draft = root / OUT / "draft/npc_jimjar.md"
+    report = draft.with_name("npc_jimjar.verify.md")
+    before = draft.read_bytes()
+    before_report = report.read_bytes()
+    old = "- ok [ch 002 / 002.01]"
+    edits = _write_edits(tmp_path, [
+        {"stem": draft.stem, "old": old, "new": old.replace("ok", "fine"), "count": before.decode().count(old)}
+    ])
+    write = cli.atomic_write_bytes
+
+    def interrupted(path, data):
+        if path == report:
+            raise OSError("injected report write failure")
+        write(path, data)
+
+    monkeypatch.setattr(cli, "atomic_write_bytes", interrupted)
+    rc, _, err = run_cli(_args(root, "npc-verify", "--edits", edits, "--apply"))
+    assert rc == 2 and "injected report write failure" in err
+    assert draft.read_bytes() == before and report.read_bytes() == before_report
+
+
+def test_apply_edits_refuses_a_draft_changed_during_verification(drafted, tmp_path, monkeypatch):
+    root, _ = drafted
+    draft = root / OUT / "draft/npc_jimjar.md"
+    report = draft.with_name("npc_jimjar.verify.md")
+    before = draft.read_text()
+    before_report = report.read_bytes()
+    concurrent = before + "\nConcurrent draft change.\n"
+    old = "- ok [ch 002 / 002.01]"
+    edits = _write_edits(tmp_path, [
+        {"stem": draft.stem, "old": old, "new": old.replace("ok", "fine"), "count": before.count(old)}
+    ])
+    verify = npc_verify.verify_draft
+
+    def changed_during_verify(*args, **kwargs):
+        result = verify(*args, **kwargs)
+        draft.write_text(concurrent)
+        return result
+
+    monkeypatch.setattr(npc_verify, "verify_draft", changed_during_verify)
+    rc, _, err = run_cli(_args(root, "npc-verify", "--edits", edits, "--apply"))
+    assert rc == 2 and "draft changed while verifying edits" in err
+    assert draft.read_text() == concurrent and report.read_bytes() == before_report

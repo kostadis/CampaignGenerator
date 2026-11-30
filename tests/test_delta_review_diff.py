@@ -10,7 +10,7 @@ import json
 
 import pytest
 
-from _delta_npc_support import (CANARY, census_for, copy_fixture, install_fake, make_plan, sign_drafts)
+from _delta_npc_support import (CANARY, census_for, copy_fixture, install_fake, make_plan, publication_branch, sign_drafts)
 from pipelines.summary_native import cli as sn_cli
 from pipelines.summary_native.delta import diff_view, review_binding as rb
 from pipelines.summary_native.delta.plan import load_plan, plans_dir
@@ -40,13 +40,30 @@ def drafted(tmp_path, monkeypatch, capsys):
     return root, plan
 
 
+@pytest.fixture
+def drafted_for_publication(tmp_path, monkeypatch, capsys):
+    from _delta_us2 import M
+    from pipelines.summary_native.delta.plan import create_plan, save_plan
+
+    root = copy_fixture(tmp_path)
+    campaign_id, _ = publication_branch(root, tmp_path / "publication.git")
+    plan = create_plan(campaign_identity=campaign_id, products=["npc"], stopping_point="plan",
+                       source_paths=[root / "docs/summaries/003-the-new-fire.md"], campaign_root=root, models=M)
+    save_plan(plan, plans_dir(root))
+    census_for(root, plan)
+    install_fake(monkeypatch)
+    rc, _out, err = run(d(root, plan, "npc", "draft", extra=["--json"]), capsys)
+    assert rc == 0, err
+    return root, plan
+
+
 def publish(root, plan, capsys, *members):
     base = d(root, plan, "npc", "publish", extra=["--json"])
     for m in members:
         base += ["--member", m]
     rc, out, err = run(base, capsys)
     assert rc == 0, err
-    return run([*base, "--preview-sha", json.loads(out)["preview_sha256"]], capsys)
+    return run([*base, "--preview-sha", json.loads(out)["data"]["preview_sha256"]], capsys)
 
 
 def show(root, plan, capsys):
@@ -78,7 +95,7 @@ def test_document_is_deterministic_and_the_json_carries_the_same_bytes(drafted, 
     a, b = show(root, plan, capsys), show(root, plan, capsys)
     assert a == b
     rc, out, _ = run(d(root, plan, "review", "show", extra=["--json"]), capsys)
-    rec = json.loads(out)
+    rec = json.loads(out)["data"]
     assert rc == 0 and rec["document"] == a and rec["call_counts"] == {"model": 0}
     assert rec["document_path"].endswith("/review/review.md")
     assert diff_view.render(root, load_plan(plans_dir(root), plan.plan_id)) == a  # the page's entry point
@@ -97,7 +114,7 @@ def test_handoff_creates_one_review_and_everything_needs_review_when_nothing_was
     initialize(root, capsys)
     rc, out, err = run(d(root, plan, "review", "handoff", extra=["--json"]), capsys)
     assert rc == 0, err
-    h = json.loads(out)["handoff"]["npc"]
+    h = json.loads(out)["data"]["handoff"]["npc"]
     assert h["carried"] == [] and len(h["needs_review"]) == 2
     text = show(root, plan, capsys)
     assert text.count("BLOCKING") >= 2 and "no saved decision" in text
@@ -121,15 +138,15 @@ def test_handoff_reuses_valid_prior_signoffs_and_asks_only_for_the_changed_draft
                      encoding="utf-8")
     rc, out, err = run(d(root, plan, "review", "handoff", extra=["--json"]), capsys)
     assert rc == 0, err
-    h = json.loads(out)["handoff"]["npc"]
+    h = json.loads(out)["data"]["handoff"]["npc"]
     assert len(h["carried"]) == 1 and len(h["needs_review"]) == 1
     assert set(h["carried_from"].values()) == {first["npc_brannoc_ironvein"]["review_id"]}
     binding = rb.load_binding(root, plan.plan_id, "npc", "publication")
     assert {x.member: x.decision for x in binding.decisions} == {"brannoc-ironvein": "approve", "tobin-fenwick": "unset"}
 
 
-def test_a_discuss_or_unsaved_decision_blocks_publish_of_that_member_only(drafted, capsys):
-    root, plan = drafted
+def test_a_discuss_or_unsaved_decision_blocks_publish_of_that_member_only(drafted_for_publication, capsys):
+    root, plan = drafted_for_publication
     sign_drafts(root, root / RD, {"npc_brannoc_ironvein": "Brannoc Ironvein"}, capsys)
     assert run(d(root, plan, "review", "handoff"), capsys)[0] == 0
     rc, out, _ = publish(root, plan, capsys, "Tobin Fenwick")  # covered by the binding, but unsigned
@@ -137,15 +154,15 @@ def test_a_discuss_or_unsaved_decision_blocks_publish_of_that_member_only(drafte
     assert not (root / "docs/npcs/tobin-fenwick.md").exists()
     rc, out, err = publish(root, plan, capsys, "Brannoc Ironvein")
     assert rc == 0, err
-    assert json.loads(out)["members"][0]["outcome"] == "published"
+    assert json.loads(out)["data"]["members"][0]["outcome"] == "published"
 
 
 # ── SC-005: change a bound input after sign-off ─────────────────────────────
 
 
 @pytest.mark.parametrize("what", ["rules", "evidence", "draft"])
-def test_npc_publish_refuses_exit_3_when_a_bound_input_moved_after_signoff(drafted, capsys, what):
-    root, plan = drafted
+def test_npc_publish_refuses_exit_3_when_a_bound_input_moved_after_signoff(drafted_for_publication, capsys, what):
+    root, plan = drafted_for_publication
     sign_drafts(root, root / RD, STEMS, capsys)
     assert run(d(root, plan, "review", "handoff"), capsys)[0] == 0
     if what == "rules":
@@ -159,29 +176,34 @@ def test_npc_publish_refuses_exit_3_when_a_bound_input_moved_after_signoff(draft
         p.write_text(p.read_text(encoding="utf-8") + "\nedit\n", encoding="utf-8")
     rc, out, err = publish(root, plan, capsys, "Brannoc Ironvein", "Tobin Fenwick")
     assert rc == 3, (out, err)
-    assert {"rules": "rules", "evidence": "evidence", "draft": "candidate"}[what] in err
+    expected = {
+        "rules": "docs/entity_registry.yaml",
+        "evidence": "brannoc-ironvein: evidence changed",
+        "draft": "brannoc-ironvein: candidate changed",
+    }[what]
+    assert expected in out + err
     assert not (root / "docs/npcs/tobin-fenwick.md").exists()
 
 
-def test_publish_after_a_clean_handoff_still_works(drafted, capsys):
-    root, plan = drafted
+def test_publish_after_a_clean_handoff_still_works(drafted_for_publication, capsys):
+    root, plan = drafted_for_publication
     sign_drafts(root, root / RD, STEMS, capsys)
     assert run(d(root, plan, "review", "handoff"), capsys)[0] == 0
     rc, out, err = publish(root, plan, capsys, "Brannoc Ironvein", "Tobin Fenwick")
     assert rc == 0, err
-    assert [m["outcome"] for m in json.loads(out)["members"]] == ["published", "published"]
+    assert [m["outcome"] for m in json.loads(out)["data"]["members"]] == ["published", "published"]
 
 
-def test_a_member_outside_the_binding_is_refused_exit_3(drafted, capsys):
-    root, plan = drafted
+def test_a_member_outside_the_binding_is_refused_exit_3(drafted_for_publication, capsys):
+    root, plan = drafted_for_publication
     sign_drafts(root, root / RD, STEMS, capsys)
     assert run(d(root, plan, "review", "handoff"), capsys)[0] == 0
     path = rb.binding_path(root, plan.plan_id, "npc", "publication")
     b = json.loads(path.read_text())
     b["members"] = ["brannoc-ironvein"]
     path.write_text(json.dumps(b))
-    rc, _o, err = publish(root, plan, capsys, "Tobin Fenwick")
-    assert rc == 3 and "not covered" in err
+    rc, out, err = publish(root, plan, capsys, "Tobin Fenwick")
+    assert rc == 3 and "not covered" in json.loads(out)["message"], (out, err)
 
 
 # ── grounding ───────────────────────────────────────────────────────────────
@@ -217,7 +239,7 @@ def test_grounding_document_diff_and_apply_gate(tmp_path, capsys, monkeypatch):
     assert "BLOCKING" in run(["delta", "review", "show", "--plan", pid, "--campaign-dir", str(root)], capsys)[1]
     b = rb.record_decision(root, b, "world_state", "approve", reviewer="GM", level="document")
     monkeypatch.setattr(gp, "default_publisher", lambda *a: {"published": True})
-    sha = json.loads(run(["delta", "grounding", "preview", "--plan", pid, "--campaign-dir", str(root), "--json"], capsys)[1])["preview_sha256"]
+    sha = json.loads(run(["delta", "grounding", "preview", "--plan", pid, "--campaign-dir", str(root), "--json"], capsys)[1])["data"]["preview_sha256"]
     (root / "docs").mkdir(exist_ok=True)
     (root / "docs/entity_registry.yaml").write_text("entities: []\n")
     rc, _o, err = run(["delta", "grounding", "apply", "--plan", pid, "--preview-sha", sha,

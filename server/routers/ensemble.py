@@ -636,6 +636,18 @@ def list_files(dir: str, pattern: str = "*.md"):
             "files": [{"name": n, "size": (d / n).stat().st_size} for n in files]}
 
 
+@router.get("/corpus")
+def list_corpus(service: EnsembleConfigService = Depends(get_ensemble_service)):
+    """List existing merged chapter artifacts for explicit corpus selection."""
+    root = Path.cwd().resolve()
+    pattern = service.resolved().paths.corpus_glob
+    paths = [Path(path) for path in glob.glob(str(root / pattern))]
+    return {"files": sorted({
+        path.resolve().relative_to(root).as_posix() for path in paths
+        if path.is_file() and path.resolve().is_relative_to(root)
+    })}
+
+
 @router.get("/chapters")
 def list_chapters(
     glob: list[str] = Query(default=[]),

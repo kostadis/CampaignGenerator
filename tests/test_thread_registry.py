@@ -1,8 +1,7 @@
 """Thread registry (#213 Phase 3, closes #154).
 
 Two surfaces: canon (registry + propose/verbs/render — deterministic,
-GM-gated) and speculation (LLM, notes staging, not tested against a model
-here — only its payload builder). The classes #154 documented must be
+GM-gated) and speculation (LLM, notes staging, exercised without model calls). The classes #154 documented must be
 impossible by construction: no [ch00] (log rows demand real chapter ints),
 no duplicate threads (normalised title/alias collision is a check error).
 """
@@ -12,12 +11,14 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
 from campaignlib.thread_registry import match_threads  # noqa: E402
+from pipelines.grounding import thread_registry  # noqa: E402
 from pipelines.grounding.thread_registry import (  # noqa: E402
     build_speculation_payload,
     check_registry,
@@ -219,3 +220,46 @@ def test_speculation_payload_separates_canon_from_evidence(tmp_path):
         "HARVESTED THREAD EVIDENCE (not canon")
     assert "Canon thread" in payload and "Wild hint" in payload
     assert "Rejected" not in payload   # GM-rejected material never feeds ideas
+
+
+@pytest.mark.parametrize(
+    ("configured", "explicit", "expected"),
+    [
+        (None, None, "notes/thread_speculations.md"),
+        ([], None, "notes/thread_speculations.md"),
+        (["notes/one.md", "notes/two.md"], None, "notes/thread_speculations.md"),
+        (["notes/one.md", "notes/two.md"], "notes/custom.md", "notes/custom.md"),
+        ("notes/legacy.md", None, "notes/legacy.md"),
+        (["notes/thread_speculations.md"], None, None),
+        (["notes/one.md", "notes/two.md"], "notes/./one.md", None),
+    ],
+)
+def test_speculate_resolves_output_without_overwriting_selected_notes(
+    tmp_path, monkeypatch, configured, explicit, expected,
+):
+    monkeypatch.chdir(tmp_path)
+    argv = ["thread_registry", "speculate", "--model", "fixture-model"]
+    if explicit is not None:
+        argv += ["--output", explicit]
+    monkeypatch.setattr(sys, "argv", argv)
+    if configured is not None:
+        config = tmp_path / "config" / "projections.yaml"
+        config.parent.mkdir()
+        config.write_text(yaml.safe_dump({"inputs": {"speculations": configured}}))
+    selected = [tmp_path / path for path in configured] if isinstance(configured, list) else []
+    for path in selected:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("Selected note.")
+
+    def write_speculation(data, proposals, output, args):
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text("Generated speculation.")
+
+    monkeypatch.setattr(thread_registry, "speculate", write_speculation)
+    if expected is None:
+        with pytest.raises(SystemExit, match="selected Planning note"):
+            thread_registry.main()
+    else:
+        thread_registry.main()
+        assert (tmp_path / expected).read_text() == "Generated speculation."
+    assert all(path.read_text() == "Selected note." for path in selected)

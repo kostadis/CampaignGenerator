@@ -33,7 +33,7 @@ def resume(capsys, root, plan, *extra):
     rc, out, err = cli(capsys, "delta", "run", "resume", "--campaign-dir", str(root), "--plan", plan.plan_id,
                        "--json", *extra)
     try:
-        return rc, json.loads(out), err
+        return rc, json.loads(out)["data"], err
     except ValueError:
         return rc, {"raw": out}, err
 
@@ -41,7 +41,7 @@ def resume(capsys, root, plan, *extra):
 def status(capsys, root, plan):
     rc, out, err = cli(capsys, "delta", "run", "status", "--campaign-dir", str(root), "--plan", plan.plan_id, "--json")
     assert rc == 0, err
-    return json.loads(out)
+    return json.loads(out)["data"]
 
 
 def sign_all(root, capsys):

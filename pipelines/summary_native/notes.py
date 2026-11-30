@@ -371,6 +371,32 @@ class CheckedChunk:
     def kept(self, kind: str) -> list[Note]:
         return [n for n in self.notes if n.kind == kind]
 
+    def citation_failure(self) -> str | None:
+        total = len(self.notes) + len(self.drops)
+        uncited = sum(d.reason == UNCITED for d in self.drops)
+        if uncited and 2 * uncited >= total:
+            return f"{uncited}/{total} bullets uncited (at least half)"
+        return None
+
+    def gaps(self, chapters: Sequence[Chapter]) -> list[str]:
+        kept_kinds = {note.kind for note in self.notes}
+        findings = []
+        for heading, kind in _KIND_OF.items():
+            if heading in self.missing:
+                findings.append(f"{heading[3:]} missing")
+            elif kind not in kept_kinds and heading != "## Concluded":
+                findings.append(f"{heading[3:]} empty")
+        cited = {(chapter, target) for note in self.notes for _, chapter, target in cites(note.text)}
+        findings.extend(
+            f"scene {target} uncited"
+            for chapter in chapters for target in sorted(chapter.targets)
+            if re.fullmatch(r"\d{3}\.\d{2}", target) and (chapter.number, target) not in cited
+        )
+        total = len(self.notes) + len(self.drops)
+        if self.drops and 4 * len(self.drops) >= total:
+            findings.append(f"{len(self.drops) / total:.0%} dropped")
+        return findings
+
     def counts(self) -> dict:
         reasons: dict[str, int] = {}
         for d in self.drops:
@@ -505,6 +531,12 @@ def cache_key(*, system: str, user: str, backend: str, model: str | None, max_to
         "authority_records_digest": authority_records_digest, "source_digest": source_digest,
         "selection_membership_digest": selection_membership_digest,
     }
+    if audience == "gm":
+        # The GM prompt carries all chapter input. Range-wide authority and corpus
+        # revisions are still checked for the run as a whole.
+        for name in ("filtered_payload_digest", "authority_policy_version",
+                     "authority_records_digest", "source_digest", "selection_membership_digest"):
+            payload[name] = None
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
 
 
@@ -546,7 +578,9 @@ def outlier_chunks(results: Sequence[CheckedChunk]) -> list[str]:
     return outliers_of([(r.chunk, len(r.drops)) for r in results])
 
 
-def render_drops_md(results: Sequence[CheckedChunk], incomplete: Sequence[tuple[str, Sequence[str]]] = ()) -> str:
+def render_drops_md(results: Sequence[CheckedChunk], incomplete: Sequence[tuple[str, Sequence[str]]] = (),
+                    *, gaps: dict[str, list[str]] | None = None,
+                    citation_failures: dict[str, str] | None = None) -> str:
     """``drops.md``: counts per chunk and per reason, outliers flagged, then every drop with its text.
 
     ``incomplete`` is ``(chunk, missing headings)`` for each chunk that failed for want of a section;
@@ -572,6 +606,15 @@ def render_drops_md(results: Sequence[CheckedChunk], incomplete: Sequence[tuple[
     if incomplete:
         lines += ["", "## Incomplete chunks (failed: output missing outline sections; no notes kept)", ""]
         lines += [f"- {chunk}: missing {', '.join(missing)}" for chunk, missing in incomplete]
+    if citation_failures:
+        lines += ["", "## Incomplete chunks (citation coverage)", ""]
+        lines += [f"- {chunk}: {error}" for chunk, error in citation_failures.items()]
+    if gaps is not None:
+        lines += ["", "## Coverage gaps", ""]
+        lines += [f"- {chunk}: {', '.join(found)}" for chunk, found in gaps.items()] or ["- (none)"]
+        empty_concluded = [r.chunk for r in results if not r.kept("concluded")]
+        if empty_concluded:
+            lines += ["", "Concluded empty (allowed): " + ", ".join(empty_concluded)]
     for r in results:
         if not r.drops:
             continue

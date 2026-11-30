@@ -145,7 +145,7 @@ def test_normalize_grouped_response_maps_ids_to_paths_and_counts_findings():
         (_valid_response().replace("<<<CG-CROSS BEGIN>>>", "<<<CG-CHECK D01 BEGIN>>>"), "duplicate section"),
         (_valid_response().replace("<<<CG-CHECK D02 BEGIN>>>\nCLEAN\n<<<CG-CHECK D02 END>>>\n\n", ""), "missing section"),
         (_valid_response().replace("CLEAN\n<<<CG-CHECK D02 END>>>", "<<<CG-CROSS BEGIN>>>\nCLEAN\n<<<CG-CROSS END>>>\n<<<CG-CHECK D02 END>>>"), "nested section"),
-        ("Preamble that must not be accepted.\n" + _valid_response(), "outside section"),
+        ("Preamble that must not be accepted.\n" + _valid_response(), "leading text before first section"),
         (_valid_response().replace("<<<CG-CHECK D02 BEGIN>>>\nCLEAN", "<<<CG-CHECK D02 BEGIN>>>\n"), "empty section"),
         (_valid_response().replace("<<<CG-CHECK D02 BEGIN>>>", "<<<CG-CHECK D02 START>>>"), "malformed marker"),
     ],
@@ -281,7 +281,10 @@ def test_grouped_cli_protocol_failure_preserves_existing_report(
         check_consistency.main()
 
     assert excinfo.value.code == 1
-    assert "invalid grouped consistency response" in capsys.readouterr().err
+    stderr = capsys.readouterr().err
+    assert "invalid grouped consistency response" in stderr
+    assert str(output) + ".rejected" in stderr
+    assert output.with_name(output.name + ".rejected").read_bytes() == b"truncated"
     assert output.read_text(encoding="utf-8") == "previous valid report"
 
 
@@ -313,3 +316,12 @@ def test_grouped_cli_rejects_duplicate_document_before_model_call(
 
     assert excinfo.value.code == 1
     assert "duplicate document" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("before", "after", "message"), [
+    ("Here is the report.\n", "", "leading text before first section"),
+    ("", "\nThe report is complete.", "trailing text after last section"),
+])
+def test_grouped_distinguishes_prose_outside_sections(before, after, message):
+    with pytest.raises(GroupedConsistencyProtocolError, match=message):
+        normalize_grouped_response(before + _valid_response() + after, _documents())

@@ -13,12 +13,14 @@ with no entry falls back to ``_not_implemented``, which exits 2.
 from __future__ import annotations
 
 import argparse
-import sys
 from typing import Callable
 
 from campaignlib import add_backend_args
 from campaignlib.selection import BACKENDS
 from campaignlib.api.client import resolve_cli_model
+
+from .cli_result import refuse
+from .errors import DeltaRefusal, EXIT_USAGE
 
 PRODUCTS = ("grounding", "npc")
 STOP_STAGES = ("plan", "prepare", "propose", "verify", "review", "preview", "apply")
@@ -44,8 +46,7 @@ DELTA_HANDLERS: dict[str, DeltaHandler] = {}
 
 
 def _not_implemented(args: argparse.Namespace) -> int:
-    print(f"Error: summary_native delta {args.delta_leaf}: not implemented", file=sys.stderr)
-    return 2
+    return refuse(args, DeltaRefusal(f"summary_native delta {args.delta_leaf}: not implemented", EXIT_USAGE))
 
 
 def _shared(p: argparse.ArgumentParser) -> None:
@@ -73,6 +74,12 @@ def _decide(p: argparse.ArgumentParser, positional: str) -> None:
     p.add_argument("--reason", default=None)
 
 
+def _historical_parse_option(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--allow-historical-parse", action="store_true",
+                   help="when a baseline kept no evidence pack, read the historical chapters its draft "
+                        "cites for this invocation (recorded as parsed_historical). Refused by default (SC-001)")
+
+
 def _extras(leaf: str, p: argparse.ArgumentParser) -> None:
     if leaf == "plan":
         p.add_argument("--product", action="append", choices=PRODUCTS, default=None)
@@ -90,9 +97,10 @@ def _extras(leaf: str, p: argparse.ArgumentParser) -> None:
         if leaf == "npc draft":
             p.add_argument("--audience", choices=("gm", "player"), default="gm",
                            help="who the draft is for; anything but gm is refused (NPC evidence is GM-only)")
-            p.add_argument("--allow-historical-parse", action="store_true",
-                           help="when a baseline kept no evidence pack, read the historical chapters its draft "
-                                "cites (recorded; counted as parsed_historical). Refused by default (SC-001)")
+            _historical_parse_option(p)
+    elif leaf == "run resume":
+        _plan_id(p)
+        _historical_parse_option(p)
     elif leaf == "associate decide":
         _plan_id(p)
         _decide(p, "id")
@@ -228,6 +236,5 @@ def run(args: argparse.Namespace) -> int:
         try:
             args.model = resolve_cli_model(args, legacy_default=None).effective_model
         except ValueError as exc:
-            print(f"Error: {exc}", file=sys.stderr)
-            return 2
+            return refuse(args, DeltaRefusal(str(exc), EXIT_USAGE))
     return DELTA_HANDLERS.get(args.delta_leaf, _not_implemented)(args)

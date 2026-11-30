@@ -40,18 +40,25 @@ watch(
 )
 const displayedModel = computed(() => modelMemory.value[currentBackend.value] ?? config.model)
 
+const switchingBackend = ref(false)
+const selectorDisabled = computed(() => !config.loaded || switchingBackend.value)
+
 async function setBackend(b: Backend) {
   if (currentBackend.value === b) return
   modelMemory.value[currentBackend.value] = config.model
   if (b === 'codex-cli' && modelMemory.value[b] === undefined) modelMemory.value[b] = ''
   const nextModel = modelMemory.value[b] ?? (b === 'anthropic' || b === 'claude-code' ? config.defaultModel : '')
-  config.model = nextModel
   const update: Record<string, unknown> = {
     default_backend: b,
     default_model: nextModel,
     default_models: { ...modelMemory.value },
   }
-  await config.updateRuntime(update)
+  switchingBackend.value = true
+  try {
+    await config.updateRuntime(update)
+  } finally {
+    switchingBackend.value = false
+  }
 }
 
 // The MODEL control is ONE input on every backend (024). It used to fork — a
@@ -117,6 +124,25 @@ async function setModel(value: string) {
     default_model: config.model,
     default_models: { ...modelMemory.value },
   })
+}
+
+const dgxEndpoint = ref('')
+const dgxEndpointError = ref('')
+const dgxEndpointSaving = ref(false)
+watch(() => config.resolved.runtime?.dgx_endpoint, value => {
+  dgxEndpoint.value = value || ''
+}, { immediate: true })
+
+async function saveDgxEndpoint() {
+  dgxEndpointSaving.value = true
+  dgxEndpointError.value = ''
+  try {
+    await config.updateRuntime({ dgx_endpoint: dgxEndpoint.value.trim() || null })
+  } catch (error) {
+    dgxEndpointError.value = error instanceof Error ? error.message : String(error)
+  } finally {
+    dgxEndpointSaving.value = false
+  }
 }
 
 async function setCodexReasoning(value: string) {
@@ -385,30 +411,35 @@ function navigate(path: string) {
             class="backend-btn"
             :class="{ active: currentBackend === 'anthropic' }"
             title="Anthropic API — metered, billed to ANTHROPIC_API_KEY"
+            :disabled="selectorDisabled"
             @click="setBackend('anthropic')"
           >API</button>
           <button
             class="backend-btn"
             :class="{ active: currentBackend === 'claude-code' }"
             title="Claude Code CLI — bills your Pro/Max subscription, no per-token API charge"
+            :disabled="selectorDisabled"
             @click="setBackend('claude-code')"
           >Sub</button>
           <button
             class="backend-btn"
             :class="{ active: currentBackend === 'codex-cli' }"
             title="Codex CLI — uses the saved Codex login, no metered API key"
+            :disabled="selectorDisabled"
             @click="setBackend('codex-cli')"
           >Codex</button>
           <button
             class="backend-btn"
             :class="{ active: currentBackend === 'dgx' }"
             title="Local DGX / vLLM endpoint"
+            :disabled="selectorDisabled"
             @click="setBackend('dgx')"
           >DGX</button>
           <button
             class="backend-btn"
             :class="{ active: currentBackend === 'openrouter' }"
             title="OpenRouter — hosted gateway, billed to OPENROUTER_API_KEY"
+            :disabled="selectorDisabled"
             @click="setBackend('openrouter')"
           >OR</button>
         </div>
@@ -484,9 +515,28 @@ function navigate(path: string) {
         </div>
       </div>
 
+      <form v-if="currentBackend === 'dgx'" class="dgx-endpoint-selector" @submit.prevent="saveDgxEndpoint">
+        <label class="model-label" for="sidebar-dgx-endpoint">DGX ENDPOINT</label>
+        <input
+          id="sidebar-dgx-endpoint"
+          v-model="dgxEndpoint"
+          class="model-select"
+          type="url"
+          placeholder="http://dgx:8000/v1"
+          :disabled="dgxEndpointSaving"
+        />
+        <button type="submit" class="btn-neutral btn-sm" :disabled="!config.loaded || dgxEndpointSaving">
+          {{ dgxEndpointSaving ? 'Saving…' : 'Save endpoint' }}
+        </button>
+        <div class="batch-help" :role="dgxEndpointError ? 'alert' : undefined">
+          {{ dgxEndpointError || 'Leave blank to use the environment or host wiring.' }}
+        </div>
+      </form>
+
       <div class="model-selector">
         <label class="model-label">MODEL</label>
         <input
+          :disabled="selectorDisabled"
           :value="displayedModel"
           class="model-select"
           list="cg-model-ids"

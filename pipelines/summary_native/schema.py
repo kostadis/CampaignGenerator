@@ -141,6 +141,8 @@ DEFAULT_RECENT_CHAPTERS = 4
 DEFAULT_RECURRING_MIN = 10
 DEFAULT_DUP_THRESHOLD = 0.88
 DEFAULT_MAX_TOKENS = 16000
+# Full-range campaign_state audits can exceed the generic per-call ceiling.
+DEFAULT_SYNTH_MAX_TOKENS = 32000
 
 # ── NPC dossiers (spec 032) ─────────────────────────────────────────────────
 

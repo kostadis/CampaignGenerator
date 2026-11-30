@@ -36,7 +36,7 @@ class World:
 
     def call(self, *argv, expect=0):
         with self.cap.active():
-            return run(self.cap, self.fx.root, *argv, expect=expect)
+            return run(self.cap, self.fx.root, *argv, expect=expect, envelope=bool(expect))
 
 
 @pytest.fixture(scope="module")
@@ -45,7 +45,7 @@ def world(tmp_path_factory):
     with pytest.MonkeyPatch.context() as mp:
         with cap.active():
             fx = rf.build(tmp_path_factory.mktemp("rebase-e2e"), cap, mp, npc=True)
-            inspected = run(cap, fx.root, "rebase", "inspect")["data"]
+            inspected = run(cap, fx.root, "rebase", "inspect")
             try:
                 _select_pending(fx)
                 blocked = None
@@ -136,7 +136,7 @@ def test_the_new_generation_pins_selected_chapters_and_parents_elsewhere(world):
     for chapter in (2, 3, 4, 5):
         assert rows[chapter] == (fx.paths[chapter].relative_to(root).as_posix(), fx.new_sha[chapter])
     assert rows[1] == (fx.paths[1].relative_to(root).as_posix(), fx.old_sha[1])  # inherited from the parent chain
-    stale = world.call("rebase", "inspect")["data"]
+    stale = world.call("rebase", "inspect")
     assert stale["stale"] == [] and stale["checked"] == 5  # the blocker is gone
     range_dir = root / "docs/summary_native/ch002-005"
     staged = json.loads((range_dir / "manifest.json").read_text())
@@ -208,7 +208,7 @@ def test_rebind_resume_and_publish_the_pending_chapter(world):
     # cannot be applied to the rebound plan (exit 1, no publication binding for it yet)
     from pipelines.summary_native.delta import grounding_publish as gp
     old_preview = json.loads((gp.grounding_dir(root, pending) / gp.PREVIEW_FILE).read_text())["preview_sha256"]
-    assert "review binding" in world.call("grounding", "apply", "--plan", pending, "--preview-sha", old_preview, expect=1)["error"]
+    assert "review binding" in world.call("grounding", "apply", "--plan", pending, "--preview-sha", old_preview, expect=1)["message"]
     assert bl.bind(root).generation_id == rbd.new_generation  # and nothing was published by the attempt
 
     # the ch6 candidate is rebuilt on the new baseline and the consistency pass FLAGS the old prisoner count
@@ -252,7 +252,7 @@ def test_rebind_resume_and_publish_the_pending_chapter(world):
     assert "The prisoners were marched to the far marker. [ch 006 / 006.01]" in live
     assert "The company holds three prisoners." in live and "The company holds four prisoners." not in live
     assert len(list((root / "docs/grounding/generations").iterdir())) == 5
-    assert world.call("rebase", "inspect")["data"]["stale"] == []
+    assert world.call("rebase", "inspect")["stale"] == []
 
 
 # --------------------------------------------------------------------------- gap-labelled staging (T020)
@@ -260,13 +260,13 @@ def test_rebind_resume_and_publish_the_pending_chapter(world):
 def test_a_non_contiguous_selection_stages_a_range_that_names_its_gaps(tmp_path, capsys, monkeypatch):
     fx = rf.build(tmp_path, capsys, monkeypatch, pending_ch6=False)
     root = fx.root
-    out = run(capsys, root, "rebase", "prepare", "--source", str(fx.paths[2]), "--source", str(fx.paths[4]))["data"]
+    out = run(capsys, root, "rebase", "prepare", "--source", str(fx.paths[2]), "--source", str(fx.paths[4]))
     pid = out["plan_id"]
-    review = run(capsys, root, "rebase", "show", "--plan", pid)["data"]
+    review = run(capsys, root, "rebase", "show", "--plan", pid)
     for line in review["affected_lines"]:
         made = run(capsys, root, "rebase", "repair", "--plan", pid, "--line", line["line_id"], "--text",
                    f"Corrected. [ch {line['chapter']:03d} / {line['entry']}]", "--reason", "corrected",
-                   "--reviewer", "gm")["data"]
+                   "--reviewer", "gm")
         run(capsys, root, "grounding", "decide", made["proposal_id"], "--plan", pid, "--decision", "approve",
             "--reviewer", "gm")
     argv = ["rebase", "decide", "--plan", pid, "--reviewer", "gm", "--reason", "read by the GM",
@@ -281,4 +281,4 @@ def test_a_non_contiguous_selection_stages_a_range_that_names_its_gaps(tmp_path,
     assert manifest["kind"] == "custody_rebase" and manifest["range"] == {"since": 2, "until": 4, "gaps": [3]}
     assert {f["chapter"]: f["sha256"] for f in manifest["files"]} == {2: fx.new_sha[2], 4: fx.new_sha[4]}  # selected only
     # an unselected stale chapter is still stale, and the claims gate says so rather than being talked round
-    assert [e["chapter"] for e in run(capsys, root, "rebase", "inspect")["data"]["stale"]] == [2, 3, 4, 5]
+    assert [e["chapter"] for e in run(capsys, root, "rebase", "inspect")["stale"]] == [2, 3, 4, 5]

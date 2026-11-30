@@ -476,19 +476,14 @@ def resolve_selection(
     endpoint = getattr(service, "endpoint", None) if service is not None else None
     endpoints = tuple(getattr(service, "endpoints", ()) or ()) if service is not None else ()
 
-    # A dgx run needs an endpoint, and the platform tier has no field for one
-    # — wiring.yaml is already the platform's source for external endpoints
-    # and data roots (docs/config/service-cut.md), so an inheriting service
-    # resolves it from there. Before 003 this reached grounding.py only by way
-    # of the Session Doc Editor's dgx profile, which is the cross-service read
-    # FR-005 removes.
-    #
-    # Note the *model* deliberately does NOT fall back to wiring's dgx_model:
-    # that would be a substitution of the operator's pick (FR-011). If the
-    # platform backend is dgx while its model is a claude-* id, the pair is
-    # incompatible and the run is refused — the operator picks a dgx model.
+    # A service endpoint wins. The sidebar setting supplies the platform
+    # fallback and leaves ambient CLI environment/wiring defaults available.
     if backend == "dgx" and not endpoint and not endpoints:
-        endpoint = wiring_get("dgx_endpoint")
+        endpoint = (
+            getattr(runtime, "dgx_endpoint", None)
+            or os.environ.get("DGX_ENDPOINT")
+            or wiring_get("dgx_endpoint")
+        )
 
     effort_refusal = None
     codex_reasoning_effort = None

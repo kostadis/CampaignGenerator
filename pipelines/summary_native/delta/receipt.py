@@ -82,10 +82,12 @@ def build_receipt(campaign_dir: Path | str, plan, state) -> Receipt:
     outcomes = {m.subject: m for m in state.members}
     dispositions: dict[str, str] = {}
     unresolved: list[str] = []
+    deferred: list[str] = []
     try:
         census = census_mod.load_census(root, plan.plan_id)
         dispositions = census.dispositions()
         unresolved = [e.subject for e in census.entries if e.disposition == "unresolved"]
+        deferred = [e.subject for e in census.entries if e.disposition == "deferred"]
     except DeltaRefusal:
         pass
     changed = sorted(s for s, d in dispositions.items() if d == "changed" and s in outcomes
@@ -105,7 +107,7 @@ def build_receipt(campaign_dir: Path | str, plan, state) -> Receipt:
                 pass
 
     inherited: dict[str, Any] = {"grounding_baseline_ref": plan.grounding_baseline_ref, "npc_horizons": {},
-                                 "missing_scope": [], "unresolved": unresolved}
+                                 "missing_scope": [], "unresolved": unresolved, "deferred": deferred}
     checks: list[dict[str, Any]] = []
     reads: dict[str, int] = {}
     sel = selection_path(root, plan.plan_id)
@@ -115,6 +117,8 @@ def build_receipt(campaign_dir: Path | str, plan, state) -> Receipt:
         st = npc_update.load_state(root, plan.plan_id)
         inherited["npc_horizons"] = {m["subject"]: m["horizon"] for m in st["members"]}
         reads.update({f"npc_{k}": v for k, v in st.get("read_counts", {}).items()})
+        if st.get("historical_parse") is not None:
+            inherited["historical_parse"] = st["historical_parse"]
         nd = npc_update.delta_dir(root, plan.plan_id)
         for m in st["members"]:
             vj = nd / f"{m['stem']}.verify.json"

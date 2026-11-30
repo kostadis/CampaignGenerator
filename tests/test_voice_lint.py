@@ -441,3 +441,34 @@ def test_d4_v1_registry_projects_every_category_without_changing_legacy_api():
     }
     errors, warnings, notes = voice_lint_module.lint("## Aria — One\n\nThe shape of fear.")
     assert isinstance(errors, list) and isinstance(warnings, list) and isinstance(notes, list)
+
+
+def test_checks_campaign_local_tic_with_declared_cap():
+    config = parse_config("""```yaml voice_lint
+extra_tics:
+  comparison:
+    label: local comparison
+    pattern: 'like the wizard who'
+    cap: 0
+```
+""")
+    errors, _, notes = lint("He spoke like the wizard who had just lost the map.", config)
+    assert errors == ["[local comparison] 1 occurrence(s) doc-wide — target 0, cap 0"]
+    assert not any("extra_tics" in note for note in notes)
+
+
+def test_bad_campaign_tic_is_reported_as_invalid_config(tmp_path):
+    document = tmp_path / "narration.md"
+    document.write_text("Anything.\n")
+    rulebook = tmp_path / "genre.md"
+    rulebook.write_text("""```yaml voice_lint
+extra_tics:
+  comparison:
+    label: local comparison
+    pattern: '['
+    cap: 0
+```
+""")
+    result = _run_cli(str(document), "--genre-file", str(rulebook), "--quiet")
+    assert result.returncode == 2
+    assert "extra_tics.comparison" in result.stderr

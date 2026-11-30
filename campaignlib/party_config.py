@@ -38,7 +38,7 @@ from typing import Annotated, Any
 
 import yaml
 from campaignlib.selection import ModelSelection
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
 from campaignlib.util import atomic_write_text
 
@@ -174,6 +174,30 @@ class PartyConfig(BaseModel):
     selection: ModelSelection = Field(default_factory=ModelSelection)
 
 
+    @model_validator(mode="after")
+    def _validate_sheet_aliases(self):
+        names = {}
+        aliases = {}
+        for pc in self.characters:
+            names.setdefault(pc.name.strip().casefold(), []).append(pc)
+        for pc in self.characters:
+            if pc.sheet_name is None:
+                continue
+            key = pc.sheet_name.strip().casefold()
+            other = next((entry for entry in names.get(key, ()) if entry is not pc), None)
+            if other is not None:
+                raise ValueError(
+                    f"{pc.name!r} sheet_name {pc.sheet_name!r} collides with "
+                    f"the roster name {other.name!r}"
+                )
+            if key in aliases:
+                raise ValueError(
+                    f"{pc.name!r} sheet_name {pc.sheet_name!r} is also declared by {aliases[key]!r}"
+                )
+            aliases[key] = pc.name
+        return self
+
+
 class ResolvedCharacter(BaseModel):
     """A :class:`PartyCharacter` with its paths resolved against a base dir.
 
@@ -271,16 +295,16 @@ def load_party_config(path: Path) -> PartyConfig:
         # A blank declaration would make the entry match nothing at all, which
         # is worse than not declaring one — refuse rather than quietly orphan it.
         sheet_name = entry.get("sheet_name")
-        if sheet_name is not None and not str(sheet_name).strip():
+        if sheet_name is not None and (not isinstance(sheet_name, str) or not sheet_name.strip()):
             raise ValueError(
-                f"{path}: character {name!r} has an empty 'sheet_name'. Give it "
+                f"{path}: character {name!r} has an invalid 'sheet_name'. Give it a nonempty quoted string with "
                 f"the spelling the downloaded PDF prints, or remove the key."
             )
         characters.append(
             PartyCharacter(
                 name=str(name),
                 sheet=str(sheet),
-                sheet_name=str(sheet_name) if sheet_name else None,
+                sheet_name=sheet_name,
                 pronouns=entry.get("pronouns"),
                 backstory=str(entry["backstory"]) if entry.get("backstory") else None,
                 dossier=str(entry["dossier"]) if entry.get("dossier") else None,
@@ -313,6 +337,7 @@ def save_party_config(path: Path, cfg: PartyConfig) -> None:
     pydantic's serializer, because "key omitted" and "key present and null"
     are different documents and only one of them can be a field default.
     """
+    cfg._validate_sheet_aliases()
     entries: list[dict[str, Any]] = []
     for pc in cfg.characters:
         entry: dict[str, Any] = {"name": pc.name, "sheet": pc.sheet}

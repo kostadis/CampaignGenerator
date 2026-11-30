@@ -10,7 +10,17 @@ scripts and preserve returned digests exactly.
 
 ## Initialize or migrate
 
-Review storage requires authority schema version 2. Preview before applying:
+On a new campaign, select **Initialize authority ledger** on NPC dossiers or
+in the shared review launcher, then select **Initialize review storage**. The
+same setup is available from the CLI.
+
+```sh
+summary_native authority init --campaign-dir CAMPAIGN --json
+summary_native review init --campaign-dir CAMPAIGN --json
+```
+
+An existing version 1 authority ledger needs migration before review storage
+can be initialized. Preview the migration and apply its exact digest.
 
 ```sh
 summary_native review migrate --campaign-dir CAMPAIGN --dry-run --json

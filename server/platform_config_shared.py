@@ -61,9 +61,10 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Annotated, Any
+from urllib.parse import urlsplit
 
 import yaml
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, field_validator
 
 from campaignlib import DEFAULT_MODEL
 from campaignlib.util import atomic_write_text
@@ -171,6 +172,7 @@ class PlatformRuntime(BaseModel):
 
     default_model: str = Field(default_factory=lambda: DEFAULT_MODEL)
     default_backend: Backend = "anthropic"
+    dgx_endpoint: OptStr = None
     # Remember the last model chosen for each backend.  ``default_model`` is
     # retained as the active/global compatibility field for older clients and
     # platform files; this map is the durable owner of the sidebar's
@@ -181,6 +183,22 @@ class PlatformRuntime(BaseModel):
     default_codex_reasoning_effort: CodexReasoningEffort | None = None
     default_claude_code_effort: ClaudeCodeEffort | None = None
     default_claude_code_thinking: bool | None = None
+
+
+    @field_validator("dgx_endpoint")
+    @classmethod
+    def _valid_dgx_endpoint(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        url = urlsplit(value)
+        if (url.scheme not in {"http", "https"} or not url.hostname
+                or url.username is not None or url.password is not None
+                or url.query or url.fragment or any(char.isspace() for char in value)):
+            raise ValueError("DGX endpoint must be an HTTP(S) URL without credentials, query, or fragment")
+        if url.port == 0:
+            raise ValueError("DGX endpoint port must be positive")
+        return value
 
 
 class PlatformServer(BaseModel):

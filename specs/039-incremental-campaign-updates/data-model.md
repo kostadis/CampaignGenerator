@@ -65,7 +65,7 @@ A newer unpublished draft is never a baseline.
 
 ## NpcCensusEntry
 
-`disposition` is one of: `changed`, `new`, `mentioned_unchanged`, `absent_from_selected`, `deferred`, `excluded`, `unresolved`. Each entry records its evidence spans and the ruling that produced it. An unregistered name and a deliberate exclusion are different dispositions.
+`disposition` is one of: `changed`, `new`, `mentioned_unchanged`, `absent_from_selected`, `deferred`, `excluded`, `unresolved`. Each entry records its evidence spans and the ruling that produced it. A prose-only mention of a registry NPC without a published dossier has disposition `deferred`, with `needs_review: true` and reason `mentioned_without_entry_or_publication`. An unregistered name is `unresolved` unless a GM ruling explicitly classifies it.
 
 ## Association
 

@@ -309,12 +309,13 @@ def test_live_kp_resolves_to_the_full_name_and_is_distinct_from_the_biographer(
     `KP post Barovia - Kostadinious the Sage.md` put the two strings adjacent, and
     LLMs read the filename as (alias — true name). Kostadinious is KP's in-world
     *biographer*. The registry now says so, so the confusion is recorded rather
-    than re-derived every session.
+    than re-derived every session. The 2026-11-14 GM ruling in that note sets
+    the current spelling (campaigns commit 97f48d30c).
     """
     campaign, root = _campaign(live_manifest, live_workspace, "Phandalin")
     result = resolve(campaign, root, "KP")
     assert result.status is IdentityStatus.RESOLVED
-    assert result.canonical == "Kazneporium Ketternopappux"
+    assert result.canonical == "Knazreponnium Ketternoppapux"
 
     confusions = {
         n for c in result.known_confusions if c.kind is ConfusionKind.DISTINCT

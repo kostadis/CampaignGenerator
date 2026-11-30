@@ -106,3 +106,30 @@ def test_save_and_load_roundtrip(env):
     root, plan = env
     c, path = cs.run_census(root, plan)
     assert path.is_file() and cs.load_census(root, plan.plan_id) == c
+
+
+def test_known_unpublished_prose_mention_is_deferred_for_gm_review(env):
+    from pipelines.summary_native.delta.npc_update import select_members
+
+    root, _ = env
+    registry = root / "docs/entity_registry.yaml"
+    registry.write_text(registry.read_text() + "  - name: Harrow Reed\n    type: npc\n")
+    source = root / "docs/summaries/003-the-new-fire.md"
+    source.write_text(source.read_text().replace(
+        "Envoy Sella Marr mentioned", "Harrow Reed waited at the gate. Envoy Sella Marr mentioned"
+    ))
+    plan = make_plan(root)
+    report, _ = cs.run_census(root, plan)
+    entry = report.by_subject()["Harrow Reed"]
+    assert entry.disposition == "deferred"
+    assert entry.needs_review and entry.evidence
+    assert entry.reasons == ["mentioned_without_entry_or_publication"]
+    assert report.by_subject()["Old Marrow Pike"].disposition == "unresolved"
+    assert "Harrow Reed" not in {item.subject for item in select_members(report)}
+
+    from pipelines.summary_native.delta.receipt import build_receipt
+    from pipelines.summary_native.delta.run import RunState
+
+    receipt = build_receipt(root, plan, RunState(run_id="test", plan_ref=plan.plan_id))
+    assert receipt.inherited_coverage_and_gaps["deferred"] == ["Harrow Reed"]
+    assert receipt.inherited_coverage_and_gaps["unresolved"] == ["Old Marrow Pike"]

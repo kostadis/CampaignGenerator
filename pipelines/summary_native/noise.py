@@ -230,6 +230,7 @@ _LEADING_LIST_BEFORE_RE = re.compile(r"^\s*(?:[-*]\s+)?$")
 # (a false positive for the GM to see, never a silent pass). The closing paren is required, so "(004 gold)"
 # is not a label.
 _PAREN_CHAPTER_RE = re.compile(r"\(\s*0\d{2}(?:\s*[,–—-]\s*0\d{2})*\s*\)")
+_PADDED_CHAPTER_RANGE_RE = re.compile(r"(?<![\w,])0\d{2}\s*[–—-]\s*0\d{2}(?![\w,])")
 
 
 def parse_spelled_cardinal(text: str) -> int | None:
@@ -319,7 +320,8 @@ def tokens(claim: str, cited_chapters=()) -> list[Token]:
         for phrase in _idioms(ORDINAL_IDIOMS_PATH)
         for m in re.finditer(rf"(?<![\w-]){re.escape(phrase)}(?!\w)", low)
     ]
-    paren_spans = [(m.start(), m.end()) for m in _PAREN_CHAPTER_RE.finditer(claim)]
+    chapter_spans = [match.span() for pattern in (_PAREN_CHAPTER_RE, _PADDED_CHAPTER_RANGE_RE)
+                     for match in pattern.finditer(claim)]
     out: list[Token] = []
     for m in _TOKEN_RE.finditer(claim):
         group = m.lastgroup
@@ -347,7 +349,7 @@ def tokens(claim: str, cited_chapters=()) -> list[Token]:
         label = scene_label or (numeric and (
             _LABEL_BEFORE_RE.search(before) is not None
             or (group == "digits" and len(surface) == 3
-                and any(s <= span[0] and span[1] <= e for s, e in paren_spans))
+                and any(s <= span[0] and span[1] <= e for s, e in chapter_spans))
             or (group == "digits" and _LEADING_LIST_BEFORE_RE.match(before) is not None
                 and len(after) == 2 and after[0] in ".)" and after[1].isspace())
         ))
@@ -487,13 +489,15 @@ def analyse_numbers(draft_text: str, evidence) -> NumberAnalysis:
                 [t for t in tokens(occ[0].text) if not t.label] if len(occ) == 1 else None)
         return token_cache[cit]
 
+    line_citations = [_valid_citations(line) for line in draft_text.splitlines()]
     for sc in sentence_claims(draft_text):
         if not sc.citations:
             uncited += 1
             continue
-        scenes = tuple(scene_name(c) for c in sc.citations)
+        all_citations = line_citations[sc.line - 1]
+        scenes = tuple(scene_name(c) for c in all_citations)
         resolvable = []
-        for cit in sc.citations:
+        for cit in all_citations:
             if evidence_tokens(cit) is None:
                 if scene_name(cit) not in unresolved:
                     unresolved.append(scene_name(cit))
@@ -529,7 +533,7 @@ def analyse_numbers(draft_text: str, evidence) -> NumberAnalysis:
                 hit = next((e for e in evidence_tokens(cit) if token_key(e) == key), None)
                 hits.append((cit, hit))
             matched = [(c, h) for c, h in hits if h is not None]
-            if len(matched) == len(hits):
+            if len(matched) == len(hits) and any(c in sc.citations for c, _ in matched):
                 normalised = next(
                     (h for _c, h in matched
                      if (tok.spelled or h.spelled) and tok.surface.casefold() != h.surface.casefold()),
@@ -553,7 +557,7 @@ def analyse_numbers(draft_text: str, evidence) -> NumberAnalysis:
             listed = ", ".join(f'"{t.surface}"' for t in unsupported)
             finding = Finding(
                 code, sc.line, sc.sentence,
-                f"draft says {listed}; no scene this sentence cites contains it "
+                f"draft says {listed}; no scene cited on this line contains it "
                 f"(cited: {', '.join(scenes)})")
             findings.append(finding)
             infos[finding] = FindingInfo(
@@ -590,6 +594,11 @@ def is_not_established(sentence: str) -> str | None:
         if m:
             return m.group(0)
     return None
+
+
+_STATUS_NEGATION_BEFORE_RE = re.compile(
+    r"\b(?:(?:not|never)(?: (?:confirmed|found|known|seen|reported|proven)(?: to be| as)?)?"
+    r"|neither(?:\s+\w+\s+nor)?)\s+$", re.IGNORECASE)
 
 
 _CLAUSE_BREAK_RE = re.compile(r";|\s[—–]\s|,?\s+but\s|,\s*however\b|,\s*yet\s", re.IGNORECASE)
@@ -652,6 +661,9 @@ def classify_status(draft_text: str, sections: dict, evidence):
                     examined += 1
                     a, b = next(((x, y) for x, y in clauses if x <= m.start() < max(y, x + 1)), (0, len(sentence)))
                     phrase = is_not_established(sentence[a:b])
+                    explicit_negation = _STATUS_NEGATION_BEFORE_RE.search(sentence[a:m.start()])
+                    if phrase is None and explicit_negation:
+                        phrase = explicit_negation.group(0).strip()
                     if phrase is not None:
                         noise_counts["negated-status"] += 1
                         records.append(NoiseRecord("status", "negated-status", lineno, w, sentence, scenes, phrase))

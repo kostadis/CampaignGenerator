@@ -210,3 +210,24 @@ def test_declared_pronouns_round_trip(tmp_path):
     assert roster.characters[0].pronouns == "he/him"
     save_party_config(path, roster)
     assert load_party_config(path).characters[0].pronouns == "he/him"
+
+
+@pytest.mark.parametrize("value", ["No", "0", '""'])
+def test_invalid_sheet_alias_does_not_disappear(tmp_path, value):
+    path = tmp_path / "party.yaml"
+    path.write_text(f"characters:\n- name: Soma\n  sheet: Soma.md\n  sheet_name: {value}\n")
+    with pytest.raises(ValueError, match="sheet_name"):
+        load_party_config(path)
+
+
+def test_sheet_alias_cannot_collide_with_another_roster_name(tmp_path):
+    path = tmp_path / "party.yaml"
+    path.write_text("""characters:
+- name: Daein
+  sheet: Daein.md
+  sheet_name: Daien
+- name: DAIEN
+  sheet: DAIEN.md
+""")
+    with pytest.raises(ValueError, match="sheet_name.*DAIEN"):
+        load_party_config(path)

@@ -146,6 +146,7 @@ class MapResult:
     typography: list[str] = field(default_factory=list)  # kept quotes that needed folding
     advisories: list[str] = field(default_factory=list)  # kept, but worth a look
     quote_report: npc_check.QuoteReport = field(default_factory=npc_check.QuoteReport)
+    missing: list[str] = field(default_factory=list)
 
     def counts(self) -> dict:
         dropped = {k: sum(1 for d in self.drops if d.section == k) for k in ("history", "quotes", "arc")}
@@ -155,6 +156,7 @@ class MapResult:
             "typography_normalised": len(self.typography),
             "quotes_by_source": dict(sorted(self.quote_report.by_source.items())),
             "drop_reasons": _reason_counts(self.drops),
+            **({"missing_sections": self.missing} if self.missing else {}),
         }
 
 
@@ -203,10 +205,13 @@ def check_map(raw: str, index: npc_check.EvidenceIndex, n_manual: int = 0) -> Ma
     """Check one map call's output against that chunk's evidence; drop what fails, log why."""
     res = MapResult()
     secs = npc_check.parse_sections(raw)
+    res.missing = [heading for heading in schema.MAP_SECTIONS if heading not in secs]
     for key, heading, bucket in (("history", HISTORY, res.history), ("arc", ARC, res.arc)):
         first, lines = secs.get(heading, (0, []))
         for b in npc_check.bullets(lines, first):
             text = b.text
+            if text.strip() == "- (none)":
+                continue
             why = _citation_problem(text, index, n_manual)
             if why:
                 res.drops.append(Drop(key, why, text))
@@ -303,6 +308,8 @@ def render_drops_md(npc: str, per_chunk: list[tuple[str, MapResult]]) -> str:
     for rng, r in per_chunk:
         lines += ["", f"## Chunk {rng}"]
         c = r.counts()
+        if r.missing:
+            lines.append(f"Missing sections: {', '.join(r.missing)}")
         lines.append(f"kept {c['kept']}, dropped {c['dropped']}, typography-normalised {c['typography_normalised']}")
         for d in r.drops:
             lines.append(f"- [{d.section}] {d.reason}: {d.text.replace(chr(10), ' // ')}")

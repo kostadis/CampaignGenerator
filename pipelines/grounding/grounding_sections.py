@@ -15,7 +15,7 @@ Section map (per the GM granularity ruling on the #213 anchor):
   campaign_state  recent_events (event spine window — deterministic)
                   party (copy of docs/party.md)
   planning        threads (thread registry render — deterministic)
-                  notes (copy of docs/planning_notes.md, optional)
+                  notes (copy of selected Planning notes, optional)
 
 Incremental principle: updates flow THROUGH THE STATE LAYER (dossiers, the
 event spine, the thread registry), never by patching prose. A section is
@@ -53,6 +53,7 @@ from pathlib import Path
 
 from campaignlib.constants import config_path
 from campaignlib.projection_config import (
+    PLANNING_NOTE_FIELDS,
     PROJECTION_CONFIG_FILENAME,
     load_projection_config,
 )
@@ -85,15 +86,8 @@ class Section:
 # other three are `inputs` (produced elsewhere, declared here per FR-003).
 _SOURCE_FIELD: dict[str, tuple[str, str]] = {
     "party": ("inputs", "party"),
-    "planning_notes": ("inputs", "planning_notes"),
-    "speculations": ("inputs", "speculations"),
     "thread_proposals": ("stores", "thread_proposals"),
 }
-
-
-def _source_path(sec: Section, cfg) -> Path:
-    group, attr = _SOURCE_FIELD[sec.source]
-    return Path(getattr(getattr(cfg, group), attr))
 
 
 SPECS: dict[str, list[Section]] = {
@@ -145,6 +139,8 @@ def section_inputs(sec: Section, args) -> list[Path]:
         return [args.events_store]
     if sec.mode == "threads":
         return [args.thread_registry_path]
+    if sec.source in PLANNING_NOTE_FIELDS:
+        return args.planning_note_paths.get(sec.source, [])
     if sec.mode in ("copy", "emerging"):
         return [args.source_paths[sec.source]]
     if sec.mode == "npc_outlook":
@@ -158,6 +154,30 @@ def section_inputs(sec: Section, args) -> list[Path]:
         # that could silently diverge (US3, FR-009).
         return lists + [args.events_store] if lists else []
     raise ValueError(sec.mode)
+
+
+def _note_path(path: Path, args, sec: Section) -> Path | None:
+    resolved = path.resolve()
+    if sec.source in args.explicit_note_sets and not resolved.is_relative_to(Path.cwd()):
+        return None
+    return resolved if resolved.is_file() else None
+
+
+def _read_note(path: Path, args, sec: Section) -> bytes:
+    resolved = _note_path(path, args, sec)
+    if resolved is None:
+        raise SystemExit(f"error: section {sec.name!r} input missing: {[str(path)]}")
+    return resolved.read_bytes()
+
+
+def _section_sha(sec: Section, args, inputs: list[Path], extra: str = "") -> str:
+    if sec.source not in PLANNING_NOTE_FIELDS:
+        return inputs_sha(inputs, extra)
+    digest = hashlib.sha256()
+    for path in inputs:
+        digest.update(str(path).encode())
+        digest.update(_read_note(path, args, sec))
+    return digest.hexdigest()[:16]
 
 
 def resolve_dossiers_dir(cfg, explicit: str | None) -> tuple[str, str]:
@@ -242,11 +262,16 @@ def render_threads(sec: Section, args) -> str:
     return "\n".join(lines)
 
 
-def render_copy(sec: Section, args) -> str:
-    src = args.source_paths[sec.source]
+def render_copy(sec: Section, args, inputs: list[Path]) -> str:
     from campaignlib.config import load_file
 
-    return load_file(str(src), Path.cwd()).strip()
+    if sec.source in PLANNING_NOTE_FIELDS:
+        parts = []
+        for path in inputs:
+            body = _read_note(path, args, sec).decode("utf-8").strip()
+            parts.append(f"### Source: `{path.as_posix()}`\n\n{body}")
+        return "\n\n".join(parts)
+    return load_file(str(inputs[0]), Path.cwd()).strip()
 
 
 def render_emerging(sec: Section, args) -> str:
@@ -482,7 +507,7 @@ def build_section(sec: Section, args, section_file: Path, sha: str,
     elif sec.mode == "tracking":
         body = render_tracking(sec, args, inputs)
     else:
-        body = render_copy(sec, args)
+        body = render_copy(sec, args, inputs)
     section_file.parent.mkdir(parents=True, exist_ok=True)
     section_file.write_text(stamp + body.strip() + "\n", encoding="utf-8")
 
@@ -536,13 +561,18 @@ def section_row(sec: Section, args, cfg, sections_dir: Path, doc: str) -> dict:
         }
 
     inputs = section_inputs(sec, args)
-    missing = [p for p in inputs if not p.exists()]
-    if missing and sec.optional:
+    if sec.source in PLANNING_NOTE_FIELDS:
+        missing = [p for p in inputs if _note_path(p, args, sec) is None]
+    else:
+        missing = [p for p in inputs if not p.exists()]
+    if missing and sec.source in PLANNING_NOTE_FIELDS:
+        state = "no-input"
+    elif sec.optional and (missing or (sec.source in PLANNING_NOTE_FIELDS and not inputs)):
         state = "optional"
     elif missing:
         state = "no-input"
     else:
-        sha = inputs_sha(inputs)
+        sha = _section_sha(sec, args, inputs)
         state = ("fresh" if current_stamp(f) == sha
                  else "stale" if f.exists() else "unbuilt")
     provenance = ({"dossier_set": args.dossiers_source, "importance_list": None}
@@ -606,6 +636,12 @@ def assemble(doc: str, sections: list[Section], out: Path, sections_dir: Path,
     omitted: list[tuple[str, str]] = []
     for sec in sections:
         f = sections_dir / doc / f"{sec.name}.md"
+        if sec.source in PLANNING_NOTE_FIELDS:
+            inputs = section_inputs(sec, args)
+            if not inputs or current_stamp(f) != _section_sha(sec, args, inputs):
+                omitted.append((sec.name, "selected notes need rebuilding" if inputs
+                                else "optional, no input"))
+                continue
         if f.exists():
             rendered.append(f.read_text(encoding="utf-8").strip())
             continue
@@ -741,6 +777,13 @@ def main():
     # resolves SPECS' symbolic `source` keys (see _SOURCE_FIELD above),
     # which is why SPECS itself can stay declarative Python (FR-014) while
     # the paths it names still come from config.
+    args.explicit_note_sets = {
+        key for key in PLANNING_NOTE_FIELDS if isinstance(getattr(cfg.inputs, key), list)
+    }
+    args.planning_note_paths = {
+        key: [Path(value) for value in paths]
+        for key, paths in cfg.inputs.note_paths.items()
+    }
     args.events_store = Path(cfg.stores.events)
     args.thread_registry_path = Path(cfg.stores.thread_registry)
     args.tracking_glob = cfg.stores.tracking
@@ -819,6 +862,14 @@ def main():
     if uses_dossiers:
         print(f"dossiers: {dossiers_dir} ({dossiers_source})")
 
+    if args.doc == "planning":
+        for sec in SPECS["planning"] if not args.no_assemble else sections:
+            if sec.source not in PLANNING_NOTE_FIELDS:
+                continue
+            missing = [str(path) for path in section_inputs(sec, args) if _note_path(path, args, sec) is None]
+            if missing:
+                raise SystemExit(f"error: section {sec.name!r} input missing: {missing}")
+
     rebuilt, skipped = [], []
     for sec in sections:
         f = sections_dir / args.doc / f"{sec.name}.md"
@@ -835,6 +886,9 @@ def main():
             skipped += sk
             continue
         inputs = section_inputs(sec, args)
+        if sec.source in PLANNING_NOTE_FIELDS and not inputs:
+            skipped.append(f"{sec.name} (optional, no input)")
+            continue
         if sec.mode == "tracking" and not inputs:
             skipped.append(f"{sec.name} (no tracking lists)")
             continue
@@ -855,7 +909,7 @@ def main():
                 continue
             raise SystemExit(f"error: section {sec.name!r} input missing: "
                              f"{[str(p) for p in inputs if not p.exists()]}")
-        sha = inputs_sha(inputs, extra=str(args.window or ""))
+        sha = _section_sha(sec, args, inputs, extra=str(args.window or ""))
         if not args.force and current_stamp(f) == sha:
             skipped.append(f"{sec.name} (fresh)")
             continue

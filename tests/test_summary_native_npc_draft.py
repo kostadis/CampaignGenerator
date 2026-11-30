@@ -80,7 +80,7 @@ def test_default_is_all_global_npcs_with_exclusions_recorded(linked, fake):
     reasons = {e["stem"]: e["reason"] for e in sel["excluded"]}
     assert reasons == {
         "npc_kaelis": "registry scope chapter-3: local (deferred to the local-NPC feature)",
-        "npc_mantol": "not in registry",
+        "npc_mantol": "registered as location",
         "npc_quaggoth": "not in registry",
         "npc_thorin": "player character (players.yaml)",
     }

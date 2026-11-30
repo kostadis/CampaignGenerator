@@ -110,6 +110,7 @@ class _Outcome:
     checked: notes.CheckedChunk | None = None
     error: str | None = None
     missing: list[str] = field(default_factory=list)  # outline sections the output never wrote (#515)
+    rejected: notes.CheckedChunk | None = None
 
 
 def _dumps(obj) -> str:
@@ -145,7 +146,8 @@ def _range_cache(range_dir: Path) -> dict[str, list[Path]]:
     return found
 
 
-def _read_cached(nd: Path, plan: _Plan, shared: dict[str, list[Path]] | None = None) -> notes.CheckedChunk | None:
+def _read_cached(nd: Path, plan: _Plan, shared: dict[str, list[Path]] | None = None,
+                 *, write_dir: Path | None = None) -> notes.CheckedChunk | None:
     """Reuse an exact content-key match, re-checking raw output with today's checker.
 
     Prefer this range. A sibling hit is copied into this range's notes so it is self-contained;
@@ -167,12 +169,15 @@ def _read_cached(nd: Path, plan: _Plan, shared: dict[str, list[Path]] | None = N
         except (OSError, ValueError):
             continue
         cc = notes.check_chunk(raw, plan.chunk, plan.chapters)
+        if cc.citation_failure():
+            continue
         if cc.missing:
             if path == local:
                 incomplete = cc
             continue
-        _write_if_changed(nd / f"{plan.stem}.out.md", raw)
-        _write_checked(nd, plan, cc)
+        destination = write_dir if write_dir is not None else nd
+        _write_if_changed(destination / f"{plan.stem}.out.md", raw)
+        _write_checked(destination, plan, cc)
         return cc
     return incomplete
 
@@ -208,23 +213,31 @@ def _extract_one(client, plan: _Plan, nd: Path, args, endpoint: str) -> _Outcome
 
     The call is retried once, and an output that lacks an outline section counts as a failed call
     (#515): retried once, then a failed chunk with no ``checked.json``. The raw output stays on disk."""
-    missing: list[str] = []
+    user = plan.user
+    citation_failure = None
     for attempt in (1, 2):
         t0 = time.monotonic()
         try:
-            raw = render_part(client, plan.system, plan.user, args.model, args.max_tokens)
-        except Exception:
-            # ``stream_api`` has already exhausted its own transport policy.
-            # Scheduler decides whether a different endpoint may serve it.
+            raw = render_part(client, plan.system, user, args.model, args.max_tokens)
+        except Exception as exc:
+            if citation_failure:
+                (nd / f"{plan.stem}.checked.json").unlink(missing_ok=True)
+                return _Outcome("failed", time.monotonic() - t0, endpoint,
+                                error=f"{citation_failure}; retry failed: {exc}", rejected=cc)
+            # The scheduler may fail over after a transport failure.
             raise
         secs = time.monotonic() - t0
         atomic_write_text(nd / f"{plan.stem}.out.md", raw)
         cc = notes.check_chunk(raw, plan.chunk, plan.chapters)
-        if cc.missing:
-            missing = cc.missing
+        citation_failure = cc.citation_failure()
+        if cc.missing or citation_failure:
             if attempt == 2:
-                (nd / f"{plan.stem}.checked.json").unlink(missing_ok=True)  # never leave an older result standing
-                return _Outcome("failed", secs, endpoint, None, _missing_error(cc.missing), cc.missing)
+                (nd / f"{plan.stem}.checked.json").unlink(missing_ok=True)
+                error = _missing_error(cc.missing) if cc.missing else citation_failure
+                return _Outcome("failed", secs, endpoint, error=error, missing=cc.missing, rejected=cc)
+            if citation_failure:
+                user = (plan.user + "\nRetry: the previous output lacked citations on at least half "
+                        "of its bullets. Include the required chapter citations on every note.\n")
             continue
         _write_checked(nd, plan, cc)
         return _Outcome("extracted", secs, endpoint, cc)
@@ -430,6 +443,13 @@ def run_extract(
         )
         plans.append(_Plan(k, chunk, rng, system, user, key, notes.chunk_stem(k, rng)))
 
+    rechunk = getattr(args, "rechunk", None)
+    if rechunk is not None:
+        if args.force:
+            return _refuse("use --rechunk or --force")
+        if not any(rechunk in p.numbers for p in plans):
+            return _refuse(f"--rechunk {rechunk:03d} is outside the extracted chapters")
+
     started = now()
     run_dir = runs.new_run_dir(freshness.audience_state_dir(range_dir, audience) / "runs", runs.run_stamp(started))
     created_run_dir = run_dir
@@ -471,6 +491,7 @@ def run_extract(
                         if resolution is not None else {"value": parallel, "source": "explicit"}),
         "dump_only": bool(args.dump_only),
         "force": bool(args.force),
+        **({"rechunk": rechunk} if rechunk is not None else {}),
         "audience": audience,
         "inputs": {
             **facts,
@@ -524,11 +545,14 @@ def run_extract(
     todo: list[_Plan] = []
     incomplete_cached: list[_Plan] = []
     for p in plans:
-        cc = None if args.force else _read_cached(published_nd, p, shared)
+        selected = rechunk is None or rechunk in p.numbers
+        bypass_cache = args.force or (rechunk is not None and selected)
+        cc = None if bypass_cache else _read_cached(published_nd, p, shared, write_dir=nd)
         if cc is not None and cc.missing:
             # Reported from the raw output with no model call. Its checked file is removed so the next
             # run extracts this chunk alone, as it does a chunk whose call failed.
-            (published_nd / f"{p.stem}.checked.json").unlink(missing_ok=True)
+            if not staging:
+                (published_nd / f"{p.stem}.checked.json").unlink(missing_ok=True)
             if getattr(args, "resume", None) is not None:
                 outcomes[p.index] = _Outcome("pending")
                 todo.append(p)
@@ -539,7 +563,8 @@ def run_extract(
             outcomes[p.index] = _Outcome("cached", checked=cc)
         else:
             outcomes[p.index] = _Outcome("pending")
-            todo.append(p)
+            if selected:
+                todo.append(p)
 
     n_total = len(plans)
 
@@ -614,23 +639,27 @@ def run_extract(
             current_manifest = None
         if current_manifest != args.authority_manifest:
             # Prompts and raw model output are derived from a source view that
-            # is no longer current.  Remove this attempt's checked artifacts
-            # before any state renderer can consume them.
+            # is no longer current. Leave the published notes untouched.
             record["authority_stale"] = True
             save_record(EXIT_REFUSED)
             return _refuse("authority inputs changed during extraction; rerun extract")
 
+    # A failed replacement invalidates the old checked result only after the
+    # authority recheck. The old raw response alone cannot satisfy the cache.
+    for plan in plans:
+        if outcomes[plan.index].status == "failed":
+            (published_nd / f"{plan.stem}.checked.json").unlink(missing_ok=True)
+
     if staging:
-        # Publish only the staged files this run created.  Cached chunks
-        # already belong to a compatible current manifest and stay in place.
+        # Publish validated staged files, including rechecked cache hits.
         published_nd.mkdir(parents=True, exist_ok=True)
         for plan in plans:
-            if outcomes[plan.index].status != "extracted":
+            if outcomes[plan.index].checked is None:
                 continue
             for suffix in ("user.md", "out.md", "checked.json"):
                 staged = nd / f"{plan.stem}.{suffix}"
                 if staged.is_file():
-                    atomic_write_text(published_nd / staged.name, staged.read_text(encoding="utf-8"))
+                    _write_if_changed(published_nd / staged.name, staged.read_text(encoding="utf-8"))
         nd = published_nd
 
     results = _finish(nd, plans, outcomes, args, backend, settings, absent, facts, since, until, record)
@@ -649,6 +678,12 @@ def run_extract(
     outliers = notes.outlier_chunks(results)
     if outliers:
         print("outlier chunks (possible runaway call): " + ", ".join(outliers))
+    gaps = record["gaps"]
+    print(f"gaps: {len(gaps)} of {n_total} chunks" +
+          (" — " + "; ".join(f"{chunk} {', '.join(found)}" for chunk, found in gaps.items()) if gaps else ""))
+    empty_concluded = [c.chunk for c in results if not c.kept("concluded")]
+    if empty_concluded:
+        print("Concluded empty (allowed): " + ", ".join(empty_concluded))
     if absent:
         print(f"note: chapters absent from the range: {', '.join(str(n) for n in absent)}")
     code = 0
@@ -656,11 +691,14 @@ def run_extract(
         called = [p for p in failed if p not in incomplete_cached]
         names = ", ".join(p.chapters for p in called)
         for p in called:
-            if outcomes[p.index].missing:
-                print(f"chunk {p.chapters}: {outcomes[p.index].error}", file=sys.stderr)
+            o = outcomes[p.index]
+            if o.missing or o.rejected is not None:
+                print(f"chunk {p.chapters}: {o.error}. Rerun with "
+                      f"summary_native extract --since {since} --until {until} --rechunk {p.numbers[0]:03d} "
+                      "and the same extraction settings.", file=sys.stderr)
         # exit 4 means the backend could not be reached; a model that answered, incompletely, reached it
         # (a chunk found incomplete in the cache made no call, so it says nothing about the backend)
-        if called and not n_new and not n_cached and not any(outcomes[p.index].missing for p in called):
+        if called and not n_new and not n_cached and not any(outcomes[p.index].rejected for p in called):
             print(
                 f"Error: no chunk could be extracted: the backend could not be reached or rejected every call "
                 f"(see {schema.display_path(run_dir / 'record.json', root)})",
@@ -670,8 +708,8 @@ def run_extract(
         else:
             what = []
             if called:
-                what.append(f"{len(called)} chunk(s) failed (a call that failed twice, or an output missing "
-                            f"outline sections, retried once): {names}")
+                what.append(f"{len(called)} chunk(s) failed (a call that failed twice, or an output failed "
+                            f"content checks, retried once): {names}")
             if incomplete_cached:
                 what.append(f"{len(incomplete_cached)} cached chunk(s) found incomplete, not called: "
                             + ", ".join(p.chapters for p in incomplete_cached))
@@ -681,6 +719,11 @@ def run_extract(
                 file=sys.stderr,
             )
             code = EXIT_INCOMPLETE
+    pending = [p.chapters for p in plans if outcomes[p.index].status == "pending"]
+    if pending:
+        print(f"Error: unchecked chunks remain: {', '.join(pending)}. Rerun extract for the full range.",
+              file=sys.stderr)
+        code = EXIT_INCOMPLETE
     save_record(code)
     return code
 
@@ -730,6 +773,21 @@ def _finish(nd, plans, outcomes, args, backend, settings, absent, facts, since, 
         if _CHUNK_FILE_RE.match(f.name) and f.name not in keep:
             f.unlink()
     incomplete = [(p.chapters, outcomes[p.index].missing) for p in plans if outcomes[p.index].missing]
-    _write_if_changed(nd / "drops.md", notes.render_drops_md(results, incomplete))
+    gaps: dict[str, list[str]] = {}
+    citation_failures: dict[str, str] = {}
+    outliers = set(notes.outlier_chunks(results))
+    for p in plans:
+        o = outcomes[p.index]
+        candidate = o.checked or o.rejected
+        found = candidate.gaps(p.chunk) if candidate is not None else []
+        if p.chapters in outliers:
+            found.append("drop-count outlier")
+        if found:
+            gaps[p.chapters] = found
+        if o.rejected is not None and o.rejected.citation_failure():
+            citation_failures[p.chapters] = o.error
+    record["gaps"] = gaps
+    _write_if_changed(nd / "drops.md", notes.render_drops_md(
+        results, incomplete, gaps=gaps, citation_failures=citation_failures))
     _write_if_changed(nd / freshness.NOTES_MANIFEST, _dumps(manifest))
     return results

@@ -11,7 +11,7 @@
  * never assumed (FR-019).
  */
 import { ref, computed, watch, onMounted } from 'vue'
-import { apiFetch } from '../../api/client'
+import { apiFetch, apiPut } from '../../api/client'
 import RunPanel from '../../components/shared/RunPanel.vue'
 
 interface Provenance {
@@ -46,27 +46,114 @@ const loading = ref(false)
 const loadError = ref('')
 const selected = ref<Set<string>>(new Set())
 const force = ref(false)
+let sectionRequest = 0
+
+const corpusFiles = ref<string[]>([])
+const corpus = ref<string[]>([])
+const corpusLoading = ref(false)
+const corpusError = ref('')
+const corpusParams = computed(() => ({ corpus: corpus.value, exact: true }))
+
+type NoteRole = 'planning_notes' | 'speculations' | ''
+interface NoteChoices {
+  files: string[]
+  planning_notes: string[]
+  speculations: string[]
+}
+const noteFiles = ref<string[]>([])
+const savedNotes = ref<Record<string, NoteRole>>({})
+const noteRoles = ref<Record<string, NoteRole>>({})
+const notesBusy = ref(false)
+const notesError = ref('')
+const notesReady = ref(false)
+const notesDirty = computed(() => noteFiles.value.some(path => noteRoles.value[path] !== savedNotes.value[path]))
+
+async function loadCorpus() {
+  corpusLoading.value = true
+  corpusError.value = ''
+  try {
+    const response = await apiFetch<{ files: string[] }>('/api/ensemble/corpus')
+    // Retain explicitly selected entries that vanished, so the intended scope
+    // remains visible and a retry cannot silently broaden it.
+    corpusFiles.value = response.files
+  } catch (error) {
+    corpusError.value = error instanceof Error ? error.message : String(error)
+  } finally {
+    corpusLoading.value = false
+  }
+}
+
+async function loadNotes() {
+  notesBusy.value = true
+  notesError.value = ''
+  notesReady.value = false
+  try {
+    const response = await apiFetch<NoteChoices>('/api/projections/planning-notes')
+    noteFiles.value = [...new Set([...response.files, ...response.planning_notes, ...response.speculations])].sort()
+    const roles: Record<string, NoteRole> = Object.fromEntries(noteFiles.value.map(path => [path, '']))
+    for (const path of response.planning_notes) roles[path] = 'planning_notes'
+    for (const path of response.speculations) roles[path] = 'speculations'
+    savedNotes.value = roles
+    noteRoles.value = { ...roles }
+    notesReady.value = true
+  } catch (error) {
+    notesError.value = error instanceof Error ? error.message : String(error)
+  } finally {
+    notesBusy.value = false
+  }
+}
+
+async function saveNotes() {
+  notesBusy.value = true
+  notesError.value = ''
+  try {
+    const inputs: Partial<Record<Exclude<NoteRole, ''>, string[]>> = {}
+    for (const role of ['planning_notes', 'speculations'] as const) {
+      const previous = noteFiles.value.filter(path => savedNotes.value[path] === role)
+      const next = noteFiles.value.filter(path => noteRoles.value[path] === role)
+      if (previous.length !== next.length || previous.some((path, index) => path !== next[index])) {
+        inputs[role] = next
+      }
+    }
+    await apiPut('/api/projections/config', { inputs })
+    savedNotes.value = { ...noteRoles.value }
+    await loadSections()
+  } catch (error) {
+    notesError.value = error instanceof Error ? error.message : String(error)
+  } finally {
+    notesBusy.value = false
+  }
+}
 
 async function loadSections() {
+  const request = ++sectionRequest
   loading.value = true
   loadError.value = ''
   try {
     const body = await apiFetch<{ doc: string; sections: SectionRow[] }>(
       `/api/projections/sections?doc=${encodeURIComponent(doc.value)}`,
     )
-    sections.value = body.sections || []
+    if (request === sectionRequest) sections.value = body.sections || []
   } catch (e: any) {
-    loadError.value = e?.message || 'Failed to load sections'
-    sections.value = []
+    if (request === sectionRequest) {
+      loadError.value = e?.message || 'Failed to load sections'
+      sections.value = []
+    }
   } finally {
     // Selection resets on every reload — never carries a pick from a
     // section set that may no longer match what's on screen.
-    selected.value = new Set()
-    loading.value = false
+    if (request === sectionRequest) {
+      selected.value = new Set()
+      loading.value = false
+    }
   }
 }
 
+const missingRequired = computed(() => sections.value.filter(s => s.state === 'no-input'))
+const buildable = computed(() => sections.value.filter(s => s.state !== 'no-input'))
+
 function toggle(name: string) {
+  if (!buildable.value.some(s => s.name === name)) return
   const next = new Set(selected.value)
   if (next.has(name)) next.delete(name)
   else next.add(name)
@@ -74,7 +161,7 @@ function toggle(name: string) {
 }
 
 const allSelected = computed(
-  () => sections.value.length > 0 && sections.value.every((s) => selected.value.has(s.name)),
+  () => buildable.value.length > 0 && buildable.value.every((s) => selected.value.has(s.name)),
 )
 
 function toggleAll() {
@@ -82,39 +169,30 @@ function toggleAll() {
   // operator makes here, never an implicit default for an empty pick.
   selected.value = allSelected.value
     ? new Set()
-    : new Set(sections.value.map((s) => s.name))
+    : new Set(buildable.value.map((s) => s.name))
 }
 
 const selectedNames = computed(() => Array.from(selected.value))
-const canRun = computed(() => selectedNames.value.length > 0)
+const canRun = computed(() =>
+  !loading.value && !loadError.value && missingRequired.value.length === 0
+  && selectedNames.value.length > 0
+  && (doc.value !== 'planning' || (notesReady.value && !notesBusy.value && !notesDirty.value)),
+)
 
 const runParams = computed(() => ({
   doc: doc.value,
   sections: selectedNames.value,
   force: force.value,
+  preflight: true,
 }))
 
-/** Sections that were selected for the failed build and have no input file.
- *  Captured at failure time so the explanation survives the reload below. */
-const blockedByMissingInput = ref<SectionRow[]>([])
+function onBuildDone() {
+  loadSections()
+}
 
-function onBuildDone(rc: number) {
-  if (rc === 0) {
-    blockedByMissingInput.value = []
-    loadSections()
-    return
-  }
-  // T057 / FR-026 — `assemble()` refuses to write ANY draft while a REQUIRED
-  // section's file is missing, and its stderr names a bare path. On its own
-  // that is the #337 dead end: a filename the GM has no way to act on. The
-  // raw output stays (it is the engine's own words); this adds which section
-  // is responsible and, for `threads`, where to go and fix it.
-  // NOT scoped to the selection. `grounding_sections.py` assembles over
-  // SPECS[doc] — the doc's FULL section list — regardless of `--sections`, so
-  // a build of only `spine` still dies on a missing required `threads` file.
-  // Filtering to the selected sections produced an empty box in exactly the
-  // #337 case this exists to explain (review finding, 2026-08-27).
-  blockedByMissingInput.value = sections.value.filter((s) => s.state === 'no-input')
+function onSpineDone(rc: number) {
+  if (rc === 0) loadSections()
+  else loadCorpus()
 }
 
 const STATE_LABEL: Record<string, string> = {
@@ -130,8 +208,14 @@ function stateClass(state: string): string {
   return `state-${state}`
 }
 
-watch(doc, loadSections)
-onMounted(loadSections)
+function loadDocument() {
+  loadSections()
+  if (doc.value === 'planning') loadNotes()
+  if (doc.value === 'campaign_state') loadCorpus()
+}
+
+watch(doc, loadDocument)
+onMounted(loadDocument)
 </script>
 
 <template>
@@ -164,7 +248,7 @@ onMounted(loadSections)
           <thead>
             <tr>
               <th class="col-check">
-                <input type="checkbox" :checked="allSelected" @change="toggleAll" />
+                <input type="checkbox" :checked="allSelected" :disabled="!buildable.length" aria-label="Select all available sections" @change="toggleAll" />
               </th>
               <th>Section</th>
               <th>Mode</th>
@@ -176,7 +260,7 @@ onMounted(loadSections)
           <tbody>
             <tr v-for="s in sections" :key="s.name">
               <td class="col-check">
-                <input type="checkbox" :checked="selected.has(s.name)" @change="toggle(s.name)" />
+                <input type="checkbox" :checked="selected.has(s.name)" :disabled="s.state === 'no-input'" :aria-label="`Select ${s.name}`" @change="toggle(s.name)" />
               </td>
               <td class="mono">{{ s.name }}</td>
               <td class="mono muted">{{ s.mode }}</td>
@@ -221,6 +305,50 @@ onMounted(loadSections)
         </div>
       </div>
 
+      <div v-show="doc === 'campaign_state'" class="form-section">
+        <h3>Event spine</h3>
+        <p v-if="missingRequired.some(s => s.mode === 'spine')">
+          Campaign State needs the event spine before its sections can be built.
+        </p>
+        <p>Choose the merged chapters to update. Other chapters keep their existing events.</p>
+        <button class="btn-neutral btn-sm" :disabled="corpusLoading" @click="loadCorpus">Refresh chapters</button>
+        <p v-if="corpusError" class="error-box">{{ corpusError }}</p>
+        <p v-else-if="!corpusLoading && !corpusFiles.length">Create merged chapters in the Ensemble workflow first.</p>
+        <ul class="file-choices">
+          <li v-for="path in [...new Set([...corpusFiles, ...corpus])].sort()" :key="path">
+            <label><input v-model="corpus" type="checkbox" :value="path" /> <code>{{ path }}</code></label>
+            <span v-if="!corpusFiles.includes(path)" class="missing-tag">missing</span>
+          </li>
+        </ul>
+        <RunPanel
+          endpoint="/api/projections/run/recent-events"
+          :params="corpusParams"
+          :disabled="corpusLoading || !!corpusError || !corpus.length"
+          label="Build event spine"
+          @done="onSpineDone"
+        />
+      </div>
+
+      <div v-if="doc === 'planning'" class="form-section">
+        <h3>Planning note sources</h3>
+        <p>Assign existing Markdown files to a section, then save the selection before building.</p>
+        <p v-if="notesError" class="error-box">{{ notesError }}</p>
+        <p v-if="notesReady && !noteFiles.length">No Markdown files found under notes/.</p>
+        <ul class="file-choices">
+          <li v-for="path in noteFiles" :key="path">
+            <label class="note-choice">
+              <code>{{ path }}</code>
+              <select v-model="noteRoles[path]" :disabled="notesBusy" :aria-label="`Section for ${path}`">
+                <option value="">Excluded</option>
+                <option value="planning_notes">Planning Notes</option>
+                <option value="speculations">Thread Speculations</option>
+              </select>
+            </label>
+          </li>
+        </ul>
+        <button class="btn-neutral btn-sm" :disabled="notesBusy || !notesDirty" @click="saveNotes">Save note selection</button>
+      </div>
+
       <div class="form-section rebuild-row">
         <label class="checkbox-label">
           <input type="checkbox" v-model="force" />
@@ -239,25 +367,20 @@ onMounted(loadSections)
         @done="onBuildDone"
       />
 
-      <div v-if="blockedByMissingInput.length" class="blocked-box">
+      <div v-if="missingRequired.length" class="blocked-box">
         <p>
-          The build stopped because
-          {{ blockedByMissingInput.length === 1 ? 'a required section has' : 'required sections have' }}
-          no input file yet:
+          These inputs are required before rebuilding this document.
         </p>
         <ul>
-          <li v-for="s in blockedByMissingInput" :key="s.name">
+          <li v-for="s in missingRequired" :key="s.name">
             <strong>{{ s.name }}</strong>
             <span v-if="(s.missing || []).length"> — needs {{ (s.missing || []).join(', ') }}</span>
+            <span v-if="s.mode === 'spine'"> — use Build event spine above.</span>
             <RouterLink v-if="s.name === 'threads'" class="signpost" to="/grounding/threads">
               create it on the Threads page →
             </RouterLink>
           </li>
         </ul>
-        <p class="muted">
-          A required section with no file blocks the whole document, not just
-          its own part of it.
-        </p>
       </div>
     </div>
   </div>
@@ -275,6 +398,9 @@ onMounted(loadSections)
   border-bottom: 1px solid var(--bg-surface0);
 }
 .form-section:last-child { border-bottom: none; }
+.file-choices { list-style: none; padding: 0; max-height: 18rem; overflow: auto; }
+.file-choices li { padding: 4px 0; }
+.note-choice { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
 
 .doc-row { display: flex; align-items: flex-end; gap: 10px; }
 .field { flex: 1; max-width: 260px; }

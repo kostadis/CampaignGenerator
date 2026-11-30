@@ -30,6 +30,8 @@ On-disk contract::
       - [Topsy, Turvy]
     rejected_aliases:                # settled negatives; never re-propose (pairs or larger groups)
       - [Shoor, Stool]
+    not_entities:                    # explicit GM rulings on non-entity names
+      Derro Patrol: {reason: group, note: unnamed group}
 """
 
 from __future__ import annotations
@@ -44,6 +46,7 @@ import yaml
 from campaignlib.textproc import norm_subject
 
 VALID_TYPES = {"npc", "location", "faction", "item", "deity", "event", "concept"}
+NOT_ENTITY_REASONS = {"monster-type", "group", "role", "other"}
 VALID_PROVENANCE = {"module", "supplement", "on_the_fly", None}
 
 _CHAPTER_SCOPE_RE = re.compile(r"^chapter-\d+$")
@@ -79,6 +82,8 @@ class Registry:
     distinct: list[list[str]] = field(default_factory=list)
     rejected_aliases: list[list[str]] = field(default_factory=list)
     source_path: Path | None = None  # stashed for find_registry() callers
+
+    not_entities: dict[str, dict[str, str]] = field(default_factory=dict)
 
     # ── projections consumed by existing pipelines ──────────────────────
 
@@ -306,6 +311,22 @@ def validate(reg: Registry) -> None:
                 )
             owner[key] = idx
 
+    if not isinstance(reg.not_entities, dict):
+        raise ValueError("not_entities must be a mapping of names to rulings")
+    ruled: set[str] = set()
+    for name, ruling in reg.not_entities.items():
+        key = norm_subject(name) if isinstance(name, str) else ""
+        if not key or key in ruled:
+            raise ValueError(f"not_entities has a blank or duplicate name: {name!r}")
+        if key in owner:
+            raise ValueError(f"{name!r} is ruled not an entity and registered as {reg.entities[owner[key]].name!r}")
+        if (not isinstance(ruling, dict) or set(ruling) - {"reason", "note"}
+                or not isinstance(ruling.get("reason"), str)
+                or ruling["reason"] not in NOT_ENTITY_REASONS
+                or not isinstance(ruling.get("note", ""), str)):
+            raise ValueError(f"invalid not_entities ruling for {name!r}: {ruling!r}")
+        ruled.add(key)
+
     for pair in reg.distinct:
         if len(pair) != 2:
             raise ValueError(f"distinct pair must have exactly 2 members: {pair!r}")
@@ -384,6 +405,7 @@ def _load_registry_unlocked(path: Path) -> Registry:
         distinct=distinct,
         rejected_aliases=rejected_aliases,
         source_path=path,
+        not_entities=data.get("not_entities", {}),
     )
     validate(reg)
     return reg
@@ -479,6 +501,8 @@ def dump_registry(reg: Registry) -> str:
         data["distinct"] = [list(pair) for pair in reg.distinct]
     if reg.rejected_aliases:
         data["rejected_aliases"] = [list(pair) for pair in reg.rejected_aliases]
+    if reg.not_entities:
+        data["not_entities"] = reg.not_entities
     return yaml.safe_dump(data, sort_keys=False, allow_unicode=True, default_flow_style=False)
 
 

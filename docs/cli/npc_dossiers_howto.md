@@ -216,7 +216,8 @@ exclusion: player character (players.yaml)
 ```
 
 `global: true, exclusion: null` is what `npc-draft` selects. Other exclusions you
-may see: `not in registry`, `registry scope chapter-4: local` (a non-persistent
+may see: `not in registry` (awaits triage), `registered as <type>`,
+`ruled not an entity`, or `registry scope chapter-4: local` (a non-persistent
 registry scope is deferred to the local-NPC feature).
 
 ---
@@ -244,7 +245,11 @@ verifies the draft and composes the GM dossier.
 `--all` cannot be combined with a narrowing flag. Every run writes
 `runs/<stamp>/selection.json`: who was included and why, and every excluded NPC
 with its reason (`narrowed out`, `no evidence in range`, `player character
-(players.yaml)`, `registry scope …: local`, `not in registry`).
+(players.yaml)`, `registry scope …: local`, `registered as <type>`,
+`ruled not an entity`, `not in registry`). To record an explicit GM ruling, run
+`registry mark-not-entity CAMPAIGN_DIR NAME --reason group --note "GM ruling"`
+and rerun `npc-link`. The supported reasons are `monster-type`, `group`, `role`,
+and `other`.
 
 ### Chunked, the default
 
@@ -363,6 +368,14 @@ Per NPC, one of:
 | `3` | at least one NPC `incomplete` |
 | `4` | a model call failed. The remaining NPCs are not attempted; `record.json` has `stopped_at: {stem, stage, error}` (`stage` is `map03`, `reduce`, …) |
 
+Every chunk must return the History with the Party, Notable Quotes, and Arc-Score
+Candidates headings. The prompt uses `- (none)` for empty sections; these render
+as `_(none verified)_`. A missing heading triggers one retry. A second omission
+exits **3** and names the chunk and headings in stderr, the run record, and
+`<stem>.drops.md`. If a resumed run already has a saved map with a missing
+heading, it reports that gap without calling the model. Start a fresh
+`npc-draft` (use `--force` if replacing an existing draft) to request a new map.
+
 Gate on verification with `npc-verify` (exit 5), not on `npc-draft`.
 
 ---
@@ -435,7 +448,7 @@ summary_native npc-verify --since 2 --until 70 --name Jimjar
 ```
 
 Deterministic. Checks `draft/<stem>.md` against that NPC's evidence, writes
-`draft/<stem>.verify.md`, and **never edits the draft**. `npc-draft` already runs
+`draft/<stem>.verify.md`. Editing the draft requires `--edits FILE --apply`. `npc-draft` already runs
 the same check per NPC (the `verify:` line); run `npc-verify` on its own after you
 have touched a draft, an authored file or a summary, or to gate a script on exit 5.
 Without `--name` it checks every `draft/<stem>.md` in range (not `.incomplete.md`).
@@ -449,10 +462,19 @@ JSON list of exact replacements:
 
 The draft directory is copied to a scratch temp dir, each `old` must occur exactly
 `count` times (default 1) at the point it is applied, and verification runs on the
-copy (by default only the edited NPCs; `--name` overrides). The real drafts,
-their `.verify.md` reports and `verify_runs/` are never touched; the scratch path
+copy (by default only the edited NPCs; `--name` overrides). The scratch path
 is printed so its reports can be read. Any edit that does not apply refuses with
 exit 2 and nothing is verified. `--edits` cannot be combined with `--resume`.
+
+Use `--edits edits.json --apply` to save the replacements and their reports after
+every selected draft passes verification. Each edited draft must be included if
+you pass `--name`. The original provenance and evidence header must match, and the
+draft outline must remain valid. The draft provenance and its verification report
+record the SHA-256 of the edit file.
+
+Put manual citations in their own brackets, for example
+`[ch 072 / 072.06] [manual 2]`. A combined chapter and manual citation bracket
+produces an explicit format error.
 
 ```text
 Jimjar: fail (not-found 2); advisories: typography-normalised 5

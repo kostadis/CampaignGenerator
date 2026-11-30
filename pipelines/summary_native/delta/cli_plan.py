@@ -7,8 +7,6 @@ no file); ``sources`` ingests exactly the selected files and reports measured re
 from __future__ import annotations
 
 import argparse
-import json
-import sys
 from pathlib import Path
 
 import yaml
@@ -17,6 +15,7 @@ from pipelines.summary_native import resolve
 
 from . import baseline as baseline_mod, sources as sources_mod
 from .cli import DELTA_HANDLERS
+from .cli_result import emit, guarded
 from .errors import EXIT_OK, EXIT_REFUSAL, EXIT_USAGE, DeltaRefusal
 from .plan import (
     DELTA_ROOT_REL, EMPTY_SELECTION_MESSAGE, PRODUCTS, ModelChoice, PlanModels, create_plan,
@@ -57,25 +56,6 @@ def load_plan_arg(args: argparse.Namespace, root: Path):
     if not getattr(args, "plan", None):
         raise DeltaRefusal("--plan ID is required", EXIT_USAGE)
     return load_plan(plans_dir(root), args.plan)
-
-
-def emit(args: argparse.Namespace, record: dict, text: str) -> int:
-    print(json.dumps(record, indent=2, sort_keys=True, ensure_ascii=False) if args.json else text)
-    return EXIT_OK
-
-
-def guarded(fn):
-    """Catch ``DeltaRefusal`` at the handler edge: message on stderr, JSON error under ``--json``."""
-    def wrapper(args: argparse.Namespace) -> int:
-        try:
-            return fn(args)
-        except DeltaRefusal as e:
-            if getattr(args, "json", False):
-                print(json.dumps({"error": e.message, "exit_code": e.exit_code}))
-            print(f"Error: {e.message}", file=sys.stderr)
-            return e.exit_code
-    wrapper.__name__ = fn.__name__
-    return wrapper
 
 
 def selection_path(root: Path, plan_id: str) -> Path:
@@ -137,11 +117,9 @@ def _sources(args: argparse.Namespace) -> int:
     counts = selection.read_counts
     text = (f"parsed_new={counts['parsed_new']} parsed_historical={counts['parsed_historical']} "
             f"integrity_only={counts['integrity_only']} (no model calls)")
-    code = emit(args, record, text)
     if blocking:
-        print(f"Error: {blocking} blocking finding(s) in the selected sources", file=sys.stderr)
-        return EXIT_REFUSAL
-    return code
+        text += f"\n{blocking} blocking finding(s) in the selected sources"
+    return emit(args, record, text, exit_code=EXIT_REFUSAL if blocking else EXIT_OK)
 
 
 DELTA_HANDLERS["plan"] = _plan

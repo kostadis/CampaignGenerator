@@ -5,10 +5,11 @@ import { useConfigStore } from '../../stores/config'
 import { useGroundingRun } from '../../composables/useGroundingRun'
 import PathField from '../../components/shared/PathField.vue'
 import RunPanel from '../../components/shared/RunPanel.vue'
+import ReviewSetup from '../../components/ReviewSetup.vue'
 
-// NPC dossiers (spec 032, US5). This page only mechanises `summary_native npc-*`
-// runs with explicit arguments (Principle IX): every file it shows is read-only,
-// and nothing here edits an authored file, a draft or a ruling. Draft and publish
+// NPC dossiers (spec 032, US5). The page runs explicit `summary_native npc-*`
+// commands and shares the campaign setup controls with the review launcher.
+// Draft and publish
 // need a deliberately chosen selection (Principle X), so neither radio group
 // starts selected. The corpus paths and the chapter range are the ones the
 // Summary-native page uses (grounding.yaml summary_native); this page's own knobs
@@ -293,13 +294,14 @@ onMounted(async () => {
       <h2>NPC dossiers</h2>
       <p class="subtitle">
         Per-NPC dossiers built from reviewed session summaries: link the evidence, draft, verify, compose the GM
-        edition, then publish. This page runs the <code>summary_native npc-*</code> commands; it shows files
-        read-only and never edits an authored file, a draft or a ruling. The review queue, sign-offs and private
+        edition, then publish. Dossier files are shown read-only. The review queue, sign-offs and private
         reviewer links are on the
         <RouterLink :to="{ path: '/npcs/review', query: pickedSubjects.length ? { subject: pickedSubjects } : {} }">Shared review</RouterLink>
         page{{ pickedSubjects.length ? `, which opens with the ${pickedSubjects.length} ticked NPC(s)` : '' }}.
       </p>
     </div>
+
+    <ReviewSetup />
 
     <div class="form-grid">
       <!-- 1. Input and range -->

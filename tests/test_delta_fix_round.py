@@ -34,7 +34,7 @@ def publish(root, plan, capsys, *members):
         base += ["--member", m]
     rc, out, err = cli(capsys, *base)
     assert rc == 0, err
-    return cli(capsys, *base, "--preview-sha", json.loads(out)["preview_sha256"])
+    return cli(capsys, *base, "--preview-sha", json.loads(out)["data"]["preview_sha256"])
 
 
 def make_publication_plan(root: Path, *, stop: str = "plan"):
@@ -143,23 +143,91 @@ def test_3_redrafting_b_does_not_stale_a(drafted_for_publication, capsys):
 def test_t1_publish_without_a_handoff_binding_is_refused(drafted_for_publication, capsys):
     root, plan = drafted_for_publication
     code, out, _ = publish(root, plan, capsys, "Brannoc Ironvein")
-    assert code == EXIT_REFUSAL and "delta review handoff" in json.loads(out)["reason"]
+    assert code == EXIT_REFUSAL and "delta review handoff" in json.loads(out)["data"]["reason"]
 
 
 def test_t1_a_post_signoff_authored_change_stales_only_selections_including_that_member(drafted_for_publication,
                                                                                          capsys):
+    from pipelines.summary_native import npc_compose
+    from pipelines.summary_native.delta.publication_remote import PublicationRemote
+
     root, plan = drafted_for_publication
-    handoff_and_sign(root, capsys)
+    initial = handoff_and_sign(root, capsys)
+    binding = rb.load_binding(root, plan.plan_id, "npc", "publication")
+    for hashes in binding.member_hashes.values():
+        hashes.pop("dependencies", None)  # Pre-existing bindings lack the new graph digest.
+    rb.save_binding(root, binding)
+
     authored = root / "docs/npcs/authored/brannoc-ironvein.authored.yaml"
     authored.write_text(authored.read_text(encoding="utf-8") + "\n# changed after sign-off\n", encoding="utf-8")
     npc_update.verify(root, plan)  # re-verifying must NOT launder the change into the graph
     rc, out, err = publish(root, plan, capsys, "Brannoc Ironvein", "Tobin Fenwick")
-    result = json.loads(out)
+    result = json.loads(out)["data"]
     assert rc == EXIT_STALE, (out, err)
     assert result["affected_inputs"] == ["docs/npcs/authored/brannoc-ironvein.authored.yaml"]
     assert not (root / "docs/npcs/tobin-fenwick.md").exists()
     rc, out, err = publish(root, plan, capsys, "Tobin Fenwick")
     assert rc == 0, (out, err)
+
+
+    # Publish the authoritative input revision to the branch, then recompose and
+    # re-sign the same draft so this case tests the actual publication gate.
+    remote = PublicationRemote.load(root)
+    head = remote.fetch_head()
+    rel = authored.relative_to(root).as_posix()
+    change = remote.create_candidate(head, {rel: authored.read_bytes()}, allowed_paths={rel},
+                                     message="Update authored NPC material")
+    remote.push_candidate(head, change)
+    range_dir = root / RD
+    npc_compose.compose_gm(range_dir / "draft" / f"{A}.md", authored, range_dir / "gm" / f"{A}.md",
+                           "Brannoc Ironvein", A)
+    signed = handoff_and_sign(root, capsys, stems={A: "Brannoc Ironvein"})
+    assert signed[A]["sha"] == initial[A]["sha"]
+    rc, out, err = publish(root, plan, capsys, "Brannoc Ironvein")
+    assert rc == 0, (out, err)
+    assert json.loads(out)["data"]["members"][0]["outcome"] == "published"
+
+
+@pytest.mark.parametrize("edited", ["authored", "composition"])
+def test_rehandoff_requires_fresh_signoff_only_for_edited_npc(drafted, capsys, monkeypatch, edited):
+    from pipelines.summary_native.delta.cli_review import _handoff_npc
+    from pipelines.summary_native.review import cli as review_cli
+
+    root, plan = drafted
+    create_handoff = review_cli._create_combined_dossier_handoff
+
+    def legacy_handoff(root, dossiers, **_kwargs):
+        for entry in dossiers:
+            entry.pop("dependency_sha256")
+        return create_handoff(root, dossiers)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(review_cli, "_create_combined_dossier_handoff", legacy_handoff)
+        initial = handoff_and_sign(root, capsys)
+    binding = rb.load_binding(root, plan.plan_id, "npc", "publication")
+    for hashes in binding.member_hashes.values():
+        hashes.pop("dependencies", None)
+    rb.save_binding(root, binding)
+    path = (root / "docs/npcs/authored/brannoc-ironvein.authored.yaml" if edited == "authored"
+            else root / RD / "gm" / f"{A}.md")
+    change = "\n# new authored revision\n" if edited == "authored" else "\n<!-- revised after sign-off -->\n"
+    path.write_text(path.read_text() + change)
+    graph = npc_update.load_graph(root, plan.plan_id)
+    assert graph.item_stale(A, npc_update.current_digests(root, plan.plan_id, graph))
+    before = (root / RD / "draft" / f"{A}.md").read_bytes()
+    monkeypatch.setattr(npc_update, "draft", lambda *args, **kwargs: pytest.fail("re-drafted"))
+    handoff = _handoff_npc(root, plan)
+    assert handoff["needs_review"] == [initial[A]["item"]]
+    assert handoff["carried"] == [initial[B]["item"]]
+    assert _handoff_npc(root, plan)["needs_review"] == [initial[A]["item"]]
+
+    current = handoff_and_sign(root, capsys, stems={A: "Brannoc Ironvein"})
+    assert current[A]["sha"] == initial[A]["sha"]
+    assert (root / RD / "draft" / f"{A}.md").read_bytes() == before
+    binding = rb.require_fresh(root, plan, "npc", members=["brannoc-ironvein"], required=True)
+    assert binding is not None
+    graph = npc_update.load_graph(root, plan.plan_id)
+    assert not graph.item_stale(A, npc_update.current_digests(root, plan.plan_id, graph))
 
 
 @pytest.mark.parametrize("rel", ["config/players.yaml", "docs/thread_registry.yaml", "docs/canon.yaml"])
@@ -172,6 +240,18 @@ def test_4_rule_files_are_dependencies_of_every_signoff(drafted, capsys, rel):
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text((f.read_text(encoding="utf-8") if f.is_file() else "") + "\n# ruling changed\n", encoding="utf-8")
     assert graph.item_stale(A, npc_update.current_digests(root, plan.plan_id, graph))
+
+
+def test_rule_change_reopens_all_affected_signoffs(drafted, capsys):
+    from pipelines.summary_native.delta.cli_review import _handoff_npc
+
+    root, plan = drafted
+    previous = handoff_and_sign(root, capsys)
+    registry = root / "docs/entity_registry.yaml"
+    registry.write_text(registry.read_text() + "\n# rule revision\n")
+    review = _handoff_npc(root, plan)
+    assert set(review["needs_review"]) == {entry["item"] for entry in previous.values()}
+    assert review["carried"] == []
 
 
 def test_4_verify_never_records_the_graph(drafted):
@@ -369,13 +449,51 @@ def test_18_a_publication_header_without_a_draft_digest_needs_repair(tmp_path):
 
 def test_20_no_evidence_pack_means_refusal_unless_opted_in(tmp_path, monkeypatch):
     root = copy_fixture(tmp_path)
-    (root / npc_update.HISTORICAL_PARSE_MARKER_REL).unlink()
+    (root / "docs/npcs/summary_native/ch001-002/evidence/npc_brannoc_ironvein.md").unlink(missing_ok=True)
+    legacy_marker = root / "docs/summaries/delta/historical_parse.allowed"
+    legacy_marker.parent.mkdir(parents=True, exist_ok=True)
+    legacy_marker.write_text("legacy global opt-in")
     plan = make_plan(root)
     census_for(root, plan)
     install_fake(monkeypatch)
     with pytest.raises(DeltaRefusal) as e:
         npc_update.draft(root, plan)
     assert e.value.exit_code == EXIT_REFUSAL and "evidence pack" in e.value.message and "--allow-historical-parse" in e.value.message
-    npc_update.allow_historical_parse(root)
-    out = npc_update.draft(root, plan)
+    out = npc_update.draft(root, plan, allow_historical_parse=True)
     assert out.exit_code == 0 and out.reads["parsed_historical"] > 0  # reported, never hidden
+
+    authorization = npc_update.load_state(root, plan.plan_id)["historical_parse"]
+    assert authorization["plan_id"] == plan.plan_id
+    assert authorization["subjects"] == ["Brannoc Ironvein"]
+    assert authorization["chapters_read"] == {"Brannoc Ironvein": [1, 2]}
+    from pipelines.summary_native.delta.receipt import build_receipt
+    receipt = build_receipt(root, plan, run_mod.RunState(run_id="test", plan_ref=plan.plan_id))
+    assert receipt.inherited_coverage_and_gaps["historical_parse"] == authorization
+    other = create_plan(campaign_identity="different-run", products=["npc"], stopping_point="plan",
+                        source_paths=[root / "docs/summaries/003-the-new-fire.md"], models=M)
+    save_plan(other, plans_dir(root))
+    census_for(root, other)
+    with pytest.raises(DeltaRefusal, match="evidence pack"):
+        npc_update.draft(root, other)
+
+
+def test_resume_needs_explicit_historical_permission_for_its_plan(tmp_path, monkeypatch, capsys):
+    root = copy_fixture(tmp_path)
+    (root / "docs/npcs/summary_native/ch001-002/evidence/npc_brannoc_ironvein.md").unlink()
+    plan = create_plan(campaign_identity="delta-fixture", products=["npc"], stopping_point="verify",
+                       source_paths=[root / "docs/summaries/003-the-new-fire.md"], models=M)
+    save_plan(plan, plans_dir(root))
+    model = install_fake(monkeypatch)
+    args = ["delta", "run", "resume", "--campaign-dir", str(root), "--plan", plan.plan_id, "--json"]
+    rc, output, _ = cli(capsys, *args)
+    assert rc != 0, output
+    assert not model.prompts
+
+    rc, output, err = cli(capsys, *args, "--allow-historical-parse")
+    # Publication remains held for the separate attestation, even after drafting succeeds.
+    assert rc == 4, (output, err)
+    assert json.loads(output)["data"]["call_counts"]["model"] == 2
+    assert model.prompts
+    authorization = npc_update.load_state(root, plan.plan_id)["historical_parse"]
+    assert authorization["plan_id"] == plan.plan_id
+    assert authorization["chapters_read"] == {"Brannoc Ironvein": [1, 2]}

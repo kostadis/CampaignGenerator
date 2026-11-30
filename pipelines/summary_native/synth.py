@@ -811,7 +811,7 @@ def run_state_synth(
         except Exception:
             return _refuse("non-GM synthesis requires reviewed coverage for every supporting source")
     try:
-        forms, pcs, ambiguous = state_sections.load_identity(
+        (forms, pcs, ambiguous), not_entities = state_sections.load_identity_with_npc_exclusions(
             registry_path, players_path, source_bytes=support.bytes_for if support is not None else None)
     except (ValueError, OSError) as e:
         return _refuse(f"cannot read the entity registry or players.yaml: {e}")
@@ -955,7 +955,8 @@ def run_state_synth(
         levels = {c.name: party_notes.level_for(c.name, results, attributions, c.sheet_text) for c in party_chars}
         reference = {"party": party_notes.reference_md(results, attributions, names)}
     else:
-        table, status_report = state_sections.npc_status_table(results, forms, pcs, ambiguous)
+        table, status_report = state_sections.npc_status_table(
+            results, forms, pcs, ambiguous, not_entities=not_entities)
         reference = state_sections.reference_files(results, forms)
     if doc == "planning":
         # planning points at four reference files only (its reading contract lists them), and builds its

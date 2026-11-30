@@ -28,11 +28,12 @@ NEW_LINE = "The Lantern Road is open to the eastern marker. [ch 004 / 004.01]"
 INHERITED_LINE = "The sealed gate is the Brass Key's door. [ch 001 / 001.01]"
 
 
-def run(capsys, root, *argv, expect=0):
+def run(capsys, root, *argv, expect=0, envelope=False):
     code = cli.main(["delta", *argv, "--campaign-dir", str(root), "--json"])
     out = capsys.readouterr()
     assert code == expect, (out.out, out.err)
-    return json.loads(out.out) if out.out.strip() else {}
+    payload = json.loads(out.out) if out.out.strip() else {}
+    return payload if envelope else payload.get("data", {})
 
 
 def anchor(root):
@@ -209,7 +210,7 @@ def test_quickstart_step_12_removed_inherited_support_blocks_with_targeted_messa
     code = cli.main(["delta", "grounding", "check", "--plan", pid, "--campaign-dir", str(root), "--json"])
     captured = capsys.readouterr()
     assert code == 1
-    report = json.loads(captured.out)
+    report = json.loads(captured.out)["data"]
     custody = [f for f in report["findings"] if f["code"] == "CITATION_CUSTODY"]
     assert custody and report["passed"] is False
     assert "[ch 001 / 001.01]" in custody[0]["detail"] and "baseline does not hold" in custody[0]["detail"]

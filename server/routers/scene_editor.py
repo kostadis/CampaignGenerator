@@ -2579,15 +2579,10 @@ def _build_plan_cmd(request, cfg: ResolvedEditorConfig) -> list[str] | tuple[Non
         return None, "narration_dir not configured"
     nd.mkdir(parents=True, exist_ok=True)
 
-    # The narrating cast is the campaign roster (feature 009). It used to be a
-    # second, hand-typed `roster.characters` string that nothing reconciled
-    # with party.yaml — and both campaigns that had one were stale against
-    # their own roster, which is how a narrator ends up with no examples.
-    characters = _roster_characters(cfg)
-    if not characters:
+    party_config = _party_config_path(cfg)
+    if party_config is None:
         return None, (
-            "no characters in party.yaml — add the campaign's roster on the "
-            "Party Document page (sd_plan needs --characters)"
+            "party.yaml not found — add the campaign roster on the Party Document page"
         )
 
     # sd_plan derives session attendance from the tape and refuses without it
@@ -2610,7 +2605,7 @@ def _build_plan_cmd(request, cfg: ResolvedEditorConfig) -> list[str] | tuple[Non
     cmd = [
         console_script("sd_plan"),
         "--scene-extractions", str(sx_dir),
-        "--characters", characters,
+        "--party-config", str(party_config),
         "--vtt", str(vtt),
         "--out", str(nd / "plan.md"),
     ]

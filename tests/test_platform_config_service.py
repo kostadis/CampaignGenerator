@@ -1142,3 +1142,17 @@ def test_explicit_claude_model_for_codex_is_refused():
     assert refusal.model_origin == "request"
     assert refusal.compatible is False
     assert "codex-cli" in refusal.refusal
+
+
+def test_sidebar_dgx_endpoint_is_persisted_and_inherited(fresh_campaign, no_wiring):
+    platform = PlatformConfigService(fresh_campaign)
+    platform.update_runtime({
+        "default_backend": "dgx",
+        "default_model": "Qwen-X",
+        "dgx_endpoint": "http://workstation:8000/v1",
+    })
+    reloaded = PlatformConfigService(fresh_campaign)
+    selection = resolve_selection(_FakeRequest(reloaded), service_name="projections")
+    assert selection.endpoint == "http://workstation:8000/v1"
+    args = selection_cli_args(selection)
+    assert args[args.index("--endpoint") + 1] == "http://workstation:8000/v1"

@@ -35,10 +35,8 @@ def _deep_merge(base: dict[str, Any], partial: dict[str, Any]) -> dict[str, Any]
 
     Same semantics as ``GroundingConfigService``'s copy — a nested partial
     like ``{"stores": {"events": "docs/alt/events.jsonl"}}`` updates one
-    field rather than replacing the whole ``stores`` group. Lists are
-    replaced wholesale, not concatenated — nothing in ``ProjectionConfig``
-    is a list today, but the rule is stated here once so it does not need
-    rediscovering the day one is added.
+    field rather than replacing the whole ``stores`` group. A Planning note
+    list replaces the previous list, including when the new list is empty.
     """
     out = dict(base)
     for key, value in partial.items():

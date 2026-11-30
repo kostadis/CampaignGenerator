@@ -132,3 +132,27 @@ def test_plan_still_takes_source_with_rebind_present():
 def test_rebase_leaf_has_a_handler(leaf):
     delta_cli.load_handlers()
     assert leaf in delta_cli.DELTA_HANDLERS
+
+
+def test_delta_leaves_share_machine_envelopes(capsys, tmp_path):
+    import json
+    from pipelines.summary_native.cli import main
+
+    for command in (["sources"], ["rebase", "show"]):
+        assert main(["delta", *command, "--campaign-dir", str(tmp_path), "--json"]) == 2
+        result = json.loads(capsys.readouterr().out)
+        assert set(result) == {"ok", "code", "message", "data"}
+        assert result["ok"] is False and result["code"] == "USAGE"
+        assert result["data"]["exit_code"] == 2
+
+    from tests._delta_http_support import init_identity
+
+    init_identity(tmp_path)
+    (tmp_path / "docs/summaries").mkdir(parents=True)
+    source = tmp_path / "docs/summaries/001-test.md"
+    source.write_text("# Chapter 1\n")
+    assert main(["delta", "plan", "--campaign-dir", str(tmp_path), "--source", str(source),
+                 "--product", "npc", "--stop", "plan", "--backend", "claude-code", "--model", "m", "--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert set(result) == {"ok", "code", "message", "data"}
+    assert result["ok"] is True and result["code"] == "OK"

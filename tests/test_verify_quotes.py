@@ -1131,3 +1131,23 @@ def test_dashes_and_ellipses_are_deliberately_not_folded():
     from session_doc import verify_quotes as vq
     assert vq._normalize("a - b") != vq._normalize("a — b")
     assert vq._normalize("wait...") != vq._normalize("wait…")
+
+
+def test_scene_quotes_share_bare_and_bracketed_speaker_headers(tmp_path):
+    scene = """## Verbatim moments
+**Soma** — *at the gate*
+> "I see the gate."
+
+**[Brewbarry]** — *checking the ladder*
+> "I see a ladder."
+
+**[The Gate Opens]**
+- The mechanism slips.
+> "The gate opened."
+"""
+    parsed = parse_scene_quotes(scene, tmp_path / "01_scene.md")
+    assert [(quote.text, quote.speaker_hint) for quote in parsed] == [
+        ("I see the gate.", "Soma"),
+        ("I see a ladder.", "Brewbarry"),
+        ("The gate opened.", None),
+    ]

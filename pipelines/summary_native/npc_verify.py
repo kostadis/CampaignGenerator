@@ -302,7 +302,10 @@ def check_citations(context: VerificationContext) -> ScopedCheckResult:
                 or not npc_check.scene_chapter_ok(ch, tgt)
                 or (ch, tgt) not in corpus_targets
             ):
-                failures.append(Finding(INVALID, n + 1, bracket, "not in the in-range corpus"))
+                detail = "not in the in-range corpus"
+                if ch < 0 and re.search(r"; manual \d+(?:;|\])", bracket):
+                    detail = "mixed manual citation; write [ch …] [manual N]"
+                failures.append(Finding(INVALID, n + 1, bracket, detail))
             elif (ch, tgt) not in context.evidence.targets:
                 failures.append(Finding(OUTSIDE_EVIDENCE, n + 1, bracket, "real, but not in this NPC's evidence"))
             else:
@@ -536,6 +539,8 @@ def _in_summaries(quote: str, summaries_text: str) -> bool:
 def render_verify_md(result: VerificationResult, npc: str = "") -> str:
     out = [f"# Verification: {npc}".rstrip(), "", f"**Verdict: {result.verdict}**", "", "## Totals", ""]
     t = result.totals
+    for digest in t.get("applied_edits_sha256", ()):
+        out.append(f"- applied edits sha256: {digest}")
     out += [
         f"- citations: {t.get('citations', 0)} ({t.get('citations_valid', 0)} valid)",
         f"- notable quotes: {t.get('quotes', 0)}; by source: {t.get('quotes_by_source') or {}}",
@@ -614,5 +619,10 @@ def verify_draft(draft_dir: Path, stem: str, subject: str, ev, manual: list[str]
     index, summaries = ctx
     text = (Path(draft_dir) / f"{stem}.md").read_text(encoding="utf-8")
     result = verify(text, ev.body, index, summaries, manual)
+    provenance = text.partition("\n")[0]
+    if provenance.startswith("<!-- summary_native npc draft |"):
+        hashes = re.findall(r"\| applied edits sha256: ([0-9a-f]{64})(?= \| | -->)", provenance)
+        if hashes:
+            result.totals["applied_edits_sha256"] = hashes
     atomic_write_text(Path(draft_dir) / f"{stem}.verify.md", render_verify_md(result, subject))
     return result

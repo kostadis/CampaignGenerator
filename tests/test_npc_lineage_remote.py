@@ -348,7 +348,9 @@ def test_delta_destination_command_takes_the_lineage_plan(tmp_path, capsys):
     assert main(args) != 0  # the baseline is blocked by the live-patched old dossier
     capsys.readouterr()
     assert main([*args, "--lineage-plan", r.plan.plan_id]) == 0
-    assert json.loads(capsys.readouterr().out)["baseline"]["entries"].keys() >= {OLD_SLUG, "jimjar"}
+    result = json.loads(capsys.readouterr().out)
+    assert result["ok"] and result["code"] == "OK"
+    assert result["data"]["baseline"]["entries"].keys() >= {OLD_SLUG, "jimjar"}
 
 
 # ── Review findings: a retired slug is never republished through the destination ──

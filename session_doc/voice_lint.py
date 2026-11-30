@@ -171,6 +171,8 @@ class LintConfig:
     problems: tuple[str, ...] = ()
     skip_reason: str = NO_RULEBOOK
     readable: bool = True
+    extra_tics: tuple[tuple[str, re.Pattern[str], int], ...] = ()
+    tic_problems: tuple[str, ...] = ()
 
     def cap_for(self, key: str) -> int:
         return self.tic_caps.get(key, DEFAULT_TIC_CAP)
@@ -211,7 +213,7 @@ def parse_config(genre_text: str, source: str | None = None) -> LintConfig:
 
     problems: list[str] = []
     for key in data:
-        if key not in ("bookkeeping", "portable_tics"):
+        if key not in ("bookkeeping", "portable_tics", "extra_tics"):
             problems.append(f"unrecognised voice_lint key {key!r} — ignored")
 
     bookkeeping = None
@@ -258,8 +260,35 @@ def parse_config(genre_text: str, source: str | None = None) -> LintConfig:
                     continue
                 tic_caps[key] = _cap_int(value, key, DEFAULT_TIC_CAP, problems)
 
+    extra_tics = []
+    tic_problems: list[str] = []
+    raw_extra = data.get("extra_tics", {})
+    if not isinstance(raw_extra, dict):
+        tic_problems.append("extra_tics: must be a mapping")
+    else:
+        for key, rule in raw_extra.items():
+            location = f"extra_tics.{key}"
+            if not isinstance(rule, dict) or set(rule) != {"label", "pattern", "cap"}:
+                tic_problems.append(f"{location}: declare label, pattern, and cap")
+                continue
+            label_text, pattern, cap = rule["label"], rule["pattern"], rule["cap"]
+            if (not isinstance(label_text, str) or not label_text.strip()
+                    or not isinstance(pattern, str) or not pattern.strip()
+                    or type(cap) is not int or cap < 0):
+                tic_problems.append(
+                    f"{location}: expected nonempty label and pattern and a nonnegative integer cap"
+                )
+                continue
+            try:
+                compiled = re.compile(pattern)
+            except re.error as exc:
+                tic_problems.append(f"{location}: invalid pattern: {exc}")
+                continue
+            extra_tics.append((label_text, compiled, cap))
+
     return LintConfig(source=source, bookkeeping=bookkeeping, tic_caps=tic_caps,
-                      problems=tuple(problems), skip_reason=skip_reason)
+                      problems=tuple(problems), skip_reason=skip_reason,
+                      extra_tics=tuple(extra_tics), tic_problems=tuple(tic_problems))
 
 
 def load_config(genre_file: str | Path | None) -> LintConfig:
@@ -350,14 +379,15 @@ def lint(text, config: LintConfig | None = None):
     errors, warns, notes = [], [], []
 
     notes.extend(f"{CONFIG_NOTE_PREFIX}{p}" for p in config.problems)
+    errors.extend(f"{CONFIG_NOTE_PREFIX}{p}" for p in config.tic_problems)
 
     # Doc-level banned constructions. base.md bans these for every campaign, so they run
     # whether or not a rulebook was supplied; only the cap is campaign-tunable.
-    for label, key, rx in PORTABLE_TICS:
+    portable = [(label, rx, config.cap_for(key)) for label, key, rx in PORTABLE_TICS]
+    for label, rx, cap in (*portable, *config.extra_tics):
         hits = rx.findall(text)
         if not hits:
             continue
-        cap = config.cap_for(key)
         bucket = errors if len(hits) > cap else warns
         bucket.append(f"[{label}] {len(hits)} occurrence(s) doc-wide — target 0, cap {cap}")
 
@@ -409,8 +439,8 @@ def main():
     args = ap.parse_args()
 
     config = load_config(args.genre_file)
-    if not config.readable:
-        for p in config.problems:
+    if not config.readable or config.tic_problems:
+        for p in (*config.problems, *config.tic_problems):
             print(f"ERROR  {p}", file=sys.stderr)
         sys.exit(2)
 

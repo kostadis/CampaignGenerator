@@ -58,6 +58,7 @@ from pipelines.summary_native.schema import (
     DEFAULT_PROSE_BACKEND,
     DEFAULT_PROSE_EFFORT,
     DEFAULT_PROSE_MODEL,
+    DEFAULT_SYNTH_MAX_TOKENS,
     DEFAULT_RECENT_CHAPTERS,
     DEFAULT_RECURRING_MIN,
     DEFAULT_WORLD_BUDGETS,
@@ -269,6 +270,7 @@ class SummaryNativeRun(BaseModel):
     range_until: int | None = None
     recent_chapters: int = DEFAULT_RECENT_CHAPTERS
     recurring_min: int = DEFAULT_RECURRING_MIN
+    max_tokens: int = Field(default=DEFAULT_SYNTH_MAX_TOKENS, gt=0, strict=True)
     dup_threshold: float = DEFAULT_DUP_THRESHOLD
     extract: ExtractBlock = Field(default_factory=ExtractBlock)
     prose: ProseBlock = Field(default_factory=ProseBlock)

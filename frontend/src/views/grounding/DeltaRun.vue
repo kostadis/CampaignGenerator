@@ -10,7 +10,7 @@
  * POST body lists each path; there is no "all" flag, glob or implicit default.
  * Decisions have no default: each is one of three buttons (approve / reject / discuss).
  */
-import { ref, computed, onMounted, getCurrentInstance } from 'vue'
+import { ref, computed, onMounted, getCurrentInstance, watch } from 'vue'
 import {
   DECISIONS, type Decision, type DeltaStatus, type ChapterFile,
   fetchChapters, createPlan, fetchStatus, fetchBaseline, fetchReceipt, fetchReview, reviewHandoff,
@@ -32,6 +32,8 @@ const detail = ref<{ title: string; body: unknown } | null>(null)
 
 const assocId = ref('')
 const proposalId = ref('')
+const allowHistoricalParse = ref(false)
+watch(planId, () => { allowHistoricalParse.value = false })
 const attest = ref({ subject: '', reason: '', publication: '' })
 const members = ref<string[]>([])
 const memberDraft = ref('')
@@ -128,7 +130,10 @@ async function create() {
 async function stage(name: StreamStageName) {
   await guard(async () => {
     output.value = []
-    const r = await runStage(planId.value.trim(), name, l => output.value.push(l))
+    const canParseHistory = name === 'resume' || name === 'npc/draft'
+    const optedIn = canParseHistory && allowHistoricalParse.value
+    if (canParseHistory) allowHistoricalParse.value = false
+    const r = await runStage(planId.value.trim(), name, l => output.value.push(l), optedIn)
     output.value.push(`exit ${r.exitCode}`)
     await refresh()
     if (name === 'resume' && status.value?.npc_publication) recordPublicationResult(status.value.npc_publication)
@@ -347,6 +352,9 @@ onMounted(() => {
 
     <section v-if="planId">
       <h2>3. Stages</h2>
+      <label><input v-model="allowHistoricalParse" type="checkbox" data-testid="allow-history" :disabled="busy" />
+        For the next NPC draft or resume, allow reading cited historical summaries if an evidence pack is missing
+      </label>
       <div class="row">
         <button type="button" :disabled="busy" @click="guard(async () => { await ingestSources(planId.trim()); await refresh() })">Ingest sources</button>
         <button type="button" :disabled="busy" @click="stage('census')">Census</button>

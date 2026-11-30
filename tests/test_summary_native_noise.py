@@ -269,3 +269,27 @@ def test_negation_is_scoped_to_its_clause():
     assert len(f) == 1 and '"killed"' in f[0].detail
     f, r, _ = _status_eval("No further status (alive, dead, escaped) is established [ch 001 / 001.01]", ev)
     assert f == [] and sum(1 for x in r if x.noise_class == "negated-status") >= 2
+
+
+def test_number_in_another_sentence_citation_on_same_line_is_attribution_only():
+    from pipelines.summary_native import npc_check
+
+    evidence = npc_check.EvidenceIndex.of(npc_check.split_chapters(
+        _scenes_ev(**{"01": "The small ship docked.", "02": "It carried 5,000 coins."})))
+    draft = "They found 5,000 coins [ch 001 / 001.01]. The cargo was unloaded [ch 001 / 001.02]."
+    analysis = noise.analyse_numbers(draft, evidence)
+    assert analysis.findings == ()
+    assert [(r.token, r.noise_class) for r in analysis.noise] == [("5,000", "other-citation")]
+
+
+def test_explicit_status_negation_does_not_hide_positive_claims_in_another_clause():
+    f, r, _ = _status_eval(
+        "She was neither dead nor missing, but she was captured [ch 001 / 001.02]", _EV_STATUS)
+    assert [record.token for record in r] == ["dead", "missing"]
+    assert len(f) == 1 and '"captured"' in f[0].detail
+
+
+def test_zero_padded_chapter_range_does_not_hide_story_number_ranges():
+    chapter_range = tokens("Narrative covering 028–064 begins here.")
+    assert all(t.label for t in chapter_range if t.surface in {"028", "064"})
+    assert not any(t.label for t in tokens("A patrol of 5–10 soldiers."))

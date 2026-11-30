@@ -8,11 +8,11 @@
 
 ## The one thing that confuses everyone first
 
-**State Projection has two halves, and only the second one has a UI.**
+**Build the stores first, then render the document sections.**
 
 ```
    half 1 — BUILD THE STORES              half 2 — RENDER THE SECTIONS
-   (CLI only, no UI, you run these)       (CLI or the /grounding/projections page)
+   (CLI or the web UI)                   (CLI or the web UI)
 
    event_spine update      ──┐
    thread_registry propose ──┼──►  docs/ensemble/events.jsonl      ──┐
@@ -29,14 +29,10 @@
                                                             you diff + promote by hand
 ```
 
-If you open the **State Projection** page in the web UI on a campaign where
-half 1 has never run, every row says `unbuilt` or `no-input` and the rebuild
-button produces errors. That is the expected behaviour, not a bug — the page
-renders *projections of stores*, and the stores do not exist yet.
-
-Neither `~/out-of-the-abyss/out-of-the-abyss` nor `~/Phandalin/Phandalin` has
-an `events.jsonl` or a `thread_registry.yaml` today (checked 2026-08-01), so
-both need half 1 before the page shows anything useful.
+State Projection lists missing prerequisites by path. Under **Campaign State**,
+select the merged chapters to include and click **Build event spine**. A
+successful run refreshes the section table. Under **Planning**, the missing
+registry links to the Threads page.
 
 ## Step 0 — one-time setup (do this first, it is probably your actual blocker)
 
@@ -281,14 +277,17 @@ would diff as "delete everything"); the run says so on stdout instead.
 
 `/grounding/projections` → sidebar **Grounding Docs → State Projection**.
 
-It does exactly two things: show the staleness table (the same rows as
-`list --json`, provenance column included) and rebuild the sections you tick,
-with the model/backend visible and overridable before the run.
+Select the sections to rebuild in the staleness table. A missing required
+input blocks the rebuild until the file exists. The page displays the resolved
+model and backend before the run.
 
-It deliberately does **not** do: summary-map approval, the lineage report,
-draft promotion, or editing `projections.yaml`. Those are judgment
-checkpoints and stay CLI/skill-driven. There is no "rebuild all" default —
-an empty selection is a 400, not "everything".
+For **Planning**, assign files under **Planning note sources** to **Planning
+Notes** or **Thread Speculations**, then click **Save note selection**. The
+saved paths are sorted and each source is identified in the draft. A blank
+selection includes no notes. Existing scalar paths in `projections.yaml`
+still work. If an older campaign relied on the default filenames, select
+`docs/planning_notes.md` or `notes/thread_speculations.md` in the picker, or
+add the paths directly to the configuration.
 
 **Thread triage moved onto its own page (2026-08-26, #337).** This sentence
 used to exclude it too. The exclusion had a cost nobody had priced: `threads`
@@ -324,8 +323,7 @@ the *paths* it names come from config.
 
 ## `config/projections.yaml`
 
-Optional. Every field has a working default, so a campaign with no file at
-all behaves exactly as before. Location is fixed:
+Optional. With no file, Planning has no selected notes. The location is
 `<campaign>/config/projections.yaml` — there are no fallback probes.
 
 ```yaml
@@ -339,8 +337,8 @@ inputs:
   dossiers_fallback: docs/ensemble/state_dossiers
   narrative_importance: docs/ensemble/narrative_importance.yaml
   party: docs/party.md
-  planning_notes: docs/planning_notes.md
-  speculations: notes/thread_speculations.md
+  planning_notes: [notes/faction-questions.md, notes/next-session.md]
+  speculations: []
 output:
   sections_dir: docs/grounding_sections
   draft: 'docs/projections/{doc}_draft.md'   # MUST contain {doc}
@@ -350,7 +348,7 @@ output:
 selection: {}                                 # per-service model/backend override
 ```
 
-There is **no UI editor** for this file. Edit it by hand, or:
+The Planning picker saves its note paths here. You can also edit the YAML or send a partial update.
 
 ```bash
 curl -X PUT localhost:5001/api/projections/config \

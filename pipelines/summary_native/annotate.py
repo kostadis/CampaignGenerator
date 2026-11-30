@@ -272,6 +272,7 @@ class Flag:
     kind: str
     detail: str  # why it was flagged
     evidence: str = ""  # the text written under the line (without its marker); empty for a removal
+    subject: str | None = None  # present when the annotation is about a mentioned entity
 
     @property
     def annotation(self) -> str | None:
@@ -349,7 +350,7 @@ def detect(entries: Sequence[Entry], ev: Evidence) -> list[Flag]:
                 if later and before and later[-1].status != before[-1].status:
                     seen.add(name)
                     flags.append(Flag(e, MENTIONED, f"mentions {name} in a claim citing ch {max(cited):03d}; "
-                                                    f"{name}'s status changed later", later[-1].text))
+                                                    f"{name}'s status changed later", later[-1].text, subject=name))
     return flags
 
 
@@ -396,8 +397,8 @@ def apply_annotations(lines: Sequence[str], flags: Sequence[Flag]) -> tuple[list
     """``lines`` with an annotation sub-bullet under each flagged line and each removal dropped.
 
     ``lines`` must carry no old annotations (``strip_annotations``). A line's own text is passed through
-    unchanged; the only line that leaves is a player character in an NPC group. One copy of each
-    annotation, in first-seen order.
+    unchanged; the only line that leaves is a player character in an NPC group. Each later/since
+    annotation appears once per subject and section, in first-seen order.
     """
     by_line: dict[int, list[Flag]] = {}
     for f in flags:
@@ -405,6 +406,7 @@ def apply_annotations(lines: Sequence[str], flags: Sequence[Flag]) -> tuple[list
     out: list[str] = []
     hits: list[Hit] = []
     removed: list[Removal] = []
+    section_annotations: set[tuple[str, str, str]] = set()
     for n, ln in enumerate(lines):
         fs = by_line.get(n, [])
         if any(f.kind == PC_IN_NPC for f in fs):
@@ -412,7 +414,17 @@ def apply_annotations(lines: Sequence[str], flags: Sequence[Flag]) -> tuple[list
             removed.append(Removal(e.section[3:], e.text, next(f.detail for f in fs if f.kind == PC_IN_NPC)))
             continue
         out.append(ln)
-        ann = list(dict.fromkeys(a for f in fs if (a := f.annotation)))
+        ann: list[str] = []
+        for flag in fs:
+            annotation = flag.annotation
+            if not annotation or annotation in ann:
+                continue
+            if flag.kind in {STALE, CROSS_SECTION, MENTIONED}:
+                key = (flag.entry.section, (flag.subject or flag.entry.subject).casefold(), annotation)
+                if key in section_annotations:
+                    continue
+                section_annotations.add(key)
+            ann.append(annotation)
         if ann:
             out.extend(f"  - {a}" for a in ann)
             hits.append(Hit(len(out) - len(ann), fs[0].entry.section[3:], ln, ann))

@@ -519,3 +519,31 @@ def test_render_part_asks_the_backend_for_silence(monkeypatch):
     seen = {}
     monkeypatch.setattr(npc_draft, "stream_api", lambda *a, **k: seen.update(k) or "x")
     assert npc_draft.render_part(object(), "s", "u", "m", 5) == "x" and seen["silent"] is True
+
+
+def test_missing_map_heading_retries_then_reports_chunk(linked, fake):
+    calls, state = fake
+    state["map"] = "## History with the Party\n- (none)\n\n## Arc-Score Candidates\n- (none)\n"
+    args = _args(linked, "npc-draft", "--name", "Jimjar")
+    rc, _, err = run_cli(args)
+    assert rc == 3 and "Notable Quotes" in err and "002-006" in err
+    assert [c["kind"] for c in calls] == ["map", "map"]
+    record = json.loads((run(linked) / "record.json").read_text())
+    detail = record["npcs"]["npc_jimjar"]["chunked"]["chunks"][0]
+    assert detail["missing_sections"] == ["## Notable Quotes"]
+    assert "Notable Quotes" in (run(linked) / "npc_jimjar.drops.md").read_text()
+
+    calls.clear()
+    rc, _, err = run_cli([*args, "--resume", record["run_id"]])
+    assert rc == 3 and "cached" in err and "Notable Quotes" in err
+    assert not calls
+
+
+def test_map_explicit_empty_sections_render_none_verified(linked, fake):
+    calls, state = fake
+    state["map"] = "\n".join(f"{heading}\n- (none)\n" for heading in schema.MAP_SECTIONS)
+    rc, _, err = run_cli(_args(linked, "npc-draft", "--name", "Jimjar"))
+    assert rc == 0, err
+    assert [c["kind"] for c in calls] == ["map", "reduce"]
+    draft = (linked / OUT / "draft/npc_jimjar.md").read_text()
+    assert all(f"{heading}\n{schema.NONE_VERIFIED}" in draft for heading in schema.MAP_SECTIONS)

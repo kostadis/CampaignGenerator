@@ -309,9 +309,9 @@ def stage_pending_npc(fx: RebaseFixture, capsys, monkeypatch) -> RebaseFixture:
     handoff_and_sign(root, capsys, plan=plan)
     code, out, err = cli("delta", "npc", "publish", "--campaign-dir", str(root), "--plan", plan.plan_id, "--json",
                          "--member", "Corporal Tamsin", "--member", "Quartermaster Orrin")  # the GM's preview
-    assert code == 0 and json.loads(out)["published"] is False, (out, err)
+    assert code == 0 and json.loads(out)["data"]["published"] is False, (out, err)
     cli("delta", "run", "resume", "--campaign-dir", str(root), "--plan", plan.plan_id, "--json")
-    status = json.loads(cli("delta", "run", "status", "--campaign-dir", str(root), "--plan", plan.plan_id, "--json")[1])
+    status = json.loads(cli("delta", "run", "status", "--campaign-dir", str(root), "--plan", plan.plan_id, "--json")[1])["data"]
     published = {m["subject"]: m for m in status["members"] if m["outcome"] == "published" and m["receipt_ref"]}
     assert sorted(published) == ["Corporal Tamsin", "Quartermaster Orrin"], status
     fx.npc_members = sorted(published)
@@ -498,8 +498,7 @@ class Rebased:
 
 def rrun(cap, root, *argv, expect=0):
     """A ``delta rebase|rebind`` call: the ``{ok, code, message, data}`` envelope, returned as its ``data``."""
-    out = run(cap, root, *argv, expect=expect)
-    return out["data"] if expect == 0 else out
+    return run(cap, root, *argv, expect=expect, envelope=bool(expect))
 
 
 def do_rebase(fx: RebaseFixture, cap, *, apply: bool = True) -> Rebased:

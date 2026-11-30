@@ -5,15 +5,17 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import re
 import uuid
 from pathlib import Path
 
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from pipelines.summary_native import cli as sn_cli
-from server.main import app
 from server.platform_config_service import PlatformConfigService
+from server.routers.summary_native_delta import router
 
 BASE = "/api/summary-native/delta"
 _TS = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?")
@@ -32,8 +34,12 @@ def init_identity(root: Path) -> str:
 
 def client_for(root: Path, monkeypatch) -> TestClient:
     """A fresh client whose active campaign is ``root`` (a new call is a 'restarted server')."""
+    # Keep the spawned console script on the same checkout as the in-process CLI.
+    monkeypatch.setenv("PYTHONPATH", str(Path(__file__).resolve().parents[1]), prepend=os.pathsep)
     monkeypatch.chdir(root)
-    monkeypatch.setattr(app.state, "platform", PlatformConfigService(root), raising=False)
+    app = FastAPI()
+    app.include_router(router, prefix=BASE)
+    app.state.platform = PlatformConfigService(root)
     return TestClient(app)
 
 

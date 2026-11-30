@@ -64,6 +64,9 @@ def _make_session(tmp_path: Path) -> tuple[Path, Path]:
     vtt.write_text(_VTT, encoding="utf-8")
     players = tmp_path / "players.yaml"
     players.write_text(_PLAYERS, encoding="utf-8")
+    (tmp_path / "party.yaml").write_text(
+        "characters:\n- {name: Vukradin, sheet: Vukradin.md}\n", encoding="utf-8"
+    )
     return vtt, players
 
 

@@ -728,6 +728,8 @@ async def authority_init(request: Request, payload: dict):
         if not isinstance(campaign, str) or not campaign.strip():
             raise HTTPException(status_code=400, detail="campaign must be a non-empty string")
         args += ["--campaign", campaign.strip()]
+    if request.headers.get("accept") == "application/json":
+        return await _authority_json(request, *args)
     return _sse_response(_authority_command(root, *args))
 
 

@@ -12,6 +12,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -455,3 +457,22 @@ class TestApplyEnvConstruction:
         assert rc == 0
         assert f"DATA_DIRS={rt / 'data'}:{rt / 'homebrew'}" in out
         assert f"CAMPAIGN_DIR={campaign.resolve()}" in out
+
+
+def test_launcher_status_discovers_default_host_wiring(campaign, fivetools_root, tmp_path):
+    home = tmp_path / "home"
+    _write_yaml(home / ".config/campaigngenerator/wiring.yaml", {
+        "fivetools_data_root": str(fivetools_root),
+    })
+    _write_yaml(campaign / "config" / rr.REFS_FILENAME, {"canonical": "all"})
+    repo = Path(__file__).resolve().parent.parent
+    env = dict(os.environ, HOME=str(home), PYTHONPATH=str(repo))
+    for key in ("MNEME_WIRING", "FIVETOOLS_DATA_ROOT"):
+        env.pop(key, None)
+    result = subprocess.run(
+        [sys.executable, "-m", "pipelines.rlm.launch_5etools_mcp",
+         "--campaign-dir", str(campaign), "--status"],
+        cwd=tmp_path, env=env, capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert str(fivetools_root) in result.stdout

@@ -1408,14 +1408,13 @@ def test_narrate_cmd_passes_party_config(tmp_path):
     assert cmd[cmd.index("--party-config") + 1] == str(camp / "config" / "party.yaml")
 
 
-def test_plan_cmd_never_gets_party_config(tmp_path):
-    """sd_plan takes --party as raw prompt text and declares no
-    --party-config; passing one would abort the run with 'unrecognized
-    arguments'."""
-    import inspect
-    src = inspect.getsource(scene_editor._build_plan_cmd)
-    assert "--party-config" not in src
-    assert "_party_args" not in src
+def test_plan_cmd_passes_party_config(tmp_path):
+    *_paths, cfg = _smoothed_boundary_cfg(tmp_path)
+    result = scene_editor._build_plan_cmd(None, cfg)
+    assert isinstance(result, list), result
+    roster = Path(cfg.campaign_dir) / "config" / "party.yaml"
+    assert _arg_after(result, "--party-config") == str(roster)
+    assert "--characters" not in result
 
 
 def test_enhance_cmd_stays_roster_free(tmp_path):

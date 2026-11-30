@@ -365,3 +365,47 @@ def test_all_four_non_gm_documents_use_only_complete_classified_support(tmp_path
     assert rc == 2
     assert "reviewed coverage for every supporting source" in err
     assert "thorin.md" not in err and "GM_SECRET_SENTINEL" not in err
+
+
+@pytest.mark.parametrize("refresh", [("--rechunk", "002"), ("--force",)])
+@pytest.mark.parametrize("authority_changes", [False, True])
+def test_a_failed_audience_refresh_cannot_reuse_the_old_success(tmp_path, monkeypatch, refresh, authority_changes):
+    root = cs.state_campaign(tmp_path)
+    chapter = next((root / "docs" / "summaries").glob("002-*.md"))
+    chapter.write_bytes(chapter.read_bytes().replace(b"## NPCs", b"<!-- anchor: public-npcs -->\n## NPCs", 1))
+    assert cs.run_cli(["build", *cs.common(root), "--force"])[0] == 0
+    source = chapter.read_bytes()
+    public = source[source.index(b"<!-- anchor: public-npcs -->"):source.index(b"## Locations")]
+    ledger = AuthorityLedger(version=2, campaign="state", revision=1, records=[
+        _record("player-npcs", "public-npcs", {"players"}, public, source=f"docs/summaries/{chapter.name}"),
+    ])
+    write_ledger(root, ledger)
+    models = cs.fake_models(monkeypatch)
+    args = [*cs.extract_args(root), "--audience", "players"]
+    assert cs.run_cli(args)[0] == 0
+    directory = audience_state_dir(cs.range_dir(root), "players") / "notes"
+    (checked,) = directory.glob("*.checked.json")
+    before = {path.name: path.read_bytes() for path in directory.iterdir()}
+    models.extract_calls.clear()
+
+    def uncited(*args, **kwargs):
+        answer = models.extract_render(*args, **kwargs)
+        if authority_changes:
+            write_ledger(root, ledger.model_copy(update={"revision": 2}))
+        return re.sub(r" \[ch [^\]]+\]", "", answer)
+
+    monkeypatch.setattr("pipelines.summary_native.extract.render_part", uncited)
+    rc, _, err = cs.run_cli([*args, *refresh])
+    assert len(models.extract_calls) == 2
+    if authority_changes:
+        assert rc == 2 and "authority inputs changed" in err
+        assert {path.name: path.read_bytes() for path in directory.iterdir()} == before
+        return
+
+    assert rc == 3 and "uncited" in err
+    assert not checked.exists()
+    models.extract_calls.clear()
+    monkeypatch.setattr("pipelines.summary_native.extract.render_part", models.extract_render)
+    assert cs.run_cli(args)[0] == 0
+    assert [call["range"] for call in models.extract_calls] == ["002-002"]
+    assert checked.is_file()

@@ -41,9 +41,9 @@ def refuse(w: ApplyWorld, needle: str, *, code: int = 3, **kw) -> str:
     """Apply, expect the refusal, and prove nothing was activated or written under ``docs/grounding``."""
     before = tree(w)
     out = w.apply(expect=code, **kw)
-    assert needle in out["error"], out["error"]
+    assert needle in out["message"], out["message"]
     assert w.active() == w.old_generation and tree(w) == before  # exit before activation: not one byte moved
-    return out["error"]
+    return out["message"]
 
 
 def test_a_fresh_rebase_applies(w):  # the control: the same build, nothing moved
@@ -78,7 +78,7 @@ def test_another_generation_activated_is_a_conflict(w):
     write_active_layout(w.root, older[0], other["activation_id"])  # the same call a real activation makes
     moved = tree(w)
     out = w.apply(expect=3)
-    assert "REBASE_STALE" in out["error"] and "active baseline" in out["error"], out["error"]
+    assert "REBASE_STALE" in out["message"] and "active baseline" in out["message"], out["message"]
     assert tree(w) == moved and bl.bind(w.root).generation_id == older[0]  # nothing was activated over it
 
 
@@ -108,13 +108,13 @@ def test_a_repair_decision_changed_after_the_review(w):  # the approval moved
 
 def test_the_rebase_decisions_revised(w):
     with w.cap.active():
-        review = run(w.cap, w.root, "rebase", "show", "--plan", w.plan_id)["data"]
+        review = run(w.cap, w.root, "rebase", "show", "--plan", w.plan_id)
         argv = ["rebase", "decide", "--plan", w.plan_id, "--reviewer", "gm", "--reason", "read again, differently"]
         for c in (2, 3, 4, 5):
             argv += ["--source-decision", f"{c}=adopt-with-repairs"]
         for m in review["unknown_members"]:
             argv += ["--member-decision", f"{m['member']}=attested-unaffected"]
-        assert run(w.cap, w.root, *argv)["data"]["written"] is True
+        assert run(w.cap, w.root, *argv)["written"] is True
     refuse(w, "rebase decisions")
 
 

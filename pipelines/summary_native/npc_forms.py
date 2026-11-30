@@ -27,6 +27,7 @@ from pathlib import Path
 
 import yaml
 
+from campaignlib.textproc import norm_subject
 from pipelines.summary_native import schema
 
 WORDLIST_PATH = Path(__file__).resolve().parent / "data" / "english_words.txt"
@@ -129,6 +130,8 @@ class FormIndex:
     #: ``plays`` names that resolve to no registry entity (reported, never guessed at)
     unresolved_players: tuple[tuple[str, str], ...] = ()  # (player, character)
     pattern: re.Pattern[str] | None = None
+    non_npc_types: dict[str, str] = field(default_factory=dict)
+    not_entities: frozenset[str] = frozenset()
 
     # ── queries ────────────────────────────────────────────────────────────
 
@@ -152,6 +155,11 @@ class FormIndex:
         """
         scope = self.registry_scopes.get(subject)
         if scope is None:
+            key = norm_subject(subject)
+            if key in self.non_npc_types:
+                return False, f"registered as {self.non_npc_types[key]}"
+            if key in self.not_entities:
+                return False, "ruled not an entity"
             return False, "not in registry"
         if subject in self.player_characters:
             return False, PLAYER_CHARACTER_EXCLUSION
@@ -225,6 +233,7 @@ def build_form_index(registry, corpus_dossiers, wordlist, rulings, players=None)
 
     reg_npc_forms: dict[str, list[str]] = {}
     registry_scopes: dict[str, str] = {}
+    non_npc_types: dict[str, str] = {}
     if registry is not None:
         for e in registry.entities:
             names = [e.name, *e.aliases]
@@ -233,6 +242,8 @@ def build_form_index(registry, corpus_dossiers, wordlist, rulings, players=None)
             if e.type == "npc":
                 registry_scopes[e.name] = e.scope
                 reg_npc_forms[e.name] = [s for s in names if s]
+            else:
+                non_npc_types.update({norm_subject(s): e.type for s in names if s})
     for d in dossiers:
         own(d.subject, (d.type, d.subject))
         for h in d.headings:
@@ -313,6 +324,8 @@ def build_form_index(registry, corpus_dossiers, wordlist, rulings, players=None)
         forms=forms,
         stem_forms={s: tuple(sorted(t)) for s, t in sorted(stem_forms.items())},
         registry_scopes=registry_scopes,
+        non_npc_types=non_npc_types,
+        not_entities=frozenset(norm_subject(n) for n in registry.not_entities) if registry else frozenset(),
         registry_only=registry_only,
         rulings=link_rulings,
         ruled_ambiguity=ruled_ambiguity,

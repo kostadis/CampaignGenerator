@@ -162,7 +162,7 @@ class _OpenAICompatClient:
     def __init__(self, endpoint: str, model_override: str | None = None,
                  api_key: str = "not-needed"):
         try:
-            from openai import OpenAI
+            from openai import OpenAI, Timeout
         except ImportError:
             print("Error: openai not installed. Run: pip install openai", file=sys.stderr)
             sys.exit(1)
@@ -204,10 +204,9 @@ class _OpenAICompatClient:
         # treats as retryable and reopens on a fresh socket) in minutes, not
         # never. The budget is the model's registry read_timeout; DGX_READ_TIMEOUT
         # still overrides it.
-        import httpx
         env_to = os.environ.get("DGX_READ_TIMEOUT")
         read_timeout = float(env_to) if env_to else cfg.read_timeout
-        timeout = httpx.Timeout(connect=10.0, read=read_timeout, write=30.0, pool=30.0)
+        timeout = Timeout(connect=10.0, read=read_timeout, write=30.0, pool=30.0)
         self.oai = OpenAI(base_url=base_url, api_key=api_key, timeout=timeout)
         self.messages = _OpenAICompatMessages(self)
 
@@ -265,17 +264,16 @@ class _OpenRouterClient:
                 "export OPENROUTER_API_KEY in the environment."
             )
         try:
-            from openai import OpenAI
+            from openai import OpenAI, Timeout
         except ImportError:
             print("Error: openai not installed. Run: pip install openai", file=sys.stderr)
             sys.exit(1)
         base_url = (os.environ.get("OPENROUTER_BASE_URL")
                     or OPENROUTER_DEFAULT_BASE_URL).rstrip("/")
         self.model_override = model_override or os.environ.get("OPENROUTER_MODEL")
-        import httpx
         env_to = os.environ.get("OPENROUTER_READ_TIMEOUT")
         read_timeout = float(env_to) if env_to else 600.0
-        timeout = httpx.Timeout(connect=10.0, read=read_timeout, write=30.0, pool=30.0)
+        timeout = Timeout(connect=10.0, read=read_timeout, write=30.0, pool=30.0)
         self.oai = OpenAI(base_url=base_url, api_key=api_key, timeout=timeout)
         self.messages = _OpenRouterMessages(self)
 
@@ -816,13 +814,12 @@ def _claude_code_generate(
                 # Older CLI versions treat hitting the cap as a hard error and
                 # discard the text, rather than auto-continuing (see
                 # docstring). Re-phrase the env-var-centric message in terms
-                # of the caller's knob (--narrate-tokens / max_tokens).
+                # of the shared output-token setting.
                 if max_tokens and "output token maximum" in result_text:
                     raise RuntimeError(
                         f"claude -p hit the {max_tokens}-token output ceiling and "
                         f"returned no text (this CLI version errors on overflow "
-                        f"rather than auto-continuing). Raise --narrate-tokens "
-                        f"/ max_tokens for this run.")
+                        f"rather than auto-continuing). Raise max_tokens for this run.")
                 raise RuntimeError(f"claude -p error: {result_text[:500]}")
 
             if num_text_turns > 1:

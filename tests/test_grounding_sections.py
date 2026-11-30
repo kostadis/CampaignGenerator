@@ -421,3 +421,92 @@ def test_assemble_covers_the_whole_doc_even_for_a_single_section_build(tmp_path)
     assert "threads" in combined, (
         "assembly must surface the unselected required section, otherwise the "
         "UI has nothing to key its signpost on")
+
+
+def test_planning_notes_are_explicit_ordered_sources(tmp_path):
+    camp = _campaign(tmp_path)
+    (camp / "notes").mkdir()
+    for name in ("a", "b", "scratch"):
+        (camp / f"notes/{name}.md").write_text(f"Body of {name}.\n")
+    legacy = camp / "docs/planning_notes.md"
+    legacy.write_text("Legacy notes awaiting selection.\n")
+    config = camp / "config/projections.yaml"
+    config.parent.mkdir()
+    config.write_text(yaml.safe_dump({
+        "inputs": {"planning_notes": ["notes/b.md", "notes/a.md"]},
+    }))
+    result = run_cli(camp, "build", "--doc", "planning")
+    assert result.returncode == 0, result.stderr
+    draft = camp / "docs/projections/planning_draft.md"
+    rendered = draft.read_text()
+    assert rendered.index("### Source: `notes/a.md`") < rendered.index("### Source: `notes/b.md`")
+    assert "Body of a." in rendered and "Body of b." in rendered
+    assert "Body of scratch" not in rendered and "Legacy notes awaiting selection" not in rendered
+
+    config.write_text(yaml.safe_dump({"inputs": {"planning_notes": []}}))
+    result = run_cli(camp, "build", "--doc", "planning", "--sections", "threads")
+    assert result.returncode == 0, result.stderr
+    assert "Body of a." not in draft.read_text()
+
+
+def test_missing_selected_planning_note_is_reported_before_build(tmp_path):
+    camp = _campaign(tmp_path)
+    config = camp / "config/projections.yaml"
+    config.parent.mkdir()
+    config.write_text(yaml.safe_dump({"inputs": {"speculations": ["notes/moved.md"]}}))
+    result = run_cli(camp, "list", "--doc", "planning", "--json")
+    assert result.returncode == 0, result.stderr
+    row = next(row for row in json.loads(result.stdout)["sections"]
+               if row["name"] == "speculations")
+    assert row["state"] == "no-input"
+    assert row["missing"] == ["notes/moved.md"]
+
+    result = run_cli(camp, "build", "--doc", "planning", "--sections", "threads")
+    assert result.returncode != 0
+    assert "notes/moved.md" in result.stderr
+    assert not (camp / "docs/projections/planning_draft.md").exists()
+
+
+def test_legacy_custom_planning_note_can_join_new_notes(tmp_path):
+    camp = _campaign(tmp_path)
+    (camp / "refs").mkdir()
+    (camp / "refs/custom.md").write_text("Legacy path.\n")
+    (camp / "notes").mkdir()
+    (camp / "notes/new.md").write_text("New note.\n")
+    config = camp / "config/projections.yaml"
+    config.parent.mkdir()
+    config.write_text(yaml.safe_dump({"inputs": {"planning_notes": "refs/custom.md"}}))
+    result = run_cli(camp, "build", "--doc", "planning")
+    assert result.returncode == 0, result.stderr
+    draft = camp / "docs/projections/planning_draft.md"
+    assert "Legacy path." in draft.read_text()
+
+    config.write_text(yaml.safe_dump({
+        "inputs": {"planning_notes": ["refs/custom.md", "notes/new.md"]},
+    }))
+    result = run_cli(camp, "build", "--doc", "planning")
+    assert result.returncode == 0, result.stderr
+    assert "Legacy path." in draft.read_text() and "New note." in draft.read_text()
+
+
+def test_explicit_note_symlink_cannot_escape_campaign_after_selection(tmp_path):
+    camp = _campaign(tmp_path / "campaign")
+    (camp / "notes").mkdir()
+    selected = camp / "notes/selected.md"
+    selected.write_text("Allowed.\n")
+    config = camp / "config/projections.yaml"
+    config.parent.mkdir()
+    config.write_text(yaml.safe_dump({
+        "inputs": {"planning_notes": ["notes/selected.md"]},
+    }))
+    result = run_cli(camp, "build", "--doc", "planning")
+    assert result.returncode == 0, result.stderr
+
+    outside = tmp_path / "external.md"
+    outside.write_text("Outside the campaign.\n")
+    selected.unlink()
+    selected.symlink_to(outside)
+    result = run_cli(camp, "build", "--doc", "planning")
+    assert result.returncode != 0
+    assert "notes/selected.md" in result.stderr
+    assert "Outside the campaign." not in result.stdout

@@ -518,7 +518,8 @@ def _upsert(state: RunState, subject: str, outcome: MemberOutcome, receipt_ref: 
 
 
 def advance(campaign_dir: Path | str, plan: DeltaPlan, *, batch_size: int = DEFAULT_BATCH_SIZE,
-            force: bool = False, publisher=None, now=None, write_receipt: bool = True) -> RunReport:
+            force: bool = False, publisher=None, now=None, write_receipt: bool = True,
+            allow_historical_parse: bool = False) -> RunReport:
     """Continue the run from its last durable stage; reuse compatible completed work by digest.
 
     Never makes a model call for a stage whose inputs are unchanged.  A run already complete is
@@ -605,7 +606,7 @@ def advance(campaign_dir: Path | str, plan: DeltaPlan, *, batch_size: int = DEFA
                     if not members:
                         return []
                     with count_model_calls(calls):
-                        out = npc_update.draft(root, plan, now=now)
+                        out = npc_update.draft(root, plan, now=now, allow_historical_parse=allow_historical_parse)
                     if out.exit_code != 0:
                         raise DeltaRefusal(f"drafting did not complete (exit {out.exit_code}); "
                                            "re-run resume to continue", EXIT_REFUSAL)

@@ -514,7 +514,7 @@ _NOISE_MESSAGES = {
     "negated-status": '"{token}" appears only in a statement that no status is established',
     "spelled-number": '"{token}" matches "{resolved_by}" in the cited evidence once number spelling is normalised',
     "synonym": '"{token}" is supported by "{resolved_by}" in the evidence',
-    "other-citation": '"{token}" is in {resolved_by}, which this sentence also cites',
+    "other-citation": '"{token}" is in {resolved_by}, which this line also cites',
 }
 
 
@@ -533,6 +533,7 @@ def _semantic_kwargs(semantic: _SemanticResult, finding: Finding) -> dict:
         kwargs["extra_details"] = {
             "check": "number",
             "tokens": list(info.tokens),
+            "markers": list(info.tokens),
             "sentence": info.sentence,
             "cited_scenes": list(info.cited_scenes),
         }

@@ -90,14 +90,16 @@ def _decision(item, *, expected: int, disposition: str, note: str, verdict: str 
     }
 
 
-def plan_carry(root: Path, review_id: str, *, source_review_id: str) -> dict:
+def plan_carry(root: Path, review_id: str, *, source_review_id: str,
+               verified_legacy_drafts: frozenset[str] = frozenset()) -> dict:
     """Plan which current approvals in ``source_review_id`` carry to ``review_id``.
 
     An item carries only when the same item id holds a current *approve*
     decision in the source review and nothing the GM judged has changed: the
     same action, claim text, diagnostic messages and source path, and for an
-    NPC draft sign-off the identical draft sha256 (which must also still pass
-    the sign-off guard).  Everything else is listed as needing review.
+    NPC draft sign-off the identical draft sha256 and reviewed dependency
+    digest. A legacy draft can carry when its caller validated the previous
+    binding. Every carried draft must still pass the sign-off guard.
     """
     if review_id == source_review_id:
         raise ReviewStoreError("REVIEW_CARRY_INVALID: source and target review are the same", "REVIEW_CARRY_INVALID")
@@ -132,6 +134,14 @@ def plan_carry(root: Path, review_id: str, *, source_review_id: str) -> dict:
             new_sha = item.proposed_action.details.get("draft_sha256")
             if old_sha != new_sha:
                 reason = "draft bytes changed"
+            elif (
+                old.proposed_action.details.get("dependency_sha256") != item.proposed_action.details.get("dependency_sha256")
+                and not (
+                    old.proposed_action.details.get("dependency_sha256") is None
+                    and item.proposed_action.details.get("draft_path") in verified_legacy_drafts
+                )
+            ):
+                reason = "reviewed dossier dependencies changed"
             else:
                 blocker = npc_signoff_blocker(root, item)
                 if blocker is not None:

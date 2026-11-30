@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from pathlib import Path
 
 import httpx
 
@@ -37,6 +36,8 @@ def _expected_cli(root) -> list[tuple[str, str, dict | None, list[str], bool]]:
          ["associate", "decide", "a1", *c, "--plan", "p1", "--decision", "approve", "--reason", "ok",
           "--reviewer", "gm", "--json"], False),
         ("POST", "/plans/p1/npc/draft", {}, ["npc", "draft", *c, "--plan", "p1"], True),
+        ("POST", "/plans/p1/npc/draft", {"allow_historical_parse": True},
+         ["npc", "draft", *c, "--plan", "p1", "--allow-historical-parse"], True),
         ("POST", "/plans/p1/npc/verify", {}, ["npc", "verify", *c, "--plan", "p1"], True),
         ("POST", "/plans/p1/npc/Brannoc/attest", {"reason": "r", "publication": "abc"},
          ["npc", "attest", "Brannoc", *c, "--plan", "p1", "--reason", "r", "--publication", "abc", "--json"], False),
@@ -62,6 +63,8 @@ def _expected_cli(root) -> list[tuple[str, str, dict | None, list[str], bool]]:
          ["grounding", "apply", *c, "--plan", "p1", "--preview-sha", "s"], True),
         ("GET", "/plans/p1/status", None, ["run", "status", *c, "--plan", "p1", "--json"], False),
         ("POST", "/plans/p1/resume", {}, ["run", "resume", *c, "--plan", "p1"], True),
+        ("POST", "/plans/p1/resume", {"allow_historical_parse": True},
+         ["run", "resume", *c, "--plan", "p1", "--allow-historical-parse"], True),
         ("GET", "/plans/p1/receipt", None, ["receipt", *c, "--plan", "p1", "--json"], False),
         ("GET", "/plans/p1/review", None, ["review", "show", *c, "--plan", "p1", "--json"], False),
         ("POST", "/plans/p1/review/handoff", {}, ["review", "handoff", *c, "--plan", "p1", "--json"], False),
@@ -140,14 +143,17 @@ def test_npc_confirmation_can_return_structured_cli_outcome(tmp_path, monkeypatc
     client = client_for(root, monkeypatch)
     recorded = []
 
+    outcome = {"ok": False, "code": "RECOVERY", "message": "Unconfirmed",
+               "data": {"publication_status": "unconfirmed", "request_id": "r1"}}
+
     async def fake_json(argv, *, cwd=None, timeout_seconds=30.0):
         recorded.append(argv)
-        return {"publication_status": "unconfirmed", "request_id": "r1"}
+        return outcome
 
     monkeypatch.setattr(router_mod, "_run_json", fake_json)
     response = _request(client, "POST", "/plans/p1/npc/publish", headers={"Accept": "application/json"},
                         json={"members": ["Brannoc"], "preview_sha": "s"})
-    assert response.json() == {"publication_status": "unconfirmed", "request_id": "r1"}
+    assert response.json() == outcome
     assert recorded == [[console_script("summary_native"), "delta", "npc", "publish",
                          "--campaign-dir", str(root), "--plan", "p1", "--member", "Brannoc",
                          "--preview-sha", "s", "--json"]]
@@ -171,7 +177,7 @@ def _sequence(root, face):
     source = str(root / "docs" / "summaries" / "003-the-new-fire.md")
     plan = face("POST", "/plans", {"sources": [source], "product": ["npc"]},
                 ["plan", "--product", "npc", "--source", source])
-    pid = plan["plan_id"]
+    pid = plan["data"]["plan_id"]
     cli_json(["delta", "census", "--campaign-dir", str(root), "--plan", pid, "--json"])
     store = root / "docs" / "summaries" / "delta" / "associations" / f"{pid}.json"
     store.parent.mkdir(parents=True, exist_ok=True)
@@ -192,9 +198,6 @@ def test_plan_decision_and_receipt_records_match_cli(tmp_path, monkeypatch):
     root = copy_fixture(tmp_path)
     init_identity(root)
     client = client_for(root, monkeypatch)
-    # The console script can come from an older installed wheel. Run its
-    # subprocess against the same checkout as the in-process CLI face.
-    monkeypatch.setenv("PYTHONPATH", str(Path(__file__).resolve().parents[1]), prepend=":")
 
     def via_cli(method, path, body, cli):
         code, rec = cli_json(_cli_argv(cli, root))
@@ -209,8 +212,9 @@ def test_plan_decision_and_receipt_records_match_cli(tmp_path, monkeypatch):
     cli_records = _sequence(root, via_cli)
     http_records = _sequence(root, via_http)
     for c, h in zip(cli_records, http_records):
+        assert set(c) == set(h) == {"ok", "code", "message", "data"}
         assert normalise(c, (root,)) == normalise(h, (root,))
-    assert cli_records[0]["plan_id"] == http_records[0]["plan_id"]
+    assert cli_records[0]["data"]["plan_id"] == http_records[0]["data"]["plan_id"]
 
 
 def _cli_argv(cli, root):

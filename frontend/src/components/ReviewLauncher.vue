@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { ref, computed, watch, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
+import ReviewSetup from './ReviewSetup.vue'
+const reviewSetup = ref<InstanceType<typeof ReviewSetup> | null>(null)
+const setupReady = ref(true)
 const props = defineProps<{ context: 'npc' | 'grounding'; selected?: string[] }>()
 const reviewId=ref(''), selection=ref(''), bundle=ref(''), grant=ref(''), transaction=ref(''), plan=ref('')
 const host=ref('127.0.0.1'), port=ref<number|''>(''), origin=ref('http://127.0.0.1:8766'), generation=ref(1)
@@ -17,7 +20,7 @@ const given=(value:number|'')=>typeof value==='number'&&Number.isFinite(value)
 async function request(path:string, method:'GET'|'POST'='POST', payload?:object) {
   busy.value=true; note.value=''
   try { const response=await fetch(`/api/reviews${path}`,{method,headers:payload?{'Content-Type':'application/json'}:undefined,body:payload?JSON.stringify(payload):undefined}); const body=await response.json()
-    if(!response.ok||body.ok===false) { if(body.data) result.value=JSON.stringify(body.data,null,2); throw new Error(body.message||body.detail||`Review command failed (${response.status})`) }
+    if(!response.ok||body.ok===false) { if (['REVIEW_NOT_INITIALIZED','REVIEW_AUTHORITY_REQUIRED'].includes(body.code)) void reviewSetup.value?.refresh().catch(() => {}); if(body.data) result.value=JSON.stringify(body.data,null,2); throw new Error(body.message||body.detail||`Review command failed (${response.status})`) }
     reviewId.value=body.data?.review_id||reviewId.value; generation.value=body.data?.generation||generation.value; grant.value=body.data?.grant_id||grant.value; if(path.includes("/dependencies/migrate")) dependencyPlan.value=body.data?.plan_sha256||dependencyPlan.value; else plan.value=body.data?.plan_sha256||plan.value; result.value=JSON.stringify(body.data??body,null,2)
     capabilityUrl.value=body.data?.capability_url||body.data?.url||''; note.value=body.message||'Completed.'; return body
   } catch(error) { note.value=error instanceof Error?error.message:String(error); return null } finally { busy.value=false }
@@ -87,11 +90,12 @@ async function openWholeBundlePromotion(){await router.push('/grounding/promotio
   <section class="review-launcher" aria-labelledby="review-launcher-title">
     <h2 id="review-launcher-title">Review queue</h2><p>Create and manage a private review queue. Decisions remain separate from correction and publication actions.</p>
     <p v-if="props.selected?.length">{{ props.selected.length }} NPC subjects are selected in the dossier view. Save the literal dossier paths in the selection file below before creating the review.</p>
+    <ReviewSetup ref="reviewSetup" @status="setupReady = $event.authority_initialized && $event.review_initialized" />
     <label>Selection file <input v-model="selection" placeholder="campaign/selections/npcs.json"></label><label>Review ID <input v-model="reviewId"></label><label>Expected generation <input v-model.number="generation" type="number" min="1"></label>
     <div class="actions">
       <label>Review kind <select v-model="createKind"><option v-if="props.context==='npc'" value="npc_verification">NPC verification</option><option v-if="props.context!=='npc'" value="grounding_documents">Grounding documents</option><option value="duplicate_identity">Duplicate identity pairs</option></select></label>
-      <button :disabled="busy||!selection" @click="request('/create','POST',{kind:createKind,selection})">Create selected review</button><button v-if="props.context!=='npc'" :disabled="busy||!reviewId||!selection" @click="request(`/${rid()}/document/create`,'POST',{selection})">Add selected documents to this review</button>
-      <button :disabled="busy" @click="request('/init','POST',{})">Initialize</button><button :disabled="busy" @click="request('/migrate','POST',{dry_run:true})">Preview migration</button><button :disabled="busy||!plan" @click="request('/migrate','POST',{plan_sha256:plan})">Apply migration</button>
+      <button :disabled="busy||!selection||!setupReady" @click="request('/create','POST',{kind:createKind,selection})">Create selected review</button><button v-if="props.context!=='npc'" :disabled="busy||!reviewId||!selection" @click="request(`/${rid()}/document/create`,'POST',{selection})">Add selected documents to this review</button>
+      <button :disabled="busy" @click="request('/migrate','POST',{dry_run:true})">Preview migration</button><button :disabled="busy||!plan" @click="request('/migrate','POST',{plan_sha256:plan})">Apply migration</button>
       <button :disabled="busy" @click="request('','GET')">List reviews</button><button :disabled="busy||!reviewId" @click="request(`/${rid()}/status`,'GET')">Refresh status</button><button :disabled="busy||!reviewId" @click="request(`/${rid()}?${given(pageLimit)?`limit=${pageLimit}`:''}${cursor?`&cursor=${encodeURIComponent(cursor)}`:''}`,'GET')">Queue page</button><button :disabled="busy||!reviewId||!itemId" @click="request(`/${rid()}?item=${encodeURIComponent(itemId)}${given(sectionOffset)?`&section_offset=${sectionOffset}`:''}`,'GET')">Read item</button>
       <button :disabled="busy||!reviewId" @click="request(`/${rid()}/access/issue`,'POST',given(expiresIn)?{expires_in:expiresIn}:{})">Issue private link</button>
       <button :disabled="busy||!reviewId" @click="request(`/${rid()}/service/start`,'POST',{host,origin,...(given(port)?{port}:{}),...(tlsCert&&tlsKey?{tls_cert:tlsCert,tls_key:tlsKey}:{})})">Start reviewer</button><button :disabled="busy||!reviewId" @click="request(`/${rid()}/service/status`,'GET')">Reviewer status</button><button :disabled="busy||!reviewId" @click="request(`/${rid()}/service/stop`,'POST',{})">Stop reviewer</button>
