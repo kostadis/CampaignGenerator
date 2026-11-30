@@ -597,7 +597,7 @@ def _create_duplicate_review(root: Path, selection_path: Path) -> dict:
     return create_review(root,manifest,custody,items)
 
 
-def _create_verified_dossier_review(root:Path,dossiers:list[dict])->dict:
+def _create_verified_dossier_review(root:Path,dossiers:list[dict],*,dependencies=None)->dict:
     """Run the real aggregate verifier for a literal dossier selection."""
     from pipelines.summary_native import npc_verify,parse
     from pipelines.summary_native.review.models import SubjectReference
@@ -642,14 +642,14 @@ def _create_verified_dossier_review(root:Path,dossiers:list[dict])->dict:
     items.extend(_npc_signoff_items(identity.campaign_id,review_id,selected,{
         value.draft_path: str(entry["npc"])
         for value, entry in zip(selected, dossiers)
-    },verification_complete=True))
+    },verification_complete=True,dependencies=dependencies))
     sources=list(source_map.values())
     custody=SourceCustodyGeneration(campaign_id=identity.campaign_id,review_id=review_id,generation=1,recorded_at=now,sources=tuple(sources))
     manifest=ReviewManifest(campaign_id=identity.campaign_id,review_id=review_id,kind="npc_verification",generation=1,created_at=now,created_by="local-cli",selection=tuple(selection_refs),items=tuple({"campaign_id":identity.campaign_id,"review_id":review_id,"item_id":item.item_id,"revision":item.revision,"review_digest":item.review_digest} for item in items),source_manifest={"campaign_id":identity.campaign_id,"review_id":review_id,"generation":1,"digest":custody.custody_digest},rule_versions=({"rule_id":"npc-verify","version":"1"},))
     return create_review(root,manifest,custody,items)
 
 
-def _npc_signoff_items(campaign_id,review_id,selections,names,*,verification_complete:bool):
+def _npc_signoff_items(campaign_id,review_id,selections,names,*,verification_complete:bool,dependencies=None):
     """Create one whole-draft signoff item per exact selected NPC draft."""
     items=[]; seen=set()
     for selection in selections:
@@ -668,7 +668,7 @@ def _npc_signoff_items(campaign_id,review_id,selections,names,*,verification_com
             diagnostics=({"diagnostic_id":f"npc-draft-signoff-{item_id[-12:]}","legacy_code":"npc-draft-signoff-required","message":"Independent exact-draft approval is required before publication.","blocking":False,"details":{"mechanical_verdict":selection.result.verdict,"verification_complete":verification_complete}},),
             categories={"citation_non_entailment"},severity="needs_judgment",assignment_basis="gm_confirmed",
             rationale="Publication requires a separate GM signoff for exact draft bytes after a complete mechanical verification.",
-            proposed_action={"action":"signoff_npc_draft","details":{"npc":names.get(selection.draft_path,selection.draft_path),"draft_path":selection.draft_path,"draft_sha256":digest,"mechanical_verdict":selection.result.verdict,"verification_complete":verification_complete}},
+            proposed_action={"action":"signoff_npc_draft","details":{"npc":names.get(selection.draft_path,selection.draft_path),"draft_path":selection.draft_path,"draft_sha256":digest,"mechanical_verdict":selection.result.verdict,"verification_complete":verification_complete, **({"dependency_sha256": dependencies[selection.draft_path]} if dependencies else {})}},
             scope={"kind":"document","value":selection.draft_path},
             rule_versions=({"rule_id":"npc-draft-signoff","version":"1"},),
             input_bindings=({"source_id":selection.draft_source_id,"path":selection.draft_path,"custody_sha256":digest,"semantic_sha256":digest},),
@@ -676,7 +676,9 @@ def _npc_signoff_items(campaign_id,review_id,selections,names,*,verification_com
     return items
 
 
-def _create_combined_dossier_handoff(root:Path,dossiers:list[dict])->dict:
+def _create_combined_dossier_handoff(root: Path, dossiers: list[dict], *,
+                                     legacy_review_id: str | None = None,
+                                     verified_legacy_drafts: frozenset[str] = frozenset()) -> dict:
     """One combined NPC review for a delta, reusing prior valid sign-offs (spec 039 T061).
 
     Creates the review exactly as ``_create_verified_dossier_review`` does, then plans a carry from every
@@ -685,7 +687,8 @@ def _create_combined_dossier_handoff(root:Path,dossiers:list[dict])->dict:
     vouch for are left for fresh review.  Nothing here approves anything the GM did not already approve.
     """
     from pipelines.summary_native.review.delegated import plan_carry,submit_decisions
-    created=_create_verified_dossier_review(root,dossiers)
+    dependencies = {d["draft_path"]: d["dependency_sha256"] for d in dossiers if "dependency_sha256" in d}
+    created=_create_verified_dossier_review(root,dossiers,dependencies=dependencies)
     review_id=created["review_id"]
     priors=[]
     for entry in list_reviews(root):
@@ -695,7 +698,8 @@ def _create_combined_dossier_handoff(root:Path,dossiers:list[dict])->dict:
     carried=[]; reused_from={}
     judged=set()  # items a NEWER prior review already ruled on (any verdict, incl. withdrawn): older approvals never carry past them
     for _created_at,source in sorted(priors,reverse=True):
-        plan=plan_carry(root,review_id,source_review_id=source)
+        legacy_drafts = verified_legacy_drafts if source == legacy_review_id else frozenset()
+        plan = plan_carry(root, review_id, source_review_id=source, verified_legacy_drafts=legacy_drafts)
         _m,_i,source_events,_s=read_review_state(root,source)
         source_judged={event.get("item_id") for event in source_events if event.get("item_id")}
         plan["carried"]=[value for value in plan["carried"] if value["decision"]["item_id"] not in judged]

@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-import argparse
 import contextlib
-import json
 import sys
 from pathlib import Path
 
 from .client import client_options
 from . import npc_update
 from .cli import DELTA_HANDLERS
+from .cli_result import emit as _emit, guarded as _guard
 from .errors import EXIT_OK, EXIT_REFUSAL, EXIT_USAGE, DeltaRefusal
 from .plan import load_plan, plans_dir
 from .publication_remote import DESTINATION_REL, PublicationRemote, configure_destination
@@ -26,37 +25,19 @@ def _plan(args, root: Path):
     return load_plan(plans_dir(root), args.plan)
 
 
-def _emit(args, record: dict, text: str) -> None:
-    print(json.dumps(record, indent=2, sort_keys=True, ensure_ascii=False) if args.json else text)
-
-
-def _guard(fn):
-    def wrapper(args: argparse.Namespace, *extra) -> int:
-        try:
-            return fn(args, *extra)
-        except DeltaRefusal as e:
-            if args.json:
-                print(json.dumps({"error": e.message, "exit_code": e.exit_code}))
-            print(f"Error: {e.message}", file=sys.stderr)
-            return e.exit_code
-    return wrapper
-
-
 @_guard
 def _npc_draft(args) -> int:
     root = _campaign(args)
     plan = _plan(args, root)
-    if getattr(args, "allow_historical_parse", False):
-        npc_update.allow_historical_parse(root, "--allow-historical-parse given to `delta npc draft`")
     # run_draft narrates progress on stdout; under --json stdout carries exactly one object.
     with contextlib.redirect_stdout(sys.stderr if args.json else sys.stdout):
         out = npc_update.draft(root, plan, backend=args.backend, model=args.model, client_options=client_options(args),
-                               audience=getattr(args, "audience", "gm") or "gm", force=args.force)
+                               audience=getattr(args, "audience", "gm") or "gm", force=args.force,
+                               allow_historical_parse=args.allow_historical_parse)
     rec = {"plan_id": plan.plan_id, "range": npc_update.range_name(out.since, out.until),
            "members": out.members, "verify": out.verify, "read_counts": out.reads, "exit_code": out.exit_code}
-    _emit(args, rec, f"drafted {len(out.members)} member(s) in {rec['range']}: "
-          + ", ".join(f"{s} ({v['verdict']})" for s, v in out.verify.items()))
-    return EXIT_OK if out.exit_code == 0 else out.exit_code
+    return _emit(args, rec, f"drafted {len(out.members)} member(s) in {rec['range']}: "
+          + ", ".join(f"{s} ({v['verdict']})" for s, v in out.verify.items()), exit_code=out.exit_code)
 
 
 @_guard
@@ -67,8 +48,9 @@ def _npc_verify(args) -> int:
     rec = {"plan_id": plan.plan_id,
            "verify": {s: {k: r.get(k) for k in ("verdict", "counts", "evidence_kind", "missing_scope", "reason")}
                       for s, r in results.items()}}
-    _emit(args, rec, "\n".join(f"{s}: {r.get('verdict')} (sparse evidence)" for s, r in results.items()))
-    return EXIT_OK if all(r.get("verdict") == "pass" for r in results.values()) else EXIT_REFUSAL
+    code = EXIT_OK if all(r.get("verdict") == "pass" for r in results.values()) else EXIT_REFUSAL
+    return _emit(args, rec, "\n".join(f"{s}: {r.get('verdict')} (sparse evidence)" for s, r in results.items()),
+                 exit_code=code)
 
 
 @_guard
@@ -169,10 +151,10 @@ def _emit_publication(args, rec: dict) -> int:
     requests = rec.get("requests")
     if isinstance(requests, list):
         text = "\n\n".join("\n".join(_publication_lines(request)) for request in requests)
-        _emit(args, rec, text or "No NPC publication requests found.")
+        text = text or "No NPC publication requests found."
     else:
-        _emit(args, rec, "\n".join(_publication_lines(rec)))
-    return int(rec.get("exit_code", EXIT_OK))
+        text = "\n".join(_publication_lines(rec))
+    return _emit(args, rec, text, exit_code=int(rec.get("exit_code", EXIT_OK)))
 
 
 @_guard

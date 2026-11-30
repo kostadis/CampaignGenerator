@@ -143,7 +143,7 @@ def test_cli_preview_then_apply_stale(world, capsys, monkeypatch):
     from pipelines.summary_native.delta import cli_grounding_publish as cgp
     monkeypatch.setattr(cgp, "stage_for_promotion", lambda *a, **k: {})
     assert sn_cli.main(["delta", "grounding", "preview", "--campaign-dir", str(root), "--plan", plan.plan_id, "--json"]) == 0
-    rec = json.loads(capsys.readouterr().out)
+    rec = json.loads(capsys.readouterr().out)["data"]
     assert rec["complete"] and (base / gp.PREVIEW_FILE).is_file()
     (base / "candidates/world_state.md").write_text("changed\n")
     _bind(root, plan)

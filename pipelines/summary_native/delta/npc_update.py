@@ -80,22 +80,6 @@ def _rel(root: Path, path: Path) -> str:
     return Path(path).resolve().relative_to(Path(root).resolve()).as_posix()
 
 
-HISTORICAL_PARSE_MARKER_REL = f"{DELTA_ROOT_REL}/historical_parse.allowed"
-
-
-def allow_historical_parse(campaign_dir: Path | str, reason: str = "baseline has no kept evidence pack") -> Path:
-    """The GM's explicit, durable opt-in to read the historical chapters a baseline's draft cites when no
-    evidence pack was kept (SC-001 otherwise forbids it). Reported as ``parsed_historical`` in read counts."""
-    p = Path(campaign_dir) / HISTORICAL_PARSE_MARKER_REL
-    p.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(p, f"{reason}\n")
-    return p
-
-
-def historical_parse_allowed(campaign_dir: Path | str) -> bool:
-    return (Path(campaign_dir) / HISTORICAL_PARSE_MARKER_REL).is_file()
-
-
 def range_name(since: int, until: int) -> str:
     return f"ch{since:03d}-{until:03d}"
 
@@ -131,6 +115,7 @@ class Member:
     spans: list[EvidenceSpan] = field(default_factory=list)
     missing_scope: list[str] = field(default_factory=list)
     assocs: list = field(default_factory=list)
+    historical_chapters_read: list[int] = field(default_factory=list)
     reads: dict = field(default_factory=lambda: {"parsed_historical": 0, "reused_artifact": 0})
 
     @property
@@ -262,7 +247,7 @@ def _pack_items(pack_text: str) -> list[npc_check.Item]:
     return [i for c in npc_check.split_chapters(body) for i in c.items]
 
 
-def _inherited_spans(root: Path, member: Member, forms: set[str]) -> list[EvidenceSpan]:
+def _inherited_spans(root: Path, member: Member, forms: set[str], *, allow_historical_parse: bool) -> list[EvidenceSpan]:
     """Spans for the history the draft reuses.
 
     From the baseline's own evidence pack when one was kept; otherwise only the targets the
@@ -279,12 +264,12 @@ def _inherited_spans(root: Path, member: Member, forms: set[str]) -> list[Eviden
         rel, sha = _rel(root, pack), _sha_file(pack)
         return [EvidenceSpan(i.chapter, i.kind, i.target if i.kind == "scene" else i.kind, i.text, rel, sha, "inherited")
                 for i in _pack_items(pack.read_text(encoding="utf-8")) if i.text.strip()]
-    if not historical_parse_allowed(root):
+    if not allow_historical_parse:
         raise DeltaRefusal(
             f"{bl.subject}: the baseline has no kept evidence pack ({_rel(root, pack)}), so reusing its history "
             "would mean re-parsing historical chapters, which a delta does not do (FR-004, SC-001). Restore the "
             "pack from the range it was published from, or pass --allow-historical-parse to `delta npc draft` "
-            "to read only the chapters the baseline draft cites (counted as parsed_historical)", EXIT_REFUSAL)
+            "or `delta run resume` to read only the chapters the baseline draft cites (counted as parsed_historical)", EXIT_REFUSAL)
     cited: set[tuple[int, str]] = set()
     for line in member.prior_text.splitlines():
         for _b, (ch, tgt) in npc_check.citation_parts(line):
@@ -300,6 +285,7 @@ def _inherited_spans(root: Path, member: Member, forms: set[str]) -> list[Eviden
         if len(files) != 1:
             member.missing_scope += [f"ch {ch:03d} / {t}: no single historical chapter file" for t in targets]
             continue
+        member.historical_chapters_read.append(ch)
         member.reads["parsed_historical"] += 1
         pf = parse.parse_file(files[0], root)
         rel, sha = _rel(root, files[0]), _sha_file(files[0])
@@ -371,7 +357,8 @@ def sparse_from_json(rec: dict) -> SparseEvidence:
 # ── building the run's inputs ───────────────────────────────────────────────
 
 
-def build_members(root: Path, plan: DeltaPlan, census: Census, subjects: Iterable[str] | None = None) -> list[Member]:
+def build_members(root: Path, plan: DeltaPlan, census: Census, subjects: Iterable[str] | None = None,
+                  *, allow_historical_parse: bool = False) -> list[Member]:
     members: list[Member] = []
     for entry in select_members(census, subjects):
         bl = npc_baseline.baseline_for(root, entry.slug)
@@ -385,7 +372,7 @@ def build_members(root: Path, plan: DeltaPlan, census: Census, subjects: Iterabl
         forms = _forms(root, entry.subject, (w.get("form", "") for w in census.withheld_forms))
         if m.baseline is not None:
             m.prior_text = _read_prior(root, m.baseline)
-            m.spans += _inherited_spans(root, m, forms)
+            m.spans += _inherited_spans(root, m, forms, allow_historical_parse=allow_historical_parse)
         m.spans += _new_spans(root, plan, entry, forms, m.horizon)
         if not any(s.origin == "new" for s in m.spans):
             raise DeltaRefusal(f"{entry.subject}: no new evidence after the baseline horizon; attest it instead", EXIT_REFUSAL)
@@ -587,8 +574,7 @@ def record_freshness(root: Path, plan: DeltaPlan, members: list[Member], range_d
         deps.append((DepNode("composition", _rel(root, range_dir / "gm" / f"{m.stem}.md")),
                      _sha_file(range_dir / "gm" / f"{m.stem}.md")))
         authored = root / schema.AUTHORED_DIR / f"{m.slug}.authored.yaml"
-        if authored.is_file():
-            deps.append((DepNode("composition", _rel(root, authored)), _sha_file(authored)))
+        deps.append((DepNode("composition", _rel(root, authored)), _sha_file(authored)))
         for s in sorted({(s.source_path, s.source_sha256) for s in m.spans}):
             deps.append((DepNode("shared_source", s[0]), s[1]))
         if registry is not None:
@@ -627,7 +613,7 @@ def current_digests(campaign_dir: Path | str, plan_id: str, graph: DependencyGra
                 d = _sha_file(root / node.key)
                 if d is not None:
                     out[node] = d
-                elif node.kind == "rule":
+                elif node.kind == "rule" or (node.kind == "composition" and node.key.endswith(".authored.yaml")):
                     out[node] = "absent"
     return out
 
@@ -653,7 +639,7 @@ def _state_path(root: Path, plan_id: str) -> Path:
 def draft(campaign_dir: Path | str, plan: DeltaPlan, *, backend: str | None = None, model: str | None = None,
           audience: str = "gm", subjects: Iterable[str] | None = None, dump_only: bool = False,
           resume: str | None = None, force: bool = False, max_tokens: int | None = None, now=None,
-          client_options: dict | None = None) -> DraftOutcome:
+          client_options: dict | None = None, allow_historical_parse: bool = False) -> DraftOutcome:
     """Draft the census' changed and new NPCs through ``npc_draft.run_draft``.
 
     Order: audience gate (before any input is read) -> census -> baselines -> drafting inputs ->
@@ -663,7 +649,7 @@ def draft(campaign_dir: Path | str, plan: DeltaPlan, *, backend: str | None = No
     check_audience(audience)
     root = Path(campaign_dir)
     census = load_census(root, plan.plan_id)
-    members = build_members(root, plan, census, subjects)
+    members = build_members(root, plan, census, subjects, allow_historical_parse=allow_historical_parse)
     if not members:
         raise DeltaRefusal("no changed or new NPCs to draft in this census", EXIT_USAGE)
     since, until = compute_range(plan, members)
@@ -693,12 +679,16 @@ def draft(campaign_dir: Path | str, plan: DeltaPlan, *, backend: str | None = No
             recent_chapters=None, recurring_min=None, now=now, delta=spec)
 
     reads = {k: sum(m.reads[k] for m in members) for k in ("parsed_historical", "reused_artifact")}
+    chapters_read = {m.subject: m.historical_chapters_read for m in members if m.historical_chapters_read}
+    historical_parse = None
+    if allow_historical_parse:
+        historical_parse = {"plan_id": plan.plan_id, "subjects": sorted(chapters_read), "chapters_read": chapters_read}
     write_json(_state_path(root, plan.plan_id), {
         "plan_id": plan.plan_id, "range": range_name(since, until), "since": since, "until": until,
         "members": [{"subject": m.subject, "slug": m.slug, "stem": m.stem, "disposition": m.entry.disposition,
                      "horizon": m.horizon,
                      "associations": [a.id for a in m.assocs]} for m in members],
-        "read_counts": reads, "drops": spec.drops, "exit_code": code})
+        "read_counts": reads, "historical_parse": historical_parse, "drops": spec.drops, "exit_code": code})
     verify: dict[str, dict] = {}
     if not dump_only:
         if code in (0, npc_draft.EXIT_INCOMPLETE):
@@ -739,7 +729,7 @@ def verify(campaign_dir: Path | str, plan: DeltaPlan, *, subjects: Iterable[str]
 
     It NEVER records the freshness graph: re-recording from the files as they are now would let a
     change made after a sign-off pass as current. The graph is recorded when a draft is made and when
-    a review is handed off (``rerecord_freshness``).
+    a review is handed off (``refresh_review_dependencies``).
 
     The result is always computed here from the draft and the recorded spans; there is no way to
     pass a verdict in, and a hand-written ``verify.md`` is overwritten. Returns
@@ -777,38 +767,25 @@ def verify(campaign_dir: Path | str, plan: DeltaPlan, *, subjects: Iterable[str]
     return out
 
 
-def rerecord_freshness(campaign_dir: Path | str, plan: DeltaPlan, slugs: Iterable[str]) -> list[str]:
-    """Record the dependency digests as they are now for the named members (the state the GM is about
-    to review). Used at review handoff, only for members that have no current approval, so a member
-    changed after its sign-off stays stale. Returns the slugs recorded."""
-    root = Path(campaign_dir)
-    wanted = set(slugs)
-    state = load_state(root, plan.plan_id)
-    rdir = npc_baseline.npc_root_for(root) / state["range"]
-    store = associations.load_store(root, plan.plan_id)
-    members: list[Member] = []
-    for mem in state["members"]:
-        if mem["slug"] not in wanted:
-            continue
-        rec_path = delta_dir(root, plan.plan_id) / f"{mem['stem']}.spans.json"
-        if not rec_path.is_file() or not (rdir / "draft" / f"{mem['stem']}.md").is_file():
-            continue
-        sparse = sparse_from_json(read_json(rec_path))
-        stub = CensusEntry(subject=mem["subject"], slug=mem["slug"], disposition=mem["disposition"])
-        assocs = [a for a in store.associations if a.id in set(mem.get("associations", ())) and a.decision == "approved"]
-        members.append(Member(entry=stub, baseline=None, stem=mem["stem"], spans=list(sparse.spans), assocs=assocs))
-    if members:
-        record_freshness(root, plan, members, rdir)
-    return [m.slug for m in members]
+def review_dependencies_digest(graph: DependencyGraph, stem: str) -> str:
+    dependencies = graph.dependencies(stem)
+    nodes = [[node.kind, node.key, dependencies[node]] for node in sorted(dependencies)]
+    return _sha_bytes(json.dumps(nodes).encode())
 
 
-def graph_recorded(campaign_dir: Path | str, plan_id: str) -> set[str]:
-    """Draft stems that have a recorded dependency set."""
-    p = graph_path(campaign_dir, plan_id)
-    return set(DependencyGraph.from_dict(read_json(p)).items()) if p.is_file() else set()
-
-
-# ── publication ─────────────────────────────────────────────────────────────
+def refresh_review_dependencies(graph: DependencyGraph, stems: Iterable[str],
+                                current: dict[DepNode, str]) -> list[str]:
+    """Rebind manual inputs and rules without adopting changed draft or evidence bytes."""
+    refreshed = []
+    for stem in stems:
+        dependencies = graph.dependencies(stem)
+        for node in tuple(dependencies):
+            digest = current.get(node)
+            if node.kind in {"composition", "rule", "identity_ruling"} and digest is not None and digest != dependencies[node]:
+                graph.add(stem, node, digest)
+        if dependencies != graph.dependencies(stem):
+            refreshed.append(stem)
+    return refreshed
 
 
 def _members_for(root: Path, plan: DeltaPlan, subjects: Iterable[str]) -> tuple[dict, list[dict]]:

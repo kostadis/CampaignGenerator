@@ -51,7 +51,8 @@ def invoke(capsys, *args: str) -> tuple[int, dict]:
     code = sn_cli.main(list(args))
     output = capsys.readouterr()
     assert output.out, output.err
-    return code, json.loads(output.out)
+    record = json.loads(output.out)
+    return code, record["data"] if args[0] == "delta" else record
 
 
 @dataclass
@@ -453,7 +454,7 @@ def test_lost_acknowledgement_recovers_original_receipts_after_later_commit(
     )
     assert restarted.stdout, restarted.stderr
     for code, result in (
-        (restarted.returncode, json.loads(restarted.stdout)),
+        (restarted.returncode, json.loads(restarted.stdout)["data"]),
         _request_command(root, capsys, "retry", request_id),
     ):
         assert code == 0, result

@@ -31,13 +31,14 @@ Thin routes in `server/routers/summary_native_delta.py`. Each route builds argv 
 | `delta transfer verify` | `/transfer/verify` | POST |
 | `delta transfer bind` | `/transfer/bind` | POST |
 
-Every write route returns the same record the CLI writes under `--json`. The response does not add or drop fields. `test_delta_parity.py` checks this.
+The JSON routes return the CLI's `{ok, code, message, data}` envelope. Command records are in `data`, including the exit code on refusals. `test_delta_parity.py` checks that CLI and HTTP return the same envelope.
 
 ## Conventions
 
 - **Bodies** are JSON that maps to CLI flags. Sources are a list, never a glob or a "select all" flag. An empty list returns 400 with the CLI's refusal text.
 - **Decisions** (`/associations/{id}/decision`, `/grounding/proposals/{id}/decision`) carry `reviewer` in the body; the CLI refuses a decision with none (exit 2, HTTP 400).
 - **NPC publication is two calls.** `POST .../npc/publish/preview` with `{members}` runs `npc publish --member … --json` (no `--preview-sha`), writes nothing and returns the record with `preview_sha256`. `POST .../npc/publish` then takes `{members, preview_sha}`; without `preview_sha` it returns 400.
+- **Historical evidence** can be read for one NPC draft or run resume by sending `{"allow_historical_parse": true}`. This opt-in covers only the cited historical chapters of plan members whose published baselines lack an evidence pack.
 - **SSE** streams for long stages use the existing SSE shape from the summary-native run routes: `event: line` for output, `event: exit` with the exit code. The client may reconnect; the run continues on disk, and `/status` reports where it is.
 - **Errors** carry the CLI exit code and reason. Exit 3 (stale) returns 409. Exit 4 (partial) returns 207 with per-member outcomes. Exit 5 (recovery) returns 409 with the recovery command.
 - **Capabilities**: no capability URL or access token appears in any response or receipt (FR-023). Review hosting, if used, is a separate runtime setting.

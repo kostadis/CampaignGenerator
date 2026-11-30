@@ -551,8 +551,13 @@ def test_review_launcher_exposes_every_trusted_cli_control_and_binding():
     source = (
         Path(__file__).parents[1] / "frontend" / "src" / "components" / "ReviewLauncher.vue"
     ).read_text(encoding="utf-8")
+    setup = (
+        Path(__file__).parents[1] / "frontend" / "src" / "components" / "ReviewSetup.vue"
+    ).read_text(encoding="utf-8")
+    assert "<ReviewSetup" in source
+    assert "/api/reviews/init" in setup
+    assert "/api/summary-native/authority/init" in setup
     required_routes = {
-        "initialize": "request('/init','POST',{})",
         "authority migration": "request('/migrate','POST',{dry_run:true})",
         "dependency migration": "request('/dependencies/migrate','POST',{dry_run:true})",
         "list": "request('','GET')",
@@ -848,3 +853,53 @@ def test_cards_codes_map_to_the_contract_statuses(route_app, monkeypatch, code, 
     response = TestClient(app).post(f"{BASE}/review-1/cards/export", json={})
     assert response.status_code == status
     assert response.json() == {"ok": False, "code": code, "message": message, "data": {"x": 1}}
+
+
+def test_fresh_campaign_exposes_ordered_review_setup(route_app, monkeypatch):
+    import contextlib
+    import io
+
+    import httpx
+
+    from pipelines.summary_native.cli import main
+    from server.routers import summary_native
+
+    app, root, _calls = route_app
+    app.include_router(summary_native.router, prefix="/api/summary-native")
+
+    async def run_cli(argv, **kwargs):
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            code = main(argv[1:])
+        payload = json.loads(stdout.getvalue())
+        if code:
+            raise BoundedJSONError(payload["message"], returncode=code, category="nonzero_exit", payload=payload)
+        return payload
+
+    monkeypatch.setattr(review_routes, "run_bounded_json", run_cli)
+    monkeypatch.setattr(summary_native, "run_bounded_json", run_cli)
+    (root / "selection.json").write_text('{"dossiers": [{"id": "npc"}]}')
+
+    async def ordered_setup():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+            response = await client.get(f"{BASE}/setup")
+            assert response.json() == {"authority_initialized": False, "review_initialized": False}
+            assert not (root / "docs").exists()
+            response = await client.post(f"{BASE}/create", json={"kind": "npc_verification", "selection": "selection.json"})
+            assert response.status_code == 409
+            assert response.json()["code"] == "REVIEW_NOT_INITIALIZED"
+            assert "run review init" in response.json()["message"]
+            response = await client.post(f"{BASE}/init", json={})
+            assert response.status_code == 409
+            assert response.json()["code"] == "REVIEW_AUTHORITY_REQUIRED"
+            assert "initialize authority" in response.json()["message"]
+            response = await client.post("/api/summary-native/authority/init", json={}, headers={"Accept": "application/json"})
+            assert response.status_code == 200, response.text
+            response = await client.get(f"{BASE}/setup")
+            assert response.json() == {"authority_initialized": True, "review_initialized": False}
+            response = await client.post(f"{BASE}/init", json={})
+            assert response.status_code == 200, response.text
+            response = await client.get(f"{BASE}/setup")
+            assert response.json() == {"authority_initialized": True, "review_initialized": True}
+
+    asyncio.run(ordered_setup())

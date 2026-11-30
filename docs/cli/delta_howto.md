@@ -51,8 +51,9 @@ Rules that hold for every verb, and are enforced rather than documented:
 | 4 | **Run incomplete**. A completed selection may leave other required work pending. | Follow the run's next action. |
 | 5 | **Recovery required**. Git delivery is unconfirmed, local reconciliation is pending during resume, or grounding activation was interrupted. | For NPCs, use the reported request ID with `delta npc retry`. Follow the run's recovery action for grounding. |
 
-`--json` prints exactly one JSON object on stdout. Progress text from a model step goes to stderr under
-`--json`.
+Every delta leaf prints one `{ok, code, message, data}` envelope on stdout under `--json`. Read
+the command's records from `data` and the refusal reason from `message`. Processes keep their existing
+exit codes. Progress from model steps goes to stderr.
 
 ## Where things live
 
@@ -125,6 +126,12 @@ Reports `parsed_new`, `parsed_historical`, `integrity_only` (files hashed but no
 `model_input`. Nothing in the selection is parsed twice. Blocking validation findings in the selected
 sources exit 1 (`N blocking finding(s) in the selected sources`); fix them in the summary and re-plan.
 `source changed since the plan was made: PATH (planned X, now Y); re-plan.` is exit 3.
+
+When a published NPC baseline lacks an evidence pack, `delta npc draft` refuses before it
+parses historical summaries. Restore the pack or explicitly add `--allow-historical-parse`
+to that `delta npc draft` or `delta run resume` invocation. The plan records the subjects and cited chapters actually read,
+and the completion receipt includes that record. A later draft or resume needs its own
+authorization for any new historical parsing.
 
 ## One reviewed session: the NPC path
 

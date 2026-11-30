@@ -90,7 +90,8 @@ def _decision(item, *, expected: int, disposition: str, note: str, verdict: str 
     }
 
 
-def plan_carry(root: Path, review_id: str, *, source_review_id: str) -> dict:
+def plan_carry(root: Path, review_id: str, *, source_review_id: str,
+               verified_legacy_drafts: frozenset[str] = frozenset()) -> dict:
     """Plan which current approvals in ``source_review_id`` carry to ``review_id``.
 
     An item carries only when the same item id holds a current *approve*
@@ -132,6 +133,14 @@ def plan_carry(root: Path, review_id: str, *, source_review_id: str) -> dict:
             new_sha = item.proposed_action.details.get("draft_sha256")
             if old_sha != new_sha:
                 reason = "draft bytes changed"
+            elif (
+                old.proposed_action.details.get("dependency_sha256") != item.proposed_action.details.get("dependency_sha256")
+                and not (
+                    old.proposed_action.details.get("dependency_sha256") is None
+                    and item.proposed_action.details.get("draft_path") in verified_legacy_drafts
+                )
+            ):
+                reason = "reviewed dossier dependencies changed"
             else:
                 blocker = npc_signoff_blocker(root, item)
                 if blocker is not None:

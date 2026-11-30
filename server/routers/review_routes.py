@@ -241,6 +241,9 @@ def _error(exc: BoundedJSONError) -> JSONResponse:
 
 
 _EXACT_STATUS = {
+    "REVIEW_NOT_INITIALIZED": 409,
+    "REVIEW_AUTHORITY_REQUIRED": 409,
+    "REVIEW_AUTHORITY_MIGRATION_REQUIRED": 409,
     "REVIEW_NOISE_UNKNOWN_CLASS": 400,
     "REVIEW_NOISE_NOTHING_TO_DECIDE": 409,
     "REVIEW_NOISE_NOTE_REQUIRED": 400,
@@ -277,6 +280,18 @@ async def _run(root: Path, *arguments: str, stdin: bytes | None = None):
         )
     except BoundedJSONError as exc:
         return _error(exc)
+
+
+@router.get("/setup")
+async def review_setup(request: Request):
+    from pipelines.summary_native.authority import ledger_path
+    from pipelines.summary_native.review.store import review_root
+
+    root = _root(request)
+    return {
+        "authority_initialized": ledger_path(root).is_file(),
+        "review_initialized": (review_root(root) / "campaign.json").is_file(),
+    }
 
 
 @router.post("/init")

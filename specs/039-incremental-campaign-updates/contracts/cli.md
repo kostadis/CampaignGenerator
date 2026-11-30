@@ -2,7 +2,7 @@
 
 The engine. Every operation exists here first (Principle VI). Routes in `contracts/http.md` build argv that matches these commands exactly (Principle XI).
 
-**Family conventions (Principle XII)**: `--campaign-dir DIR` (default: cwd), `--config PATH`, `--json` (machine output on stdout), `--force` (overwrite only what is already there). Model selection uses `--backend` and `--model` as elsewhere. Source selection is `--source PATH`, repeatable, never defaulted. An empty source set is an error with exit code 2. A source must lie inside the campaign root (exit 2 otherwise); a plan stores and derives its id from campaign-root-relative paths and resolves them against the root on load.
+**Family conventions (Principle XII)**: `--campaign-dir DIR` (default: cwd), `--config PATH`, `--json` (one `{ok, code, message, data}` envelope on stdout), `--force` (overwrite only what is already there). Model selection uses `--backend` and `--model` as elsewhere. Source selection is `--source PATH`, repeatable, never defaulted. An empty source set is an error with exit code 2. A source must lie inside the campaign root (exit 2 otherwise); a plan stores and derives its id from campaign-root-relative paths and resolves them against the root on load.
 
 **Exit codes**: 0 success; 1 refusal (a gate said no, with the reason in the output); 2 usage or empty selection; 3 stale or conflict (a bound input changed); 4 partial (some members held or failed); 5 recovery required.
 
@@ -40,7 +40,7 @@ The engine. Every operation exists here first (Principle VI). Routes in `contrac
 - Every command that writes a decision requires an explicit decision value and an explicit `--reviewer`. There is no default approval and no default reviewer.
 - `delta npc publish` and `delta grounding apply` require a fresh preview hash. A mismatch exits 3. Both also require a recorded review binding for the `publication` scope; none recorded exits 1, a bound hash that moved exits 3.
 - `delta run resume` makes zero model calls for compatible completed work. It reports the count.
-- Output under `--json` includes `read_counts` (parsed new, parsed historical, integrity-only, model input), `call_counts`, and any `repair_required` entries.
+- The `data` field under `--json` includes `read_counts` (parsed new, parsed historical, integrity-only, model input), `call_counts`, and any `repair_required` entries.
 
 ## Refusals (examples, each with its reason in the message)
 

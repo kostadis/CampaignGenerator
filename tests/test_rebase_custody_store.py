@@ -103,10 +103,12 @@ def test_explicit_file_ok_and_wrong_file_mismatch(tmp_path):
     assert sha(OLD) in err.value.message and sha(NEW) in err.value.message
 
 
-def test_only_this_module_shells_out_to_git():
+def test_only_git_adapters_shell_out_to_git():
     import pathlib
     import re
     root = pathlib.Path(cs.__file__).parent
     for p in root.glob("*.py"):
-        if p.name != "custody_store.py":
+        # Custody reads local Git objects. Publication transports reviewed commits
+        # through its own adapter. Delta domain modules use those interfaces.
+        if p.name not in {"custody_store.py", "publication_remote.py"}:
             assert not re.search(r"\bsubprocess\b|[\"']git[\"']", p.read_text()), p.name

@@ -56,15 +56,15 @@ def _resume(args: argparse.Namespace) -> int:
     plan = load_plan_arg(args, root)
     # advance narrates nothing, but the drafting engine prints progress; keep --json stdout clean
     with contextlib.redirect_stdout(sys.stderr if args.json else sys.stdout):
-        report = run_mod.advance(root, plan, force=bool(args.force))
+        report = run_mod.advance(root, plan, force=bool(args.force),
+                                 allow_historical_parse=args.allow_historical_parse)
     record = report.to_dict()
     publication_lines = _publication_lines(report.npc_publication) if report.npc_publication else []
     text = "\n".join([f"{plan.plan_id}: {report.status.value} (model calls this run: {report.calls_this_run})"]
                      + [f"  {s.name}: {s.status}{' (reused)' if s.reused else ''}" for s in report.stages]
                      + publication_lines
                      + [f"next: {report.next_action}"])
-    emit(args, record, text)
-    return report.exit_code
+    return emit(args, record, text, exit_code=report.exit_code)
 
 
 @guarded

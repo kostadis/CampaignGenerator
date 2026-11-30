@@ -47,6 +47,7 @@ def test_missing_draft_and_broken_lineage(tmp_path):
 
 def test_evidence_missing_is_warning_unless_required(tmp_path):
     root = copy_fixture(tmp_path)
+    (root / "docs/npcs/summary_native/ch001-002/evidence/npc_brannoc_ironvein.md").unlink()
     assert nb.baseline_for(root, "brannoc-ironvein").warnings == ["evidence_missing"]
     assert nb.baseline_for(root, "brannoc-ironvein", require_evidence=True).status == \
         "repair_required:evidence_missing"

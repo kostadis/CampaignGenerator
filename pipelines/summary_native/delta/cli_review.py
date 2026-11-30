@@ -29,7 +29,7 @@ def _binding_record(binding: rb.ReviewBinding | None) -> dict | None:
     return None if binding is None else binding.model_dump(mode="json")
 
 
-def _dossiers(root: Path, plan: DeltaPlan) -> tuple[list[dict], list[str], dict]:
+def _dossiers(root: Path, plan: DeltaPlan, state: dict) -> tuple[list[dict], list[str], dict]:
     """One selection entry per drafted member. Each is verified against the member's OWN recorded spans
     (sparse evidence); the summary paths are custody only, limited to the span source files, so no
     chapter outside the selection is parsed or listed (SC-001, FR-004)."""
@@ -37,7 +37,6 @@ def _dossiers(root: Path, plan: DeltaPlan) -> tuple[list[dict], list[str], dict]
     from . import npc_baseline, npc_update
     from .records_io import read_json
 
-    state = npc_update.load_state(root, plan.plan_id)
     rdir = npc_baseline.npc_root_for(root) / state["range"]
     out, slugs = [], []
     reads = {"parsed_new": 0, "parsed_historical": 0, "reused_artifact": 0, "model_input": 0}
@@ -81,30 +80,42 @@ def _handoff_npc(root: Path, plan: DeltaPlan) -> dict:
     from pipelines.summary_native.review.cli import _create_combined_dossier_handoff
     from pipelines.summary_native.review.store import ReviewStoreError
 
-    dossiers, slugs, reads = _dossiers(root, plan)
+    from . import npc_update
+    from .records_io import write_json
+
+    state = npc_update.load_state(root, plan.plan_id)
+    stems = {member["slug"]: member["stem"] for member in state["members"]}
+    graph = npc_update.load_graph(root, plan.plan_id)
+    previous = rb.load_binding(root, plan.plan_id, "npc", SCOPE)
+    old_digests = npc_update.current_digests(root, plan.plan_id, graph)
+    legacy_stems = {
+        stems[slug] for slug, hashes in previous.member_hashes.items()
+        if slug in stems and "dependencies" not in hashes and not graph.item_stale(stems[slug], old_digests)
+    } if previous is not None else set()
+    refreshed = npc_update.refresh_review_dependencies(graph, stems.values(), old_digests)
+    dossiers, slugs, reads = _dossiers(root, plan, state)
+    for dossier in dossiers:
+        dossier["dependency_sha256"] = npc_update.review_dependencies_digest(graph, dossier["id"])
     try:
-        created = _create_combined_dossier_handoff(root, dossiers)
+        created = _create_combined_dossier_handoff(
+            root, dossiers, legacy_review_id=previous.review_id if previous else None,
+            verified_legacy_drafts=frozenset(d["draft_path"] for d in dossiers if d["id"] in legacy_stems),
+        )
     except ReviewStoreError as exc:
         raise DeltaRefusal(f"cannot create the review: {exc}", EXIT_REFUSAL) from exc
     decisions, reviewer = rb.decisions_from_review(root, created["review_id"], signoffs_only=True, members=slugs)
-    # FR-014: record the dependency digests the GM is about to review -- for members with no current approval
-    # only. A member approved earlier keeps the digests recorded then, so a change made after its sign-off
-    # (composition, authored file, registry, players, thread, canon, association) leaves it stale.
-    from . import npc_update
-
     approved = {d.member for d in decisions if d.decision == "approve"}
-    recorded = npc_update.graph_recorded(root, plan.plan_id)
-    stems = {m["slug"]: m["stem"] for m in npc_update.load_state(root, plan.plan_id)["members"]}
-    to_record = [s for s in slugs if s not in approved or stems[s] not in recorded]
-    npc_update.rerecord_freshness(root, plan, to_record)
-    graph = npc_update.load_graph(root, plan.plan_id)
     digests = npc_update.current_digests(root, plan.plan_id, graph)
     stale = {s: graph.item_stale(stems[s], digests) for s in slugs}
     binding = rb.make_binding(root, plan, "npc", SCOPE, members=slugs, review_id=created["review_id"],
                               reviewer=reviewer, decisions=decisions)
+    for slug in slugs:
+        binding.member_hashes[slug]["dependencies"] = npc_update.review_dependencies_digest(graph, stems[slug])
     path = rb.save_binding(root, binding)
+    if refreshed:
+        write_json(npc_update.graph_path(root, plan.plan_id), graph.to_dict())
     return {"read_counts": reads, "stale_signoffs": {s: r for s, r in stale.items() if r and s in approved},
-            "freshness_recorded": sorted(to_record),
+            "freshness_recorded": sorted(s for s in slugs if stems[s] in refreshed),
             "review_id": created["review_id"], "carried": created["carried"],
             "carried_from": created["carried_from"], "needs_review": created["needs_review"],
             "binding": str(path), "members": slugs}

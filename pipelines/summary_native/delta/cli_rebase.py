@@ -8,51 +8,20 @@ drafting call is :mod:`.rebase_propose`, reached only by ``rebase propose``.
 from __future__ import annotations
 
 import argparse
-import json
-import re
-import sys
 from pathlib import Path
 
 from .client import client_options
 from . import rebase, rebase_inspect, rebase_propose, rebind as rebind_mod
 from .cli import DELTA_HANDLERS
+from .cli_result import emit as _out, guarded as _guarded
 from .cli_plan import campaign_root, load_plan_arg, resolve_model_choice
-from .errors import EXIT_OK, EXIT_RECOVERY, EXIT_REFUSAL, EXIT_STALE, EXIT_USAGE, DeltaRefusal
+from .errors import EXIT_USAGE, DeltaRefusal
 from .plan import PlanModels
 
 REBASE_LEAVES = (
     "rebase inspect", "rebase prepare", "rebase show", "rebase propose", "rebase repair", "rebase decide",
     "rebind",
 )
-_CODE = re.compile(r"^([A-Z][A-Z0-9_]+):")
-_GENERIC = {EXIT_REFUSAL: "REFUSED", EXIT_USAGE: "USAGE", EXIT_STALE: "STALE", EXIT_RECOVERY: "RECOVERY"}
-
-
-def _out(args: argparse.Namespace, data: dict, message: str) -> int:
-    if args.json:
-        print(json.dumps({"ok": True, "code": "OK", "message": message, "data": data},
-                         indent=2, sort_keys=True, ensure_ascii=False))
-    else:
-        print(message)
-    return EXIT_OK
-
-
-def _guarded(fn):
-    def wrapper(args: argparse.Namespace) -> int:
-        try:
-            return fn(args)
-        except DeltaRefusal as e:
-            m = _CODE.match(e.message)
-            code = m.group(1) if m else _GENERIC.get(e.exit_code, "REFUSED")
-            if args.json:
-                print(json.dumps({"ok": False, "code": code, "message": e.message,
-                                  "data": {"exit_code": e.exit_code}}, indent=2, sort_keys=True, ensure_ascii=False))
-            print(f"Error: {e.message}", file=sys.stderr)
-            return e.exit_code
-    wrapper.__name__ = fn.__name__
-    return wrapper
-
-
 def _pairs(values: list[str] | None, flag: str) -> dict[str, str]:
     out: dict[str, str] = {}
     for item in values or ():

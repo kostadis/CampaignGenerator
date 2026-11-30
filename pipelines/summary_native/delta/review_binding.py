@@ -137,6 +137,8 @@ def _npc_parts(root: Path, plan: DeltaPlan, slugs: Iterable[str] | None) -> tupl
 
     _state, members, rdir = _npc_state_rows(root, plan, slugs)
     per: dict[str, dict[str, str]] = {}
+    graph = (npc_update.load_graph(root, plan.plan_id)
+             if npc_update.graph_path(root, plan.plan_id).is_file() else None)
     for m in sorted(members, key=lambda r: r["slug"]):
         stem = m["stem"]
         per[m["slug"]] = {
@@ -145,6 +147,8 @@ def _npc_parts(root: Path, plan: DeltaPlan, slugs: Iterable[str] | None) -> tupl
             "evidence": _combine({
                 "pack": _file_sha(rdir / "evidence" / f"{stem}.md"),
                 "spans": _file_sha(npc_update.delta_dir(root, plan.plan_id) / f"{stem}.spans.json")})}
+        if graph is not None:
+            per[m["slug"]]["dependencies"] = npc_update.review_dependencies_digest(graph, stem)
     shared = _combine({"census": _file_sha(census_path(root, plan.plan_id)),
                        "associations": _file_sha(association_path(root, plan.plan_id))})
     return per, shared
@@ -274,9 +278,13 @@ def _npc_stale_reasons(root: Path, plan: DeltaPlan, binding: ReviewBinding, chos
         if bound is None or now is None:
             reasons.append(f"{slug}: not covered by the review binding")
             continue
-        for key in ("candidate", "evidence"):
-            if bound[key] != now[key]:
-                reasons.append(f"{slug}: {key} changed since review (bound {bound[key][:12]}, now {now[key][:12]})")
+        keys = ["candidate", "evidence"]
+        if "dependencies" in bound:
+            keys.append("dependencies")
+        for key in keys:
+            current = now.get(key, "missing")
+            if bound[key] != current:
+                reasons.append(f"{slug}: {key} changed since review (bound {bound[key][:12]}, now {current[:12]})")
     if binding.shared_sha256 and binding.shared_sha256 != shared:
         reasons.append(f"evidence (census/associations) changed since review (bound {binding.shared_sha256[:12]}, "
                        f"now {shared[:12]})")

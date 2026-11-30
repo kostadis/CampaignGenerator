@@ -41,7 +41,7 @@ def test_held_npc_keeps_its_old_publication_and_the_run_is_partial(tmp_path, mon
     # the receipt verb still reports the truth: one held subject, one new
     rc = __import__("pipelines.summary_native.cli", fromlist=["main"]).main(
         ["delta", "receipt", "--campaign-dir", str(root), "--plan", plan.plan_id, "--json"])
-    receipt = json.loads(capsys.readouterr().out)["receipt"]
+    receipt = json.loads(capsys.readouterr().out)["data"]["receipt"]
     assert rc == 0 and receipt["held"] == ["Brannoc Ironvein"] and receipt["new"] == ["Tobin Fenwick"]
     assert "http" not in json.dumps(receipt) and "token" not in json.dumps(receipt).lower()
 

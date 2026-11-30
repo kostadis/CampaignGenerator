@@ -11,8 +11,7 @@
  * needs a named reviewer.
  */
 import { ref, computed } from 'vue'
-import { apiFetch, apiPost } from '../../api/client'
-import { DELTA_BASE, streamStage } from '../../api/delta'
+import { DELTA_BASE, postDelta, readDelta, streamStage } from '../../api/delta'
 
 interface Provider { provider: string; available: boolean; detail: string }
 interface StaleEntry {
@@ -54,7 +53,6 @@ const repair = ref({ line: '', text: '', reason: '' })
 const holdEntry = ref({ entry: '', reason: '' })
 const rebindBaseline = ref('')
 
-const unwrap = (r: any) => (r && typeof r === 'object' && 'data' in r ? r.data : r)
 const base = `${DELTA_BASE}/rebase`
 const planPath = () => `${base}/${encodeURIComponent(rebasePlan.value.trim())}`
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e))
@@ -74,7 +72,7 @@ async function runInspect() {
   await guard(async () => {
     selected.value = []
     const q = forPlan.value.trim() ? `?plan=${encodeURIComponent(forPlan.value.trim())}` : ''
-    inspect.value = unwrap(await apiFetch(`${base}/inspect${q}`)) as Inspect
+    inspect.value = await readDelta<Inspect>(`${base}/inspect${q}`)
   })
 }
 
@@ -92,7 +90,7 @@ async function prepare() {
     }
     if (Object.keys(ob).length) body.old_bytes = ob
     if (forPlan.value.trim()) body.for_plan = forPlan.value.trim()
-    const r = unwrap(await apiPost(base, body)) as { plan_id?: string }
+    const r = await postDelta<{ plan_id?: string }>(base, body)
     rebasePlan.value = r.plan_id ?? rebasePlan.value
     await loadShow()
   })
@@ -100,7 +98,7 @@ async function prepare() {
 
 async function loadShow() {
   if (!rebasePlan.value.trim()) { show.value = null; return }
-  show.value = unwrap(await apiFetch(planPath())) as Show
+  show.value = await readDelta<Show>(planPath())
 }
 
 async function reload() { await guard(loadShow) }
@@ -131,7 +129,7 @@ async function submitRepair() {
     return
   }
   await guard(async () => {
-    detail.value = await apiPost(`${planPath()}/repairs`,
+    detail.value = await postDelta(`${planPath()}/repairs`,
       { line: r.line.trim(), text: r.text, reason: r.reason.trim(), reviewer: reviewer.value.trim() })
     await loadShow()
   })
@@ -145,7 +143,7 @@ async function submitHold() {
     return
   }
   await guard(async () => {
-    detail.value = await apiPost(`${planPath()}/repairs`,
+    detail.value = await postDelta(`${planPath()}/repairs`,
       { hold_entry: h.entry.trim(), reason: h.reason.trim(), reviewer: reviewer.value.trim() })
     await loadShow()
   })
@@ -160,7 +158,7 @@ async function submitDecisions() {
       member_decisions: { ...memberDecisions.value },
     }
     if (reason.value.trim()) body.reason = reason.value.trim()
-    detail.value = await apiPost(`${planPath()}/decisions`, body)
+    detail.value = await postDelta(`${planPath()}/decisions`, body)
     await loadShow()
   })
 }
@@ -170,7 +168,7 @@ async function rebind() {
   if (!rebindBaseline.value.trim()) { error.value = 'enter the rebase generation id to rebind onto.'; return }
   await guard(async () => {
     const body: Record<string, unknown> = { baseline: rebindBaseline.value.trim() }
-    detail.value = await apiPost(`${DELTA_BASE}/plans/${encodeURIComponent(forPlan.value.trim())}/rebind`, body)
+    detail.value = await postDelta(`${DELTA_BASE}/plans/${encodeURIComponent(forPlan.value.trim())}/rebind`, body)
   })
 }
 </script>

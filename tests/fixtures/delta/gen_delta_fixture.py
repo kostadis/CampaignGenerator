@@ -3,6 +3,8 @@ import json, shutil, yaml
 from datetime import datetime, timezone
 from pathlib import Path
 from pipelines.summary_native import npc_compose, npc_publish, npc_slug
+from pipelines.summary_native.delta import npc_baseline, npc_update
+from pipelines.summary_native.delta.census import CensusEntry
 
 ROOT = Path("tests/fixtures/delta/campaign")
 NOW = lambda: datetime(2026, 3, 10, 12, 0, tzinfo=timezone.utc)
@@ -42,4 +44,16 @@ for subject, rng, run, body, secrets in SPEC:
     (rd / "draft" / f"{stem}.verify.md").write_text(f"# Verification: {subject}\n\n**Verdict: pass**\n", encoding="utf-8")
     res = npc_publish.publish(ROOT, rd, names=[subject], now=NOW, _signoff_checker=lambda p, d: True)
     assert res[0].published, res
+    baseline = npc_baseline.baseline_for(ROOT, slug)
+    assert baseline is not None and baseline.ok
+    member = npc_update.Member(CensusEntry(subject=subject, slug=slug, disposition="changed"),
+                               baseline, stem, npc_update._read_prior(ROOT, baseline))
+    # Capture real cited evidence for the fixture; ordinary delta runs reuse these packs.
+    spans = npc_update._inherited_spans(ROOT, member, npc_update._forms(ROOT, subject),
+                                        allow_historical_parse=True)
+    assert spans and not member.missing_scope
+    since, until = (int(part) for part in rng[2:].split("-"))
+    (rd / "evidence").mkdir()
+    (rd / "evidence" / f"{stem}.md").write_text(npc_update.render_pack(subject, spans, since, until),
+                                                encoding="utf-8")
 print(sorted(str(p.relative_to(ROOT)) for p in ROOT.rglob("*") if p.is_file()))

@@ -30,7 +30,7 @@ def test_census_json(env, capsys):
     root, plan = env
     rc, out, _ = _run(["delta", "census", "--campaign-dir", str(root), "--plan", plan.plan_id, "--json"], capsys)
     assert rc == 0
-    d = json.loads(out)["dispositions"]
+    d = json.loads(out)["data"]["dispositions"]
     assert d["Brannoc Ironvein"] == "changed" and d["Old Marrow Pike"] == "unresolved"
     assert (root / "docs/summaries/delta/census" / f"{plan.plan_id}.json").is_file()
 
@@ -51,10 +51,10 @@ def test_associate_propose_then_decide(env, capsys, monkeypatch):
     rc, out, _ = _run(["delta", "associate", "propose", "--campaign-dir", str(root), "--plan", plan.plan_id,
                        "--backend", "claude-code", "--model", "m", "--json"], capsys)
     assert rc == 0
-    aid = json.loads(out)["associations"][0]["id"]
+    aid = json.loads(out)["data"]["associations"][0]["id"]
     rc, out, _ = _run(["delta", "associate", "decide", aid, "--campaign-dir", str(root), "--plan", plan.plan_id,
                        "--decision", "approve", "--reviewer", "gm", "--json"], capsys)
-    assert rc == 0 and json.loads(out)["decision"] == "approved"
+    assert rc == 0 and json.loads(out)["data"]["decision"] == "approved"
     assert [a.id for a in asc.approved_associations(root, plan.plan_id)] == [aid]
 
 
@@ -63,7 +63,7 @@ def test_attest_cli(env, capsys):
     sha = nb.baseline_for(root, "envoy-sella-marr").publication["published_sha256"]
     base = ["delta", "npc", "attest", "Envoy Sella Marr", "--campaign-dir", str(root), "--plan", plan.plan_id]
     rc, out, _ = _run(base + ["--reason", "passing mention", "--publication", sha, "--json"], capsys)
-    assert rc == 0 and json.loads(out)["publication_sha256"] == sha
+    assert rc == 0 and json.loads(out)["data"]["publication_sha256"] == sha
     rc, _, err = _run(base + ["--reason", "  ", "--publication", sha], capsys)
     assert rc == 2
     rc, _, _ = _run(base + ["--reason", "x", "--publication", "b" * 64], capsys)

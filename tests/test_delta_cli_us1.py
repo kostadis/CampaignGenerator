@@ -18,7 +18,7 @@ def run(capsys, root, *argv, expect=0):
     code = cli.main(["delta", *argv, "--campaign-dir", str(root), "--json"])
     out = capsys.readouterr()
     assert code == expect, (out.out, out.err)
-    return json.loads(out.out)
+    return json.loads(out.out)["data"]
 
 
 @pytest.fixture

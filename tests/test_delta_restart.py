@@ -31,7 +31,7 @@ def _seed(root, client):
     src = str(root / "docs" / "summaries" / "003-the-new-fire.md")
     r = client.post(f"{BASE}/plans", json={"sources": [src], "product": ["npc"]})
     assert r.status_code == 200, r.text
-    pid = r.json()["plan_id"]
+    pid = r.json()["data"]["plan_id"]
     assert cli_json(["delta", "census", "--campaign-dir", str(root), "--plan", pid, "--json"])[0] == 0
     store = A.AssocStore(plan_id=pid, associations=[A.Association(
         id="assoc-1", name="the Envoy", canonical_id="envoy-sella-marr",

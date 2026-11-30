@@ -91,7 +91,7 @@ def publish_cli(root, plan, members, capsys):
         base += ["--member", m]
     rc, out, err = run(base, capsys)  # no --preview-sha: a preview only, nothing is written
     assert rc == 0, err
-    pv = json.loads(out)
+    pv = json.loads(out)["data"]
     assert pv["published"] is False
     return run([*base, "--preview-sha", pv["preview_sha256"]], capsys)
 
@@ -106,7 +106,7 @@ def test_changed_and_new_complete_with_a_real_signoff(tmp_path, monkeypatch, cap
 
     rc, out, err = draft_cli(root, plan, capsys)
     assert rc == 0, err
-    d = json.loads(out)
+    d = json.loads(out)["data"]
     assert d["range"] == "ch001-003" and sorted(d["members"]) == ["Brannoc Ironvein", "Tobin Fenwick"]
     assert {v["verdict"] for v in d["verify"].values()} == {"pass"}
     assert len(fake.prompts) == 2  # one model call per drafted member, none for the mention
@@ -114,20 +114,20 @@ def test_changed_and_new_complete_with_a_real_signoff(tmp_path, monkeypatch, cap
 
     rc, out, err = run(["delta", "npc", "verify", "--campaign-dir", str(root), "--plan", plan.plan_id, "--json"], capsys)
     assert rc == 0, err
-    assert json.loads(out)["verify"]["Brannoc Ironvein"]["evidence_kind"] == "sparse"
+    assert json.loads(out)["data"]["verify"]["Brannoc Ironvein"]["evidence_kind"] == "sparse"
 
     handoff_only(root, capsys, plan)  # setup: the review binding publication requires; nothing is approved
     # without a sign-off nothing is published: no override exists
     rc, out, _ = publish_cli(root, plan, ["Brannoc Ironvein"], capsys)
     assert rc == 1
-    assert json.loads(out)["members"][0]["outcome"] == "held"
-    assert "NPC_DRAFT_SIGNOFF_REQUIRED" in json.loads(out)["members"][0]["reason"]
+    assert json.loads(out)["data"]["members"][0]["outcome"] == "held"
+    assert "NPC_DRAFT_SIGNOFF_REQUIRED" in json.loads(out)["data"]["members"][0]["reason"]
     assert not (root / "docs/npcs/tobin-fenwick.md").exists()
 
     sign_drafts(root, rd, {"npc_brannoc_ironvein": "Brannoc Ironvein", "npc_tobin_fenwick": "Tobin Fenwick"}, capsys)
     rc, out, err = publish_cli(root, plan, ["Brannoc Ironvein", "Tobin Fenwick"], capsys)
     assert rc == 0, err
-    got = json.loads(out)["members"]
+    got = json.loads(out)["data"]["members"]
     assert [m["outcome"] for m in got] == ["published", "published"]
     assert all(m["receipt"]["body_sha256"] and m["receipt"]["target_sha256"] for m in got)
 
@@ -178,7 +178,7 @@ def test_mixed_horizons_keep_each_subjects_own_history(tmp_path, monkeypatch, ca
 
     rc, out, err = draft_cli(root, plan, capsys)
     assert rc == 0, err
-    assert {v["verdict"] for v in json.loads(out)["verify"].values()} == {"pass"}
+    assert {v["verdict"] for v in json.loads(out)["data"]["verify"].values()} == {"pass"}
     nd = root / "docs/summaries/delta" / plan.plan_id / "npc"
     spans = lambda stem, origin: {  # noqa: E731
         (s["chapter"], s["id"]) for s in json.loads((nd / f"{stem}.spans.json").read_text())["spans"] if s["origin"] == origin}
@@ -213,7 +213,7 @@ def test_a_member_without_a_current_signoff_blocks_the_whole_publication(tmp_pat
     before = target.read_bytes()
     rc, out, _ = publish_cli(root, plan, ["Brannoc Ironvein", "Tobin Fenwick"], capsys)
     assert rc == 1
-    outcomes = {m["subject"]: m["outcome"] for m in json.loads(out)["members"]}
+    outcomes = {m["subject"]: m["outcome"] for m in json.loads(out)["data"]["members"]}
     assert outcomes == {"Brannoc Ironvein": "held", "Tobin Fenwick": "held"}
     assert target.read_bytes() == before
     assert not (root / "docs/npcs/tobin-fenwick.md").exists()
@@ -250,7 +250,7 @@ def test_direct_cli_and_resume_refuse_a_stale_explicit_preview(tmp_path, monkeyp
                "--member", "Tobin Fenwick", "--json"]
     code, out, err = run(preview, capsys)
     assert code == 0, err
-    digest = json.loads(out)["preview_sha256"]
+    digest = json.loads(out)["data"]["preview_sha256"]
     remote = PublicationRemote.load(root)
     head = remote.fetch_head()
     source = "docs/summaries/003-the-new-fire.md"
@@ -265,7 +265,7 @@ def test_direct_cli_and_resume_refuse_a_stale_explicit_preview(tmp_path, monkeyp
     assert code != 0
     code, result, err = run(resume, capsys)
     assert code == 3, (result, err)
-    assert json.loads(result)["status"] == "stale"
+    assert json.loads(result)["data"]["status"] == "stale"
     assert not target.exists()
     assert git(root.parent / "publish.git", "rev-parse", "refs/heads/published") == changed
     assert len(fake.prompts) == 2

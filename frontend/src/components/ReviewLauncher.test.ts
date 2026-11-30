@@ -62,6 +62,7 @@ function cardsMount() {
   const calls: { url: string; body: any }[] = []
   vi.stubGlobal('fetch', vi.fn((url: string, init?: { method?: string; body?: string }) => {
     const body = init?.body ? JSON.parse(init.body) : undefined
+    if (String(url).endsWith('/setup')) return reply(200, { authority_initialized: true, review_initialized: true })
     calls.push({ url: String(url), body })
     if (String(url).endsWith('/cards/export')) return reply(200, { ok: true, code: 'REVIEW_CARDS_EXPORTED', message: 'packet p1: 3 cards (5 members) for review review-1',
       data: { packetId: 'p1', reviewId: 'review-1', cards: 3, members: 5, skippedSignoffs: [{ itemId: 'npc-s', npc: 'nug', code: 'REVIEW_STALE_CUSTODY', message: 'changed' }] } })
@@ -165,4 +166,33 @@ describe('ReviewLauncher card packet', () => {
     expect(wrapper.text()).toContain(message)
     expect(wrapper.find('pre[aria-label="Review command result"]').text()).toContain('"generation": 7')
   })
+})
+
+it('initializes authority and review storage in two explicit steps', async () => {
+  let authority = false
+  let review = false
+  const posts: string[] = []
+  vi.stubGlobal('fetch', vi.fn((url: string, init?: { method?: string }) => {
+    if (url.endsWith('/setup')) return reply(200, { authority_initialized: authority, review_initialized: review })
+    if (init?.method === 'POST') posts.push(url)
+    if (url.endsWith('/authority/init')) authority = true
+    if (url === '/api/reviews/init') review = true
+    return reply(200, { ok: true })
+  }))
+  const wrapper = mount(ReviewLauncher, { props: { context: 'npc' } })
+  const button = (name: string) => wrapper.findAll('button').find(b => b.text() === name)!
+  await flushPromises()
+  await wrapper.find('input[placeholder="campaign/selections/npcs.json"]').setValue('selection.json')
+  expect(posts).toEqual([])
+  expect(button('Create selected review').attributes('disabled')).toBeDefined()
+  expect(button('Initialize review storage').attributes('disabled')).toBeDefined()
+  await button('Initialize authority ledger').trigger('click')
+  await flushPromises()
+  expect(posts).toEqual(['/api/summary-native/authority/init'])
+  expect(button('Initialize review storage').attributes('disabled')).toBeUndefined()
+  await button('Initialize review storage').trigger('click')
+  await flushPromises()
+  expect(posts).toEqual(['/api/summary-native/authority/init', '/api/reviews/init'])
+  expect(button('Create selected review').attributes('disabled')).toBeUndefined()
+  vi.unstubAllGlobals()
 })

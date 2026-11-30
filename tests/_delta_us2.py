@@ -14,11 +14,6 @@ M = {"generation": {"backend": "claude-code", "model": "m"}, "consistency": {"ba
 def copy_fixture(tmp_path: Path) -> Path:
     root = tmp_path / "camp"
     shutil.copytree(FIX, root)
-    # The fixture's baselines kept no evidence packs, so reusing their history needs the GM's explicit,
-    # recorded opt-in to read the cited historical chapters (SC-001 refuses it by default; see
-    # tests/test_delta_fix_round.py for the refusal).
-    from pipelines.summary_native.delta import npc_update
-    npc_update.allow_historical_parse(root, "synthetic fixture: baselines kept no evidence packs")
     return root
 
 

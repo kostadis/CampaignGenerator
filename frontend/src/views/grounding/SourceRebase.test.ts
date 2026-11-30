@@ -35,6 +35,7 @@ function stub() {
     if (url.includes('/rebase/inspect')) payload = INSPECT
     else if (url.endsWith('/rebase') && call.method === 'POST') payload = { ok: true, data: { plan_id: 'r1' } }
     else if (url.endsWith('/rebase/r1')) payload = SHOW
+    payload = { code: 'OK', message: 'Completed', data: {}, ...payload }
     return { ok: true, status: 200, json: async () => payload, text: async () => JSON.stringify(payload) } as Response
   }))
   return calls

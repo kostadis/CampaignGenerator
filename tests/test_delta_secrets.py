@@ -106,7 +106,7 @@ def test_player_audience_refused_through_the_public_cli(tmp_path, monkeypatch, c
     rc = sn_cli.main(["delta", "npc", "draft", "--campaign-dir", str(root), "--plan", plan.plan_id,
                       "--audience", "player", "--json"])
     out = capsys.readouterr()
-    assert rc == 1 and json.loads(out.out)["exit_code"] == 1
+    assert rc == 1 and json.loads(out.out)["data"]["exit_code"] == 1
     assert fake.prompts == [] and CANARY not in out.out + out.err
     with pytest.raises(SystemExit) as e:
         sn_cli.main(["delta", "npc", "draft", "--campaign-dir", str(root), "--plan", plan.plan_id,

@@ -2,15 +2,13 @@
 
 from __future__ import annotations
 
-import argparse
-import json
-import sys
 from pathlib import Path
 
 from .client import client_options
 from . import associations, attest as attest_mod, census as census_mod
 from .cli import DELTA_HANDLERS
-from .errors import EXIT_OK, EXIT_USAGE, DeltaRefusal
+from .cli_result import emit as _emit, guarded as _guard
+from .errors import EXIT_USAGE, DeltaRefusal
 from .plan import load_plan, plans_dir
 
 
@@ -22,23 +20,6 @@ def _plan(args, root: Path):
     if not args.plan:
         raise DeltaRefusal("--plan ID is required", EXIT_USAGE)
     return load_plan(plans_dir(root), args.plan)
-
-
-def _emit(args, record: dict, text: str) -> int:
-    print(json.dumps(record, indent=2, sort_keys=True, ensure_ascii=False) if args.json else text)
-    return EXIT_OK
-
-
-def _guard(fn):
-    def wrapper(args: argparse.Namespace) -> int:
-        try:
-            return fn(args)
-        except DeltaRefusal as e:
-            if args.json:
-                print(json.dumps({"error": e.message, "exit_code": e.exit_code}))
-            print(f"Error: {e.message}", file=sys.stderr)
-            return e.exit_code
-    return wrapper
 
 
 def _rel(root: Path, path: str) -> str:

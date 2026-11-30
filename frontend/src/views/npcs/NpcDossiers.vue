@@ -5,6 +5,7 @@ import { useConfigStore } from '../../stores/config'
 import { useGroundingRun } from '../../composables/useGroundingRun'
 import PathField from '../../components/shared/PathField.vue'
 import RunPanel from '../../components/shared/RunPanel.vue'
+import ReviewSetup from '../../components/ReviewSetup.vue'
 
 // NPC dossiers (spec 032, US5). This page only mechanises `summary_native npc-*`
 // runs with explicit arguments (Principle IX): every file it shows is read-only,
@@ -300,6 +301,8 @@ onMounted(async () => {
         page{{ pickedSubjects.length ? `, which opens with the ${pickedSubjects.length} ticked NPC(s)` : '' }}.
       </p>
     </div>
+
+    <ReviewSetup />
 
     <div class="form-grid">
       <!-- 1. Input and range -->

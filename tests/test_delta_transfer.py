@@ -139,9 +139,9 @@ def test_cli_verify_and_bind(tmp_path, capsys):
     wt = _worktree(canon, tmp_path)
     base = ["delta", "transfer"]
     assert sn_cli.main(base + ["verify", "--campaign-dir", str(wt), "--canonical", str(canon), "--json"]) == 0
-    assert json.loads(capsys.readouterr().out)["verified"] is True
+    assert json.loads(capsys.readouterr().out)["data"]["verified"] is True
     assert sn_cli.main(base + ["bind", "--campaign-dir", str(wt), "--canonical", str(canon), "--json"]) == 0
-    assert json.loads(capsys.readouterr().out)["bound"] is True
+    assert json.loads(capsys.readouterr().out)["data"]["bound"] is True
     assert sn_cli.main(base + ["bind", "--campaign-dir", str(wt), "--json"]) == 2
     capsys.readouterr()
     (wt / "docs/reviews/campaign.json").unlink()
@@ -159,7 +159,7 @@ def test_bound_worktree_can_plan_and_an_unbound_copy_is_refused(tmp_path, capsys
     assert not any((wt / "docs/summaries/delta/plans").glob("*-r2.json"))
     transfer.bind(canon, wt)
     assert sn_cli.main(argv) == 0
-    out = json.loads(capsys.readouterr().out)
+    out = json.loads(capsys.readouterr().out)["data"]
     cid = json.loads((canon / "docs/reviews/campaign.json").read_text())["campaign_id"]
     assert dplan.load_plan(dplan.plans_dir(wt), out["plan_id"]).campaign_identity == cid
     assert str(store.load_campaign_identity(wt).campaign_id) == cid

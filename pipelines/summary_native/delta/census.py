@@ -284,8 +284,8 @@ def build_census(campaign_dir: Path | str, plan: DeltaPlan, *, npc_root: Path | 
             if bl is not None:
                 e.disposition, e.ruling = "mentioned_unchanged", "rule: prose-only mention of a published subject"
             else:
-                e.disposition, e.needs_review = "unresolved", True
-                e.ruling = "rule: prose-only mention, no publication"
+                e.disposition, e.needs_review = "deferred", True
+                e.ruling = "rule: defer prose-only mention of an unpublished registry NPC for GM review"
                 e.reasons.append("mentioned_without_entry_or_publication")
         else:
             e.ruling = "rule: not present in selected sources"

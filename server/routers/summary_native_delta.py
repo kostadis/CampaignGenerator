@@ -33,9 +33,9 @@ _FLAG_ORDER: tuple[str, ...] = (
     "decision", "reason", "publication", "preview_sha", "review", "claims_report", "request_id",
     "remote", "branch_ref",
     "canonical", "old_bytes", "for_plan", "line", "text", "hold_entry", "source_decision",
-    "member_decision", "baseline", "reviewer", "backend", "model", "json", "force",
+    "member_decision", "baseline", "reviewer", "backend", "model", "allow_historical_parse", "json", "force",
 )
-_BOOL_FLAGS = frozenset({"json", "force"})
+_BOOL_FLAGS = frozenset({"json", "force", "allow_historical_parse"})
 _LIST_FLAGS = frozenset({"source", "product", "member", "resolve", "old_bytes", "source_decision",
                          "member_decision"})
 
@@ -75,9 +75,10 @@ async def _run_json(argv: list[str], *, cwd: str | None = None, timeout_seconds:
     try:
         return await run_bounded_json(argv, cwd=cwd, timeout_seconds=timeout_seconds)
     except BoundedJSONError as exc:
-        body = dict(exc.payload) if isinstance(exc.payload, dict) else {}
-        body.setdefault("message", str(exc))
-        body["exit_code"] = exc.returncode
+        body = exc.payload
+        if not isinstance(body, dict):
+            body = {"ok": False, "code": "DELTA_COMMAND_FAILED",
+                    "message": "Delta command failed safely.", "data": {"exit_code": exc.returncode}}
         return JSONResponse(status_code=_status_for(exc.returncode), content=body)
 
 
@@ -128,6 +129,7 @@ class _Body(BaseModel):
     publication: str | None = None
     preview_sha: str | None = None
     members: list[str] | None = None
+    allow_historical_parse: bool = False
     resolve: list[str] | None = None
     review: str | None = None
     claims_report: str | None = None
@@ -227,7 +229,8 @@ async def associations_decide(request: Request, assoc_id: str, body: _Body):
 
 @router.post("/plans/{plan_id}/npc/draft")
 async def npc_draft(request: Request, plan_id: str, body: _Body | None = None):
-    return _sse(request, ["npc", "draft"], models=body, use_models=True, plan=plan_id)
+    return _sse(request, ["npc", "draft"], models=body, use_models=True, plan=plan_id,
+                allow_historical_parse=bool(body and body.allow_historical_parse))
 
 
 @router.post("/plans/{plan_id}/npc/verify")
@@ -322,8 +325,9 @@ async def run_status(request: Request, plan_id: str):
 
 
 @router.post("/plans/{plan_id}/resume")
-async def run_resume(request: Request, plan_id: str):
-    return _sse(request, ["run", "resume"], plan=plan_id)
+async def run_resume(request: Request, plan_id: str, body: _Body | None = None):
+    return _sse(request, ["run", "resume"], plan=plan_id,
+                allow_historical_parse=bool(body and body.allow_historical_parse))
 
 
 @router.get("/plans/{plan_id}/receipt")

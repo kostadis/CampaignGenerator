@@ -15,7 +15,7 @@ from .client import client_options
 from . import baseline as baseline_mod, grounding_candidates, grounding_check, grounding_edits, rebase as rebase_mod
 from .cli import DELTA_HANDLERS
 from .cli_plan import campaign_root, emit, guarded, load_plan_arg
-from .errors import EXIT_REFUSAL, EXIT_STALE, EXIT_USAGE, DeltaRefusal
+from .errors import EXIT_OK, EXIT_REFUSAL, EXIT_STALE, EXIT_USAGE, DeltaRefusal
 from .plan import DELTA_ROOT_REL, DeltaPlan
 
 
@@ -157,9 +157,9 @@ def _grounding_check(args: argparse.Namespace) -> int:
         rebase=rebase_block)
     saved["lineage"] = {m.name: m.mode for m in lineage.members}
     saved["candidates"] = sorted(candidate)
-    code = emit(args, saved, f"check {'passed' if report.passed else 'BLOCKED'}: "
-                + "; ".join(f"{f.code} {f.document}:{f.line} {f.detail}" for f in report.findings))
-    return code if report.passed else EXIT_REFUSAL
+    return emit(args, saved, f"check {'passed' if report.passed else 'BLOCKED'}: "
+                + "; ".join(f"{f.code} {f.document}:{f.line} {f.detail}" for f in report.findings),
+                exit_code=EXIT_OK if report.passed else EXIT_REFUSAL)
 
 
 DELTA_HANDLERS["baseline status"] = _baseline_status

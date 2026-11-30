@@ -317,6 +317,7 @@ def prepare_guard_resolution(
         entities=list(registry.entities),
         distinct=[list(guard) for guard in distinct],
         rejected_aliases=rejected,
+        not_entities=dict(registry.not_entities),
     )
     validate_registry(revised)
     after = _registry_bytes_preserving_opaque(before, revised)
@@ -917,6 +918,7 @@ def _merged(registry: Registry, survivor: Entity, loser: Entity) -> Registry:
         ],
         distinct=[list(group) for group in registry.distinct],
         rejected_aliases=[list(group) for group in registry.rejected_aliases],
+        not_entities=dict(registry.not_entities),
     )
     validate_registry(merged)
     return merged
