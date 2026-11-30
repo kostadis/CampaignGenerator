@@ -279,7 +279,7 @@ class ArchiveSlotOccupied(SheetNamingError):
 
 @dataclass(frozen=True)
 class ArchivePlan:
-    """One move, decided before anything on disk is touched."""
+    """Where to archive a displaced sheet, planned before any writes."""
 
     source: Path
     destination: Path

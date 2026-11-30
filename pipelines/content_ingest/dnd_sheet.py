@@ -13,10 +13,11 @@ archived under ``old/level/<N>/`` keyed by *its* level, and the roster's
 downloader's name into every sheet it produces.
 
 Attribution is exact (case-insensitive, trimmed) with **no fuzzy fallback**;
-every disagreement is a refusal that names the fix and touches nothing. That is
-free because the API call completes before the first filesystem mutation, which
-is also why no rollback path exists — see ``contracts/cli-dnd-sheet.md`` in
-``specs/008-sheet-naming-archival/`` for every message this prints verbatim.
+every disagreement is a refusal that names the fix and touches nothing.
+The API call completes before the first filesystem mutation. Roster writes stage
+the replacement beside the live sheet and preserve the live path until installation.
+See ``contracts/cli-dnd-sheet.md`` in ``specs/008-sheet-naming-archival/`` for the
+refusal messages.
 
 Usage:
   dnd_sheet Soma.pdf --party-config config/party.yaml   # roster mode
@@ -26,7 +27,11 @@ Usage:
 """
 
 import argparse
+import os
+import shutil
+import stat
 import sys
+from tempfile import TemporaryDirectory
 from pathlib import Path
 
 from campaignlib import add_backend_args, call_api, client_from_args, run_single_batch, DEFAULT_MODEL
@@ -42,6 +47,7 @@ from campaignlib.players_config import (
 )
 from campaignlib.sheet_identity import read_player, sheet_name
 from campaignlib.sheet_naming import (
+    ArchivePlan,
     ArchiveSlotOccupied,
     AttributionError,
     DisplacedLevelUnreadable,
@@ -321,6 +327,63 @@ def load_roster(path_str: str | None) -> list[PartyCharacter] | None:
     return load_party_config(Path(path_str).expanduser()).characters
 
 
+def _copy_archive(plan: ArchivePlan) -> None:
+    plan.destination.parent.mkdir(parents=True, exist_ok=True)
+    with plan.source.open("rb") as source:
+        try:
+            fd = os.open(plan.destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError as exc:
+            raise ArchiveSlotOccupied(plan.destination, plan.level) from exc
+
+        try:
+            with os.fdopen(fd, "wb") as archive:
+                shutil.copyfileobj(source, archive)
+                archive.flush()
+                os.fsync(archive.fileno())
+            shutil.copystat(plan.source, plan.destination)
+        except BaseException:
+            plan.destination.unlink()
+            raise
+
+
+def _write_roster_sheet(out: Path, text: str, character_name: str) -> ArchivePlan | None:
+    import fcntl
+
+    # The directory inode survives atomic replacements and exists even before
+    # the first sheet. Hold its lock while observing and replacing the live file.
+    fd = os.open(out.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        plan = plan_archive(out, character_name)
+        _install_roster_sheet(out, text, plan)
+        return plan
+    finally:
+        os.close(fd)
+
+
+def _install_roster_sheet(out: Path, text: str, plan: ArchivePlan | None) -> None:
+    # Stage on the live filesystem so installation is an atomic rename.
+    with TemporaryDirectory(dir=out.parent) as temp_dir:
+        staged = Path(temp_dir) / out.name
+        with staged.open("x", encoding="utf-8") as pending:
+            pending.write(text)
+            pending.flush()
+            os.fsync(pending.fileno())
+
+        if plan is not None:
+            staged.chmod(stat.S_IMODE(plan.source.stat().st_mode))
+            _copy_archive(plan)
+
+        try:
+            staged.replace(out)
+        except BaseException:
+            # If replacement completed just before interruption, the archive
+            # is the last copy of the old sheet and must stay.
+            if plan is not None and staged.exists():
+                plan.destination.unlink()
+            raise
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Convert a D&D Beyond character sheet PDF to markdown."
@@ -402,13 +465,9 @@ def main() -> None:
         markdown = pdf_to_markdown(client, pdf_path, args.model, batch=args.batch).strip()
 
         if roster is not None:
-            # Everything that can refuse is decided here, before the first byte
-            # moves: attribution, the destination, the level of the sheet being
-            # displaced, and whether its archive slot is free.
             try:
                 character = attribute(sheet_name(markdown), roster)
                 out = check_destination(character, base)
-                plan = plan_archive(out, character.name)
             except SheetNamingError as e:
                 print(refusal(pdf_path.name, e, args.party_config), file=sys.stderr)
                 refused = True
@@ -439,15 +498,19 @@ def main() -> None:
                     file=sys.stderr,
                 )
 
+            try:
+                plan = _write_roster_sheet(out, markdown.strip() + "\n", character.name)
+            except SheetNamingError as e:
+                print(refusal(pdf_path.name, e, args.party_config), file=sys.stderr)
+                refused = True
+                continue
+
             if plan is not None:
-                plan.destination.parent.mkdir(parents=True, exist_ok=True)
-                plan.source.replace(plan.destination)
                 print(
                     f"Archived: {plan.source} -> {plan.destination}  "
                     f"(level {plan.level})",
                     file=sys.stderr,
                 )
-            out.write_text(markdown.strip() + "\n", encoding="utf-8")
         elif args.output and len(args.pdfs) == 1:
             out = Path(args.output).expanduser()
             out.parent.mkdir(parents=True, exist_ok=True)

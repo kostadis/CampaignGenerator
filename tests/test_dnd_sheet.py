@@ -8,6 +8,10 @@ These tests assert that exact string is what reaches run_single_batch's
 extract_text (the actual PyMuPDF call) is monkeypatched out — these tests
 are about the --batch routing, not PDF parsing.
 """
+import errno
+import multiprocessing
+import os
+import stat
 import sys
 from pathlib import Path
 
@@ -376,6 +380,136 @@ def test_level_up_round_trip(monkeypatch, stub_convert, tmp_path, capsys):
     assert old.read_text(encoding="utf-8") != old_text     # and it is the new one
     err = capsys.readouterr().err
     assert f"Archived: {old} -> {archived}  (level 5)" in err
+
+
+def test_failed_sheet_install_preserves_the_live_sheet_and_allows_retry(
+    monkeypatch, stub_convert, tmp_path
+):
+    campaign = _campaign(tmp_path, PHANDALIN_ROSTER)
+    live = _existing_sheet(campaign, "Soma", "Druid 5")
+    original = live.read_bytes()
+    archived = live.parent / "old" / "level" / "5" / live.name
+    pdf = _pdf(tmp_path, "Soma")
+    replace = os.replace
+    write_text = Path.write_text
+
+    def fail_install(source, destination):
+        if destination == live:
+            raise OSError("cannot install sheet")
+        return replace(source, destination)
+
+    def fail_in_place_write(path, *args, **kwargs):
+        if path == live:
+            raise OSError("cannot install sheet")
+        return write_text(path, *args, **kwargs)
+
+    with monkeypatch.context() as failure:
+        failure.setattr(os, "replace", fail_install)
+        failure.setattr(Path, "write_text", fail_in_place_write)
+        with pytest.raises(OSError, match="cannot install sheet"):
+            _run(monkeypatch, campaign, str(pdf), "--party-config", "config/party.yaml")
+
+    assert live.read_bytes() == original
+    assert not archived.exists()
+
+    _run(monkeypatch, campaign, str(pdf), "--party-config", "config/party.yaml")
+    assert archived.read_bytes() == original
+    assert "Druid 6" in live.read_text(encoding="utf-8")
+
+
+def test_level_up_preserves_access_without_hard_links(monkeypatch, stub_convert, tmp_path):
+    campaign = _campaign(tmp_path, PHANDALIN_ROSTER)
+    live = _existing_sheet(campaign, "Soma", "Druid 5")
+    live.chmod(0o640)
+    original = live.read_bytes()
+    archived = live.parent / "old" / "level" / "5" / live.name
+    pdf = _pdf(tmp_path, "Soma")
+
+    def link_unavailable(*args, **kwargs):
+        raise OSError(errno.EXDEV, "archive is on another filesystem")
+
+    monkeypatch.setattr(os, "link", link_unavailable)
+    _run(monkeypatch, campaign, str(pdf), "--party-config", "config/party.yaml")
+
+    assert archived.read_bytes() == original
+    assert stat.S_IMODE(archived.stat().st_mode) == 0o640
+    assert stat.S_IMODE(live.stat().st_mode) == 0o640
+
+
+def test_concurrent_first_writes_archive_the_first_installed_sheet(
+    monkeypatch, stub_convert, tmp_path,
+):
+    campaign = _campaign(tmp_path, PHANDALIN_ROSTER)
+    pdf = _pdf(tmp_path, "Soma")
+    context = multiprocessing.get_context("fork")
+    first_planned = context.Event()
+    second_started = context.Event()
+    second_planned = context.Event()
+    plan_archive = dnd_sheet.plan_archive
+
+    def coordinate_planning(*args):
+        plan = plan_archive(*args)
+        if multiprocessing.current_process().name == "first-sheet-write":
+            first_planned.set()
+            assert second_started.wait(5)
+            # A converter that can plan before this write has finished will
+            # observe an empty slot, so its replacement must be synchronized.
+            second_planned.wait(1)
+        else:
+            second_planned.set()
+        return plan
+
+    def convert(level):
+        dnd_sheet.pdf_to_markdown = lambda *args, **kwargs: _sheet_markdown(
+            "Soma", class_level=f"Druid {level}",
+        )
+        if level == 7:
+            second_started.set()
+        _run(monkeypatch, campaign, str(pdf), "--party-config", "config/party.yaml")
+
+    monkeypatch.setattr(dnd_sheet, "plan_archive", coordinate_planning)
+    first = context.Process(name="first-sheet-write", target=convert, args=(6,))
+    second = context.Process(name="second-sheet-write", target=convert, args=(7,))
+    first.start()
+    try:
+        assert first_planned.wait(5)
+        second.start()
+        first.join(10)
+        second.join(10)
+        assert first.exitcode == second.exitcode == 0
+    finally:
+        for process in (first, second):
+            if process.is_alive():
+                process.terminate()
+                process.join()
+
+    live = campaign / "docs" / "party" / "Soma.md"
+    archived = live.parent / "old" / "level" / "6" / live.name
+    assert "Druid 6" in archived.read_text(encoding="utf-8")
+    assert "Druid 7" in live.read_text(encoding="utf-8")
+
+
+def test_an_archive_claimed_after_planning_is_preserved(monkeypatch, stub_convert, tmp_path):
+    campaign = _campaign(tmp_path, PHANDALIN_ROSTER)
+    live = _existing_sheet(campaign, "Soma", "Druid 5")
+    original = live.read_bytes()
+    pdf = _pdf(tmp_path, "Soma")
+    plan_archive = dnd_sheet.plan_archive
+    archived = live.parent / "old" / "level" / "5" / live.name
+
+    def claim_archive_after_planning(*args):
+        plan = plan_archive(*args)
+        archived.parent.mkdir(parents=True)
+        archived.write_bytes(b"another conversion's archive")
+        return plan
+
+    monkeypatch.setattr(dnd_sheet, "plan_archive", claim_archive_after_planning)
+    with pytest.raises(SystemExit) as exc:
+        _run(monkeypatch, campaign, str(pdf), "--party-config", "config/party.yaml")
+
+    assert exc.value.code == 1
+    assert live.read_bytes() == original
+    assert archived.read_bytes() == b"another conversion's archive"
 
 
 def test_rerunning_the_same_conversion_refuses_rather_than_overwriting(
