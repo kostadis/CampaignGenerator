@@ -47,12 +47,12 @@ UNSELECTED = EXTRA_MEMBERS[-1]
 PUBLISH_LOG = "docs/npcs/summary_native/publish_log.json"
 
 
-def invoke(capsys, *args: str) -> tuple[int, dict]:
+def invoke(capsys, *args: str, envelope=False) -> tuple[int, dict]:
     code = sn_cli.main(list(args))
     output = capsys.readouterr()
     assert output.out, output.err
     record = json.loads(output.out)
-    return code, record["data"] if args[0] == "delta" else record
+    return code, record["data"] if args[0] == "delta" and not envelope else record
 
 
 @dataclass
@@ -172,8 +172,9 @@ def _preview(root, plan, capsys, members=SELECTED):
     return result
 
 
-def _confirm(root, plan, capsys, preview, members=SELECTED):
-    return invoke(capsys, *_publish_args(root, plan, members), "--preview-sha", preview["preview_sha256"])
+def _confirm(root, plan, capsys, preview, members=SELECTED, *, envelope=False):
+    return invoke(capsys, *_publish_args(root, plan, members), "--preview-sha", preview["preview_sha256"],
+                  envelope=envelope)
 
 
 def _published_dossier(subject):
@@ -289,9 +290,9 @@ def test_missing_destination_cannot_fall_back_to_local_publication(publication_c
     _review(root, plan, capsys, SELECTED[:1])
     preview = _preview(root, plan, capsys, SELECTED[:1])
     (root / DESTINATION_REL).unlink()
-    code, refusal = _confirm(root, plan, capsys, preview, SELECTED[:1])
+    code, refusal = _confirm(root, plan, capsys, preview, SELECTED[:1], envelope=True)
     assert code == 1, refusal
-    assert "no NPC publication destination" in refusal["error"]
+    assert "no NPC publication destination" in refusal["message"]
     assert campaign.remote_head() == campaign.baseline
 
 
@@ -541,7 +542,9 @@ def test_http_and_cli_share_preview_confirmation_and_receipt(publication_campaig
     root, plan = campaign.clone, campaign.plan
     selection = SELECTED[:1]
     _review(root, plan, capsys, selection)
-    cli_preview = _preview(root, plan, capsys, selection)
+    code, cli_preview = invoke(capsys, *_publish_args(root, plan, selection), envelope=True)
+    assert code == 0 and cli_preview["ok"], cli_preview
+    preview = cli_preview["data"]
     monkeypatch.chdir(root)
     monkeypatch.setenv("PYTHONPATH", str(Path(__file__).resolve().parents[1]))
     monkeypatch.setattr(app.state, "platform", PlatformConfigService(root), raising=False)
@@ -553,16 +556,16 @@ def test_http_and_cli_share_preview_confirmation_and_receipt(publication_campaig
             assert web_preview.status_code == 200, web_preview.text
             assert web_preview.json() == cli_preview
             return await client.post(prefix, headers={"Accept": "application/json"}, json={
-                "members": selection, "preview_sha": cli_preview["preview_sha256"],
+                "members": selection, "preview_sha": preview["preview_sha256"],
             })
 
     web_confirm = asyncio.run(publish_through_http())
     assert web_confirm.status_code == 200, web_confirm.text
     published = campaign.remote_head()
-    code, cli_receipt = _confirm(root, plan, capsys, cli_preview, selection)
+    code, cli_receipt = _confirm(root, plan, capsys, preview, selection, envelope=True)
     assert code == 0, cli_receipt
     assert web_confirm.json() == cli_receipt
-    assert cli_receipt["remote_revision"] == published == campaign.remote_head()
+    assert cli_receipt["data"]["remote_revision"] == published == campaign.remote_head()
 
 
 def test_publish_and_recover_across_two_sparse_campaign_checkouts(tmp_path, capsys, monkeypatch):

@@ -111,6 +111,8 @@ def _handoff_npc(root: Path, plan: DeltaPlan) -> dict:
                               reviewer=reviewer, decisions=decisions)
     for slug in slugs:
         binding.member_hashes[slug]["dependencies"] = npc_update.review_dependencies_digest(graph, stems[slug])
+    # Put the new review gate in place before replacing the old graph. An
+    # interrupted handoff then leaves a digest mismatch until retried.
     path = rb.save_binding(root, binding)
     if refreshed:
         write_json(npc_update.graph_path(root, plan.plan_id), graph.to_dict())

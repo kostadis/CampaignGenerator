@@ -712,6 +712,14 @@ def test_sd_plan_writes_plan_md(tmp_path, monkeypatch):
         encoding="utf-8",
     )
 
+    party = tmp_path / "party.yaml"
+    party.write_text(
+        "characters:\n"
+        "- {name: Vukradin, sheet: Vukradin.md}\n"
+        "- {name: Soma, sheet: Soma.md}\n",
+        encoding="utf-8",
+    )
+
     out_path = tmp_path / "plan.md"
 
     fake_plan = (
@@ -738,6 +746,7 @@ def test_sd_plan_writes_plan_md(tmp_path, monkeypatch):
             "--characters", "Vukradin, Soma",
             "--vtt", str(vtt),
             "--players-config", str(players),
+            "--party-config", str(party),
             "--out", str(out_path),
         ],
     )

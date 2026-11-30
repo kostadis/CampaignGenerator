@@ -141,15 +141,15 @@ def test_an_identical_prepare_and_decide_are_no_ops(w):
     sources = [a for c in (2, 3, 4, 5) for a in ("--source", str(w.fx.paths[c]))]
     before = everything(w)
     with w.cap.active():
-        prepared = run(w.cap, w.root, "rebase", "prepare", *sources)["data"]
+        prepared = run(w.cap, w.root, "rebase", "prepare", *sources)
         assert prepared["plan_id"] == w.plan_id and prepared["created"] is False
-        review = run(w.cap, w.root, "rebase", "show", "--plan", w.plan_id)["data"]
+        review = run(w.cap, w.root, "rebase", "show", "--plan", w.plan_id)
         argv = ["rebase", "decide", "--plan", w.plan_id, "--reviewer", "gm", "--reason", "read by the GM"]
         for c in (2, 3, 4, 5):
             argv += ["--source-decision", f"{c}=adopt-with-repairs"]
         for m in review["unknown_members"]:
             argv += ["--member-decision", f"{m['member']}=attested-unaffected"]
-        decided = run(w.cap, w.root, *argv)["data"]
+        decided = run(w.cap, w.root, *argv)
     assert decided["written"] is False
     after = everything(w)
     changed = sorted(p for p in set(before) | set(after) if before.get(p) != after.get(p))

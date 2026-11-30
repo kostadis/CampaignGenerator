@@ -498,8 +498,7 @@ class Rebased:
 
 def rrun(cap, root, *argv, expect=0):
     """A ``delta rebase|rebind`` call: the ``{ok, code, message, data}`` envelope, returned as its ``data``."""
-    out = run(cap, root, *argv, expect=expect)
-    return out["data"] if expect == 0 else out
+    return run(cap, root, *argv, expect=expect, envelope=bool(expect))
 
 
 def do_rebase(fx: RebaseFixture, cap, *, apply: bool = True) -> Rebased:

@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from pathlib import Path
 
 import httpx
 
@@ -199,9 +198,6 @@ def test_plan_decision_and_receipt_records_match_cli(tmp_path, monkeypatch):
     root = copy_fixture(tmp_path)
     init_identity(root)
     client = client_for(root, monkeypatch)
-    # The console script can come from an older installed wheel. Run its
-    # subprocess against the same checkout as the in-process CLI face.
-    monkeypatch.setenv("PYTHONPATH", str(Path(__file__).resolve().parents[1]), prepend=":")
 
     def via_cli(method, path, body, cli):
         code, rec = cli_json(_cli_argv(cli, root))

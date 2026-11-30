@@ -30,13 +30,13 @@ class World:
 
     def call(self, *argv, expect=0):
         with self.cap.active():
-            return run(self.cap, self.fx.root, *argv, expect=expect)
+            return run(self.cap, self.fx.root, *argv, expect=expect, envelope=bool(expect))
 
     @property
     def rebound(self) -> dict:
         if self._rebound is None:
             self._rebound = self.call("rebind", "--plan", self.fx.pending_plan_id, "--baseline",
-                                      self.rebased.new_generation)["data"]
+                                      self.rebased.new_generation)
         return self._rebound
 
 
@@ -63,10 +63,10 @@ def world(tmp_path_factory):
         for p in extra:
             grounding_edits.decide(root, pending, p.proposal_id, "approve", "ruled by the GM", reviewer="gm")
         # rebinding to the ACTIVE generation, which is the plan's own baseline and so not its child
-        not_child = run(cap, root, "rebind", "--plan", pending, "--baseline", fx.generation_id, expect=1)
+        not_child = run(cap, root, "rebind", "--plan", pending, "--baseline", fx.generation_id, expect=1, envelope=True)
         a_rebase_plan = None
         rebased = rf.do_rebase(fx, cap)
-        a_rebase_plan = run(cap, root, "rebind", "--plan", rebased.plan_id, "--baseline", rebased.new_generation, expect=2)
+        a_rebase_plan = run(cap, root, "rebind", "--plan", rebased.plan_id, "--baseline", rebased.new_generation, expect=2, envelope=True)
         yield World(fx, cap, rebased, {"not_child": not_child, "extra": extra, "rebase_plan": a_rebase_plan})
 
 
@@ -134,7 +134,7 @@ def test_an_identical_rebind_is_a_no_op(world):
     root, pending = world.fx.root, world.fx.pending_plan_id
     watched = ("docs/summaries/delta/plans", f"docs/summaries/delta/grounding/{pending}", f"docs/summaries/delta/{pending}")
     before = rf.sha_tree(root, *watched)
-    again = world.call("rebind", "--plan", pending, "--baseline", world.rebased.new_generation)["data"]
+    again = world.call("rebind", "--plan", pending, "--baseline", world.rebased.new_generation)
     assert again["written"] is False and again["to_revision"] == first["to_revision"] == 2
     assert {k: v for k, v in again.items() if k not in ("written", "call_counts")} == \
         {k: v for k, v in first.items() if k not in ("written", "call_counts")}

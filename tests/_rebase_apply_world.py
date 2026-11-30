@@ -37,7 +37,7 @@ class ApplyWorld:
     def apply(self, *, preview_sha: str | None = None, expect: int = 0) -> dict:
         with self.cap.active():
             return run(self.cap, self.root, "grounding", "apply", "--plan", self.plan_id,
-                       "--preview-sha", preview_sha or self.preview_sha, expect=expect)
+                       "--preview-sha", preview_sha or self.preview_sha, expect=expect, envelope=bool(expect))
 
     def active(self) -> str:
         return bl.bind(self.root).generation_id

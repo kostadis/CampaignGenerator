@@ -28,11 +28,12 @@ NEW_LINE = "The Lantern Road is open to the eastern marker. [ch 004 / 004.01]"
 INHERITED_LINE = "The sealed gate is the Brass Key's door. [ch 001 / 001.01]"
 
 
-def run(capsys, root, *argv, expect=0):
+def run(capsys, root, *argv, expect=0, envelope=False):
     code = cli.main(["delta", *argv, "--campaign-dir", str(root), "--json"])
     out = capsys.readouterr()
     assert code == expect, (out.out, out.err)
-    return json.loads(out.out)["data"] if out.out.strip() else {}
+    payload = json.loads(out.out) if out.out.strip() else {}
+    return payload if envelope else payload.get("data", {})
 
 
 def anchor(root):

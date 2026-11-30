@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import re
 import uuid
 from pathlib import Path
@@ -32,6 +33,8 @@ def init_identity(root: Path) -> str:
 
 def client_for(root: Path, monkeypatch) -> TestClient:
     """A fresh client whose active campaign is ``root`` (a new call is a 'restarted server')."""
+    # Keep the spawned console script on the same checkout as the in-process CLI.
+    monkeypatch.setenv("PYTHONPATH", str(Path(__file__).resolve().parents[1]), prepend=os.pathsep)
     monkeypatch.chdir(root)
     monkeypatch.setattr(app.state, "platform", PlatformConfigService(root), raising=False)
     return TestClient(app)

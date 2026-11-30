@@ -683,8 +683,8 @@ def _create_combined_dossier_handoff(root: Path, dossiers: list[dict], *,
 
     Creates the review exactly as ``_create_verified_dossier_review`` does, then plans a carry from every
     earlier ``npc_verification`` review through ``delegated.plan_carry`` -- the same bar a hand-made
-    sign-off meets (identical draft bytes, a passing real verification).  Only items the carry cannot
-    vouch for are left for fresh review.  Nothing here approves anything the GM did not already approve.
+    sign-off meets (identical draft bytes, a passing real verification). Delta sign-offs also bind
+    the reviewed dependency digests. Changed dependencies send the member back for a fresh sign-off.
     """
     from pipelines.summary_native.review.delegated import plan_carry,submit_decisions
     dependencies = {d["draft_path"]: d["dependency_sha256"] for d in dossiers if "dependency_sha256" in d}

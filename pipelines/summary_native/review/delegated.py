@@ -97,8 +97,9 @@ def plan_carry(root: Path, review_id: str, *, source_review_id: str,
     An item carries only when the same item id holds a current *approve*
     decision in the source review and nothing the GM judged has changed: the
     same action, claim text, diagnostic messages and source path, and for an
-    NPC draft sign-off the identical draft sha256 (which must also still pass
-    the sign-off guard).  Everything else is listed as needing review.
+    NPC draft sign-off the identical draft sha256 and reviewed dependency
+    digest. A legacy draft can carry when its caller validated the previous
+    binding. Every carried draft must still pass the sign-off guard.
     """
     if review_id == source_review_id:
         raise ReviewStoreError("REVIEW_CARRY_INVALID: source and target review are the same", "REVIEW_CARRY_INVALID")
