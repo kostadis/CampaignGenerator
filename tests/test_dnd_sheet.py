@@ -761,3 +761,14 @@ def test_unreadable_party_config_degrades_to_legacy_with_a_notice(monkeypatch,
     err = capsys.readouterr().err
     assert "--party-config not found" in err
     assert "roster naming and archival were not applied" in err
+
+
+def test_aliased_pdf_is_written_with_roster_identity(monkeypatch, stub_convert, tmp_path):
+    roster = PHANDALIN_ROSTER.replace("sheet: docs/party/Soma.md", 'sheet: docs/party/Soma.md\n      sheet_name: Somma')
+    campaign = _campaign(tmp_path, roster)
+    pdf = _pdf(tmp_path, "Somma")
+    _run(monkeypatch, campaign, str(pdf), "--party-config", "config/party.yaml")
+    written = (campaign / "docs/party/Soma.md").read_text()
+    assert "# Soma\n" in written
+    assert "name: Soma\n" in written
+    assert "Somma" not in written

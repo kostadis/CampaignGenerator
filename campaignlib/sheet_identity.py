@@ -114,6 +114,13 @@ def sheet_name(text: str) -> str | None:
     return m.group(1).strip() if m else None
 
 
+def replace_sheet_heading(text: str, name: str) -> str:
+    """Replace the same first H1 that supplies the conversion identity."""
+    match = _H1_RE.search(text)
+    if not match:
+        return text
+    return text[:match.start(1)] + name + text[match.end(1):]
+
 def read_class_level(text: str) -> str | None:
     """The sheet's class-and-level phrase, or ``None`` if it states none.
 

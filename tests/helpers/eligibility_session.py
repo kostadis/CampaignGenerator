@@ -244,4 +244,12 @@ def write_session(tmp_path, *, uncoverable: bool = False, gm_only_vtt: bool = Fa
 
     players = tmp_path / "players.yaml"
     players.write_text(PLAYERS_YAML, encoding="utf-8")
+    (tmp_path / "party.yaml").write_text(
+        "characters:\n"
+        "- {name: Vukradin, sheet: Vukradin.md}\n"
+        "- {name: Valphine Sotorra, sheet: Valphine.md}\n"
+        "- {name: Soma, sheet: Soma.md}\n"
+        "- {name: Brewbarry, sheet: Brewbarry.md}\n",
+        encoding="utf-8",
+    )
     return scene_dir, vtt, players

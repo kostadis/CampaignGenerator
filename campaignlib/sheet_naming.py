@@ -46,6 +46,7 @@ from campaignlib.sheet_identity import (
     identity_block_span,
     parse_level,
     read_class_level,
+    replace_sheet_heading,
 )
 
 #: The leading ``---`` block, captured RAW. Deliberately not
@@ -405,3 +406,19 @@ def apply_roster_player(markdown: str, player: str | None) -> str:
     """
     value = (player or "").strip()
     return _apply_identity_player(_apply_frontmatter_player(markdown, value), value)
+
+
+def apply_roster_name(markdown: str, name: str) -> str:
+    """Render the attributed roster identity in both sheet name channels."""
+    markdown = replace_sheet_heading(markdown, name)
+    match = _RAW_FRONTMATTER_RE.match(markdown)
+    if not match:
+        return markdown
+    block = match.group(2)
+    line = yaml.safe_dump(
+        {"name": name}, allow_unicode=True, width=10 ** 6,
+    ).strip()
+    replaced, count = _FM_NAME_RE.subn(lambda _: line, block, count=1)
+    if not count:
+        replaced = line + "\n" + block
+    return markdown[:match.start(2)] + replaced + markdown[match.end(2):]

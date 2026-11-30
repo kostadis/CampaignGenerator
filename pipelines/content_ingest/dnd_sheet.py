@@ -54,6 +54,7 @@ from campaignlib.sheet_naming import (
     RosterDirectoryMissing,
     RosterFilenameMismatch,
     SheetNamingError,
+    apply_roster_name,
     apply_roster_player,
     attribute,
     check_destination,
@@ -229,7 +230,7 @@ def refusal(pdf_name: str, error: SheetNamingError, party_config_arg: str) -> st
         if error.matches > 1:
             return (
                 f'{head}"{error.extracted_name}" matches {error.matches} roster '
-                f"entries. Names must be unique.\n{tail}"
+                f"entries. Check for a sheet_name alias or name collision.\n{tail}"
             )
         if not error.extracted_name:
             return (
@@ -483,6 +484,7 @@ def main() -> None:
                 player_name_for(players_config, character.name)
                 if players_config else None
             )
+            markdown = apply_roster_name(markdown, character.name)
             markdown = apply_roster_player(markdown, roster_player)
             if roster_player and roster_player.strip():
                 print(

@@ -54,7 +54,7 @@ from pathlib import Path
 from campaignlib.citations import _QUOTE_TRANSLATION
 from campaignlib.textproc import locate_quote
 
-from .io import CLAIM_VERBATIM, CLAIM_VOICED, parse_vtt, split_scene_sections, _split_scene_body
+from .io import CLAIM_VERBATIM, CLAIM_VOICED, parse_vtt, scene_speaker_headers, split_scene_sections, _split_scene_body
 
 
 # ── Verdicts ─────────────────────────────────────────────────────────────────
@@ -607,7 +607,6 @@ def _match_blockquote(line: str):
 # `> — Name` attribution line under a Stage 1 blockquote.
 _ATTRIBUTION_RE = re.compile(r"^\s*>\s*[—–-]\s*(?P<who>.+?)\s*$")
 # `**[Speaker]** — context` block header in Stage 2 verbatim moments.
-_SPEAKER_BLOCK_RE = re.compile(r"^\s*\*\*\[(?P<who>[^\]]+)\]\*\*")
 _HEADING_RE = re.compile(r"^(?P<hashes>#{1,6})\s+(?P<title>.+?)\s*$")
 
 
@@ -626,6 +625,7 @@ def _parse_blockquote_quotes(
     section: str | None = None
     speaker_block: str | None = None
     lines = text.splitlines()
+    headers = scene_speaker_headers(lines) if speaker_from_blocks else {}
 
     for idx, line in enumerate(lines):
         h = _HEADING_RE.match(line)
@@ -634,11 +634,10 @@ def _parse_blockquote_quotes(
             speaker_block = None
             continue
 
-        if speaker_from_blocks:
-            sb = _SPEAKER_BLOCK_RE.match(line)
-            if sb:
-                speaker_block = sb.group("who").strip()
-                continue
+        if idx in headers:
+            label = headers[idx]
+            speaker_block = label.removeprefix("[").removesuffix("]").strip() if label else None
+            continue
 
         m = _match_blockquote(line)
         if not m:

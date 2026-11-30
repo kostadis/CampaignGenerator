@@ -330,6 +330,7 @@ submits one bundled item, while sequential content remains one item per scene.
 
 ```bash
 SESS=summaries/20260414
+VTT="$SESS/20260414.transcript.vtt"  # Use the session transcript filename.
 
 # Full Stage 3 run
 # Pass 1 — consistency check (writes consistency_report.md)
@@ -340,7 +341,9 @@ sd_consistency "$SESS/session-summary.md" \
 # Pass 3 — narrative plan (writes plan.md)
 sd_plan \
     --scene-extractions "$SESS/scene_extractions/" \
-    --characters        "Vukradin, Valphine, Soma, Brewbarry" \
+    --party-config      config/party.yaml \
+    --players-config    config/players.yaml \
+    --vtt               "$VTT" \
     --party             docs/party.md \
     --session-summary   "$SESS/session-summary.md" \
     --out               "$SESS/narration/plan.md"
@@ -351,7 +354,9 @@ sd_narrate "$SESS/session-summary.md" \
     --scene-extractions "$SESS/scene_extractions/" \
     --party             docs/party.md \
     --party-config      config/party.yaml \
-    --characters        "Vukradin, Valphine, Soma, Brewbarry" \
+    --party-config      config/party.yaml \
+    --players-config    config/players.yaml \
+    --vtt               "$VTT" \
     --voice-dir         voice/ \
     --examples          examples/ \
     --per-scene-output  "$SESS/narration/"
@@ -364,7 +369,9 @@ sd_narrate "$SESS/session-summary.md" \
     --scene-extractions "$SESS/scene_extractions/" \
     --party             docs/party.md \
     --party-config      config/party.yaml \
-    --characters        "Vukradin, Valphine, Soma, Brewbarry" \
+    --party-config      config/party.yaml \
+    --players-config    config/players.yaml \
+    --vtt               "$VTT" \
     --voice-dir         voice/ \
     --examples          examples/ \
     --per-scene-output  "$SESS/narration/" \
@@ -391,7 +398,9 @@ sd_narrate "$SESS/session-summary.md" \
 # Inspect the plan only (no narration)
 sd_plan \
     --scene-extractions "$SESS/scene_extractions/" \
-    --characters        "Vukradin, Valphine, Soma, Brewbarry" \
+    --party-config      config/party.yaml \
+    --players-config    config/players.yaml \
+    --vtt               "$VTT" \
     --party             docs/party.md \
     --out               "$SESS/narration/plan.md"
 
@@ -698,7 +707,8 @@ Practical implication for the human review step:
 | `--context FILE [FILE …]` | — | Campaign context files for Pass 1 consistency check (typically `campaign_state.md world_state.md party.md`) |
 | `--party FILE` | — | `party.md` — backstory, personality, relationships. NOT the roster: since #265 the character classes come from `--party-config`, and `--party` without it is an error |
 | `--party-config FILE` | — | `config/party.yaml` — the roster, read from each character's sheet frontmatter. Required whenever `--party` is given |
-| `--characters NAMES` | — | Comma-separated narrator roster (`"Vukradin, Valphine, Soma, Brewbarry"`) |
+| `--party-config FILE` | Campaign roster | Read the declared narrator names from `party.yaml`. |
+| `--characters NAMES` | Full roster | Optional comma-separated subset of declared names, such as `"Vukradin, Valphine Sotorra"`. |
 | `--voice-dir DIR` | — | Directory of per-character voice specs written by players. Filenames need not be `{name}_voice.md` — `{name}.md` and `{name}_<anything>.md` resolve too, and an ambiguous prefix is refused rather than guessed (#247). `_`-prefixed files (`_genre.md`) are shared campaign material, not specs. **A declared directory must deliver (#300):** a path that is not a directory is fatal, and once the directory holds *any* spec, every narrator in the render must resolve to one — checked before the first API call, so a miss stops the run instead of surfacing as one narrator who quietly lost their voice. A directory that exists but holds no specs yet is not an error; it renders without them, as does omitting the flag. |
 | `--examples DIR` | — | The campaign's example directory. Read **only** to report files nothing declares — it routes nothing. A character's examples come from its `examples:` entry in `party.yaml`, and the campaign-wide ones from `shared_examples:`. Filename-stem matching was removed (#247); see §4. |
 | `--enhanced-sections FILE` | — | Pre-built Memorable Moments / NPCs / Scenes block to inject as scene context |

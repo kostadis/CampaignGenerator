@@ -47,7 +47,6 @@ def _run(tmp_path, monkeypatch, plan_text=PLAN):
         [
             "sd_plan.py",
             "--scene-extractions", str(scene_dir),
-            "--characters", "Vukradin, Valphine Sotorra, Soma, Brewbarry",
             "--vtt", str(vtt),
             "--players-config", str(players),
             "--out", str(out),

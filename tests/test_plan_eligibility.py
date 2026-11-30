@@ -114,21 +114,8 @@ def test_scene_speakers_drops_the_gm():
     assert "GM" not in scene_speakers(MOMENTS_05)
 
 
-def test_reading_the_whole_scene_file_would_leak_the_summary():
-    """Why the reader takes moments and not the document.
-
-    A gm-assist summary carries its own **bold** headers. Handed the whole
-    file, the label scan returns one of them as a label — so this asserts the
-    wrong reading really is wrong, rather than trusting the docstring.
-
-    Asserted at the *reader*, not at presence. Since #453 the roster is what
-    decides who a label names, and this particular header resolves to nobody,
-    so presence no longer shows the leak. The leak is still real: a bold
-    summary header that happened to equal a character's name would reach the
-    resolver. Testing the reader keeps the guarantee where it still holds.
-    """
-    leaked = set(scene_speaker_labels(SCENE_05)) - set(scene_speaker_labels(MOMENTS_05))
-    assert leaked == {"Brewbarry enters the House of a Thousand Faces"}
+def test_bullet_led_summary_header_is_not_interpreted_as_a_speaker():
+    assert scene_speaker_labels(SCENE_05) == scene_speaker_labels(MOMENTS_05)
 
 
 def test_scene_speakers_skips_bracketed_action_beats():

@@ -11,6 +11,7 @@ plan-and-exit operation. See docs/design/SessionDocRefactor.md.
 """
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -24,6 +25,8 @@ from campaignlib import (
     stream_api,
 )
 from campaignlib.api.client import resolve_cli_model
+from campaignlib.constants import config_path
+from campaignlib.party_config import PARTY_CONFIG_FILENAME, load_party_config
 from campaignlib.players_config import (
     attendance_is_establishable,
     load_players_config,
@@ -44,19 +47,22 @@ from session_doc.plan_eligibility import (
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Assign one narrator per scene from --characters using the "
+        description="Assign one narrator per scene from the party roster using the "
                     "scene_extractions/ checklist. Writes plan.md."
     )
     # NOT `required=True`: `--choose` is a file copy and needs neither, and the
     # command every doc, router message and UI note prints is bare
     # `sd_plan --choose b`. argparse would have rejected it before the branch
     # ran, so the CLI escape hatch Constitution IX is invoked for did not exist.
-    # A planning run still requires both — enforced below, with the same message.
+    # A planning run validates its scene inputs and roster after this branch.
     parser.add_argument("--scene-extractions", metavar="DIR",
                         help="Directory of NN_*.md scene files (scene_extract output).")
     parser.add_argument("--characters", metavar="NAMES",
-                        help='Comma-separated narrator roster '
-                             '(e.g. "Vukradin, Valphine, Soma, Brewbarry").')
+                        help='Optional comma-separated subset of the roster '
+                             '(e.g. "Vukradin, Valphine Sotorra").')
+    parser.add_argument("--party-config", metavar="FILE",
+                        help="Authoritative party.yaml roster. Defaults to the campaign "
+                             "config or the roster beside players.yaml.")
     parser.add_argument("--vtt", metavar="FILE",
                         help="The session transcript. Attendance is read from "
                              "its speaker labels: a character whose player has "
@@ -126,14 +132,8 @@ def main() -> None:
                 spent.unlink()
         return
 
-    if not args.scene_extractions or not args.characters:
-        parser.error("the following arguments are required: "
-                     + ", ".join(
-                         flag for flag, value in (
-                             ("--scene-extractions", args.scene_extractions),
-                             ("--characters", args.characters),
-                         ) if not value
-                     ))
+    if not args.scene_extractions:
+        parser.error("--scene-extractions is required for planning with the party roster")
 
     if args.fast:
         args.model = "claude-haiku-4-5-20251001"
@@ -177,8 +177,6 @@ def main() -> None:
               "(run scene_extract first)", file=sys.stderr)
         sys.exit(1)
 
-    characters = [c.strip() for c in args.characters.split(",") if c.strip()]
-
     # ── Eligibility (#385) ──────────────────────────────────────────────────
     # Who may narrate is settled here, deterministically, before the model sees
     # anything. Narrator assignment is an attribution decision (Constitution
@@ -206,7 +204,11 @@ def main() -> None:
         print(f"Error: --players-config not found: {players_path}", file=sys.stderr)
         sys.exit(1)
 
-    players_cfg = load_players_config(players_path)
+    try:
+        players_cfg = load_players_config(players_path)
+    except ValueError as exc:
+        parser.error(str(exc))
+
     if not attendance_is_establishable(players_cfg):
         print(
             f"Error: {players_path} declares no display names for any active "
@@ -218,6 +220,34 @@ def main() -> None:
         )
         sys.exit(1)
 
+    campaign_dir = args.campaign_dir or os.environ.get("CAMPAIGN_DIR")
+    if args.party_config:
+        party_path = Path(args.party_config).expanduser()
+    elif campaign_dir:
+        party_path = config_path(Path(campaign_dir).expanduser(), PARTY_CONFIG_FILENAME)
+    else:
+        party_path = players_path.with_name(PARTY_CONFIG_FILENAME)
+
+    if not party_path.is_file():
+        parser.error(f"--party-config not found: {party_path}")
+    try:
+        declared = [pc.name for pc in load_party_config(party_path).characters]
+    except ValueError as exc:
+        parser.error(f"{party_path}: {exc}")
+    if not declared:
+        parser.error(f"{party_path}: no characters declared")
+
+    if args.characters is None:
+        characters = declared
+    else:
+        characters = list(dict.fromkeys(name.strip() for name in args.characters.split(",")
+                                        if name.strip()))
+        if not characters:
+            parser.error("--characters is empty")
+        unknown = [name for name in characters if name not in declared]
+        if unknown:
+            parser.error(f"undeclared narrator(s): {', '.join(unknown)}. "
+                         f"Use declared names: {', '.join(declared)}")
     eligibility = compute_eligibility(
         scenes=scene_extractions,
         roster=characters,

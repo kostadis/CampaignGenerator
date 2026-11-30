@@ -37,6 +37,7 @@ from campaignlib.api.client import resolve_cli_model
 from campaignlib.constants import config_path
 from campaignlib.party_config import PARTY_CONFIG_FILENAME
 from session_doc.summary_pronouns import load_declarations, review_pronouns
+from campaignlib.util import atomic_write_text
 from campaignlib.consistency import (
     ConsistencyDocument,
     GroupedConsistencyProtocolError,
@@ -274,6 +275,22 @@ def main() -> None:
             grouped_result = normalize_grouped_response(report, documents)
         except GroupedConsistencyProtocolError as e:
             print(f"Error: invalid grouped consistency response: {e}", file=sys.stderr)
+            try:
+                if args.output:
+                    out = Path(args.output).expanduser()
+                    rejected = out.with_name(out.name + ".rejected")
+                    atomic_write_text(rejected, report)
+                else:
+                    with tempfile.NamedTemporaryFile(
+                        mode="w", encoding="utf-8", prefix="consistency-",
+                        suffix=".rejected", delete=False,
+                    ) as handle:
+                        handle.write(report)
+                        rejected = Path(handle.name)
+            except OSError as exc:
+                print(f"Error: could not save rejected response: {exc}", file=sys.stderr)
+            else:
+                print(f"Raw response saved to {rejected}", file=sys.stderr)
             sys.exit(1)
         report = grouped_result.report
         issue_count = grouped_result.issue_count

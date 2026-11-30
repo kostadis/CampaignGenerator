@@ -76,13 +76,13 @@ def test_choose_runs_without_scene_extractions_or_characters(tmp_path, monkeypat
     assert out.read_text(encoding="utf-8") == "## Scene 1\nnarrator: Soma\n"
 
 
-def test_a_planning_run_still_requires_both_flags(tmp_path, monkeypatch, capsys):
+def test_a_planning_run_still_requires_scene_extractions(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["sd_plan.py", "--out", str(tmp_path / "p.md")])
     with pytest.raises(SystemExit) as exc:
         sd_plan.main()
     assert exc.value.code != 0
     err = capsys.readouterr().err
-    assert "--scene-extractions" in err and "--characters" in err
+    assert "--scene-extractions is required" in err
 
 
 # ── F2: a stale plan.md defeated the gate ───────────────────────────────────

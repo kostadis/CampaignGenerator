@@ -107,3 +107,20 @@ def test_refusal_never_falls_back_to_the_full_roster(tmp_path, monkeypatch, caps
         sd_plan.main()
 
     assert not out.exists(), "a refused run must write no plan at all"
+
+
+def test_typed_narrator_subset_must_match_party_roster(tmp_path, monkeypatch, capsys):
+    scene_dir, vtt, players = write_session(tmp_path)
+    out = tmp_path / "plan.md"
+    party = tmp_path / "party.yaml"
+    party.write_text("characters:\n- name: Valphine Sotorra\n  sheet: Valphine.md\n")
+    argv = _argv(scene_dir, out, vtt=vtt, players=players)
+    argv[argv.index("--characters") + 1] = "Valphine"
+    _no_api(monkeypatch)
+    monkeypatch.setattr(sys, "argv", argv + ["--party-config", str(party)])
+
+    with pytest.raises(SystemExit):
+        sd_plan.main()
+
+    assert "undeclared narrator" in capsys.readouterr().err
+    assert not out.exists()
