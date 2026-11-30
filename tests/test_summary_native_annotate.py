@@ -653,3 +653,15 @@ class TestPlanningDraft:
 
     def test_the_label_and_the_unratified_summary_line_are_not_entries(self, ev2):
         assert not [e for e in entries_of(PLANNING_DOC, ev2) if e.text.startswith("_")]
+
+
+def test_later_and_since_repeat_only_once_per_subject_and_section(ev):
+    first = "- **The Avowed** — Kalan fled the tower. [ch 065 / 065.01]"
+    next_line = "- **The Avowed** — Kalan was sought elsewhere. [ch 065 / 065.01]"
+    old = TestStale.LINE
+    next_old = "- **Jimjar** — Jimjar is a party companion. [ch 026 / 026.01]"
+    result = run(ev, "## Factions and Powers", first, next_line, "## Locations", first,
+                 "## Party", old, next_old)
+    assert result.text.count(f"{schema.SINCE} **Kalan** — Alive") == 2
+    assert result.text.count(f"{schema.LATER} **Jimjar** — Left the party") == 1
+    assert next_line in result.text and next_old in result.text

@@ -545,7 +545,9 @@ the outline: no text before the first heading, every heading present exactly onc
 and in order, no extra `## ` heading, and a non-empty body under each. A document
 that fails is never written as a draft (it becomes `<doc>.incomplete.md`, exit 3).
 
-- `--max-tokens N` is per call; default **16000**.
+- `--max-tokens N` overrides `grounding.yaml` → `summary_native.max_tokens`
+  for a synthesis run. The default is **32000** per call, including the audit.
+  The Synthesize panel saves the value as **Max tokens**.
 - Word budgets are per section, reported (`Party Overview: 241/300 words`) and
   **never trimmed**: an overrun is flagged `OVER` and kept whole. Defaults are
   declared once in `schema.py` (`DEFAULT_PARTY_BUDGETS`, `DEFAULT_PLANNING_BUDGETS`);
@@ -706,6 +708,7 @@ call).
 | `--max-tokens N` | Per call. |
 | `--dump-only` | Write prompts, chunks and the manifest; no model call. |
 | `--force` | Re-extract every chunk, ignoring cache keys. |
+| `--rechunk CHAPTER` | Re-extract the chunk containing this chapter. Other chunks are reused from cache if current. |
 
 **A chunk must write all six sections.** The prompt requires all
 six sections, and a section with nothing to report is written `- (none)`, so a heading that is *absent* from the output is the model having
@@ -732,13 +735,22 @@ exits 3, and likewise removes that chunk's checked file. Exit 4 still means only
 the backend could not be reached: a chunk found incomplete in the cache made no call
 and does not count towards it.
 
-Chunks are cached by a key over the chapter texts, prompts, backend, model and
-limits, so a second run extracts only what changed or failed. The cache also searches
+A chunk with half or more of its bullets uncited also gets one retry, with a
+reminder to cite every note. If it still fails, extraction exits **3**, leaves
+the chunk unchecked, and prints the `--rechunk` command. The **Coverage gaps**
+report in stdout and `drops.md` flags missing or empty sections, uncited scenes,
+chunks with at least a quarter of bullets dropped, and drop-count outliers.
+An empty Concluded section is listed separately and is allowed.
+
+GM chunks are cached by a key over the chapter texts, prompts, backend, model and
+limits, so an authority change requires only a new freshness check for unchanged
+prompts. Changing a chapter re-extracts only the chunks whose inputs changed. The cache also searches
 sibling `chNNN-NNN/state/notes/` folders under the configured output root. Extending
 ch002-070 to ch002-071 reuses unchanged chunks from the earlier build; only a new
 or changed final chunk makes a model call. A hit reports `cached`, copies the raw
 response into the new range, and runs the current checker again. `--force` ignores
-both local and sibling caches. Older builds require no cache migration.
+both local and sibling caches. Older GM cache keys that included authority
+digests are refreshed once.
 
 **Endpoints are checked independently.** Before the first chunk is sent, each
 endpoint is asked for `/models`. A bad peer is quarantined while healthy peers

@@ -36,6 +36,7 @@ const rangeUntil = ref<Num>(null)
 const dupThreshold = ref<Num>('')
 const recentChapters = ref<Num>('')
 const recurringMin = ref<Num>('')
+const maxTokens = ref<Num>('')
 
 function persisted(r: Ref<Num>, nullable: boolean) {
   return computed<number | null | undefined>({
@@ -51,6 +52,7 @@ useGroundingRun('summary_native', {
   dup_threshold: persisted(dupThreshold, false),
   recent_chapters: persisted(recentChapters, false),
   recurring_min: persisted(recurringMin, false),
+  max_tokens: persisted(maxTokens, false),
 })
 
 // ── Per-run fields (not stored) ─────────────────────────────────────────────
@@ -58,7 +60,6 @@ const doc = ref<Doc>('world_state')
 const partyConfigPath = ref('')
 const planningConfigPath = ref('')
 const namesText = ref('')
-const maxTokens = ref<Num>('')
 const dumpOnly = ref(false)
 const forceBuild = ref(false)
 // Per-run, never persisted: replacing a reviewed draft must be a deliberate act each time.
@@ -901,7 +902,7 @@ onMounted(async () => {
           <div class="field">
             <label class="field-label">Max tokens</label>
             <input type="number" min="1" class="field-input" v-model.number="maxTokens" />
-            <span class="field-help">Per call. Blank uses the CLI default.</span>
+            <span class="field-help">Per synthesis call. Saved in grounding.yaml.</span>
           </div>
         </div>
         <div class="num-grid">

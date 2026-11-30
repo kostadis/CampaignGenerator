@@ -261,7 +261,7 @@ def test_other_citation_when_number_is_in_one_of_two_cited_scenes():
     assert set(codes) == {"noise-other-citation"}
     d = codes["noise-other-citation"][0].diagnostics[0]
     assert d.details["resolved_by"] == "ch 085 / 085.07"
-    assert d.message == '"200" is in ch 085 / 085.07, which this sentence also cites'
+    assert d.message == '"200" is in ch 085 / 085.07, which this line also cites'
     assert codes["noise-other-citation"][0].evidence[0].exact_excerpt.startswith("The fleet of 200")
 
 
@@ -273,7 +273,7 @@ def test_unsupported_in_every_cited_scene_names_token_and_both_scenes():
     assert d.details["tokens"] == ["40"]
     assert d.details["cited_scenes"] == ["ch 085 / 085.07", "ch 085 / 085.08"]
     assert d.message == (
-        'draft says "40"; no scene this sentence cites contains it '
+        'draft says "40"; no scene cited on this line contains it '
         "(cited: ch 085 / 085.07, ch 085 / 085.08)")
     assert [i.diagnostics[0].details["token"] for i in codes["noise-other-citation"]] == ["200"]
 

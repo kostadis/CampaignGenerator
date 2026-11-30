@@ -656,6 +656,12 @@ def run_draft(
                         raise _CallFailed("draft", RuntimeError(one_shot_failures[stem].message))
                     out = one_shot_outputs[stem]
                     print(f"{subject}: draft 0.0s", flush=True)
+            except _IncompleteMap as exc:
+                outcomes[stem] = _Outcome("incomplete", [str(exc)])
+                record["npcs"][stem].update(status="incomplete", chunked=exc.detail, problems=[str(exc)])
+                exit_code = EXIT_INCOMPLETE
+                print(f"{subject}: incomplete map: {exc}. Run npc-draft again to retry.", file=sys.stderr)
+                continue
             except Exception as e:
                 stage = getattr(e, "stage", None)
                 record["npcs"][stem]["status"] = "failed"
@@ -747,6 +753,12 @@ def run_draft(
 # ── Chunked drafting (T062) ─────────────────────────────────────────────────
 
 
+class _IncompleteMap(Exception):
+    def __init__(self, message: str, detail: dict):
+        super().__init__(message)
+        self.detail = detail
+
+
 class _CallFailed(Exception):
     """A map or reduce call failed; ``stage`` says which (``map03``, ``reduce``)."""
 
@@ -776,28 +788,63 @@ def _draft_chunked(
 
     Run files: ``<stem>.mapNN.out.md``, ``<stem>.reduce.{system,user,out}.md``, ``<stem>.drops.md``.
     """
-    results, per_chunk, detail_chunks = [], [], []
-    map_items = [WorkItem(f"{stem}:map:{n:03d}", n - 1, "npc-draft") for n in range(1, len(chunks) + 1)]
-    mapped = dispatcher.run(
-        map_items,
-        lambda item, client: render_part(client, *map_prompts[item.ordinal], args.model, args.max_tokens),
-    )
-    if mapped.failures:
-        failed = next(item for item in map_items if item.item_id in mapped.failures)
-        raise _CallFailed(f"map{failed.ordinal + 1:02d}", RuntimeError(mapped.failures[failed.item_id].message))
-    for n, (chunk, _prompt) in enumerate(zip(chunks, map_prompts), 1):
-        raw = mapped.values[f"{stem}:map:{n:03d}"]
-        secs = 0.0
-        print(f"{subject}: map {n}/{len(chunks)} (ch {npc_chunked.chunk_range(chunk)}) {secs:.1f}s", flush=True)
-        atomic_write_text(run_dir / f"{stem}.map{n:02d}.out.md", raw)
-        res = npc_chunked.check_map(raw, npc_check.EvidenceIndex.of(chunk), len(manual))
-        results.append(res)
-        rng = npc_chunked.chunk_range(chunk)
-        per_chunk.append((rng, res))
-        detail_chunks.append({"n": n, "chapters": rng, "chars": len(npc_chunked.chunk_text(chunk)), "secs": round(secs, 1), **res.counts()})
-    atomic_write_text(run_dir / f"{stem}.drops.md", npc_chunked.render_drops_md(subject, per_chunk))
-    stitched = npc_chunked.stitch(results)
-    detail = {"chunks": detail_chunks, "stitched": {h: len(v) for h, v in stitched.items()}}
+    indexes = [npc_check.EvidenceIndex.of(chunk) for chunk in chunks]
+    map_paths = [run_dir / f"{stem}.map{n:02d}.out.md" for n in range(1, len(chunks) + 1)]
+    checked: dict[int, npc_chunked.MapResult] = {}
+    for i, path in enumerate(map_paths):
+        if path.is_file():
+            checked[i] = npc_chunked.check_map(path.read_text(encoding="utf-8"), indexes[i], len(manual))
+
+    def details() -> dict:
+        per_chunk = [(npc_chunked.chunk_range(chunks[i]), checked[i]) for i in sorted(checked)]
+        atomic_write_text(run_dir / f"{stem}.drops.md", npc_chunked.render_drops_md(subject, per_chunk))
+        return {"chunks": [
+            {"n": i + 1, "chapters": npc_chunked.chunk_range(chunks[i]),
+             "chars": len(npc_chunked.chunk_text(chunks[i])), "secs": 0.0, **checked[i].counts()}
+            for i in sorted(checked)]}
+
+    def refuse_missing(*, cached: bool = False) -> None:
+        problems = [
+            f"{'cached ' if cached else ''}ch {npc_chunked.chunk_range(chunks[i])}: "
+            f"missing {', '.join(result.missing)}"
+            for i, result in sorted(checked.items()) if result.missing
+        ]
+        if problems:
+            raise _IncompleteMap("; ".join(problems), details())
+
+    refuse_missing(cached=True)
+    for retry in (False, True):
+        ordinals = ([i for i, result in sorted(checked.items()) if result.missing] if retry
+                    else [i for i in range(len(chunks)) if i not in checked])
+        if not ordinals:
+            break
+        suffix = ":retry" if retry else ""
+        map_items = [WorkItem(f"{stem}:map:{i + 1:03d}{suffix}", i, "npc-draft") for i in ordinals]
+
+        def render_map(item, client):
+            system, user = map_prompts[item.ordinal]
+            if retry:
+                user += ("\nRetry: the previous response left out a required heading. "
+                         "Write all three headings and put - (none) under each empty section.\n")
+            return render_part(client, system, user, args.model, args.max_tokens)
+
+        mapped = dispatcher.run(map_items, render_map)
+        for item in map_items:
+            i = item.ordinal
+            if item.item_id not in mapped.values:
+                continue
+            raw = mapped.values[item.item_id]
+            print(f"{subject}: map {i + 1}/{len(chunks)} (ch {npc_chunked.chunk_range(chunks[i])}) 0.0s", flush=True)
+            atomic_write_text(map_paths[i], raw)
+            checked[i] = npc_chunked.check_map(raw, indexes[i], len(manual))
+        if mapped.failures:
+            if retry:
+                refuse_missing()
+            failed = next(item for item in map_items if item.item_id in mapped.failures)
+            raise _CallFailed(f"map{failed.ordinal + 1:02d}", RuntimeError(mapped.failures[failed.item_id].message))
+    refuse_missing()
+    stitched = npc_chunked.stitch([checked[i] for i in range(len(chunks))])
+    detail = {**details(), "stitched": {h: len(v) for h, v in stitched.items()}}
     if not chunks:
         return "", {**detail, "reduce": None}
     rsys, ruser = npc_chunked.reduce_prompt(subject, ev.header, npc_chunked.render_notes(stitched), chunks[-1], manual, headings)

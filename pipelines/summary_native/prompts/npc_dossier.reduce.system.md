@@ -16,7 +16,7 @@ Rules:
   - `[ch NNN / NNN.SS]` for a scene (NNN is the chapter, NNN.SS the scene id from the evidence);
   - `[ch NNN / entry]` for the NPC's own entry in that chapter;
   - `[ch NNN / moment]` for a memorable moment;
-  - `[manual N]` for a manual edit.
+  - `[manual N]` for a manual edit. Always use a separate bracket, for example `[ch 004 / 004.02] [manual 1]`.
   Several chapter citations may share one bracket, separated by `; `, each in full: `[ch 004 / 004.02; ch 005 / entry]`. Cite only targets that appear in the evidence you are given. Cite only targets that appear in the verified notes or in the last chunk's evidence.
 - Spell the NPC's name and every other name exactly as the evidence spells it. Do not merge two characters because their names look alike.
 - Write for an AI assistant and a busy GM: precise, scannable, no flourish.

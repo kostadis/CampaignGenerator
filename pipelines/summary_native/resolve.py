@@ -131,6 +131,13 @@ def _positive_int(value, what: str) -> int:
     return value
 
 
+def resolve_synth_max_tokens(cfg, *, explicit=None) -> int:
+    if explicit is not None:
+        return _positive_int(explicit, "--max-tokens")
+    return _positive_int((cfg or {}).get("max_tokens", schema.DEFAULT_SYNTH_MAX_TOKENS),
+                         "grounding.yaml summary_native.max_tokens")
+
+
 def _model_for(flag, block: dict, backend: str, default_backend: str, default_model: str) -> str | None:
     """A model id belongs to its backend, so one backend's model never reaches another.
 

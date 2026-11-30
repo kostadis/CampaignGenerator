@@ -19,7 +19,7 @@ from campaignlib.config import ConfigLocationError, campaign_root_for_config, fi
 from campaignlib.players_config import PLAYERS_CONFIG_FILENAME, load_players_config
 from campaignlib.projection_config import PROJECTION_CONFIG_FILENAME, ProjectionConfig, load_projection_config
 from campaignlib.registry import load_registry
-from campaignlib.util import atomic_write_text
+from campaignlib.util import atomic_write_bytes, atomic_write_text
 from campaignlib import DEFAULT_MODEL, add_backend_args
 from campaignlib.api.client import resolve_cli_model
 from pipelines.summary_native import annotate, audit, freshness
@@ -101,6 +101,8 @@ def build_parser() -> argparse.ArgumentParser:
             # no parser default: precedence is flag > grounding.yaml summary_native.prose > schema
             add_backend_args(p, default_backend=None)
         if name == "extract":
+            p.add_argument("--rechunk", type=_positive_int, metavar="CHAPTER",
+                           help="re-extract only the chunk containing this chapter")
             p.add_argument("--chunk-chars", type=int, default=None,
                            help="chunk size limit in characters "
                                 f"(default: grounding.yaml summary_native.extract.chunk_chars, else {schema.DEFAULT_CHUNK_CHARS})")
@@ -170,7 +172,9 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--edits", default=None, metavar="FILE",
                            help="dry-run proposed draft edits: copy the drafts to a scratch dir, apply this JSON list of "
                                 "{stem, old, new, count (default 1)} exact replacements there, and verify the copy; "
-                                "the real drafts are never touched (default selection: the edited NPCs)")
+                                "default selection: the edited NPCs")
+            p.add_argument("--apply", action="store_true",
+                           help="with --edits, save the edited drafts only if verification passes")
         if name == "npc-publish":
             p.add_argument("--name", nargs="+", action="extend", default=None, metavar="NAME", help="publish these NPCs")
             p.add_argument("--plan", default=None, metavar="ID", help="the NPC delta plan with native review")
@@ -221,8 +225,9 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--model", default=None,
                            help="model id (default: grounding.yaml summary_native.prose.model, "
                                 f"else {schema.DEFAULT_PROSE_MODEL})")
-            p.add_argument("--max-tokens", type=int, default=schema.DEFAULT_MAX_TOKENS,
-                           help=f"max_tokens per call (default {schema.DEFAULT_MAX_TOKENS})")
+            p.add_argument("--max-tokens", type=_positive_int, default=None,
+                           help="max_tokens per call (default: grounding.yaml summary_native.max_tokens, "
+                                f"else {schema.DEFAULT_SYNTH_MAX_TOKENS})")
             # no parser default: every document resolves flag > grounding.yaml summary_native.prose > schema
             add_backend_args(p, default_backend=None)
         if name == "compare":
@@ -672,7 +677,8 @@ def _verification_inputs_or_error(root: Path, report, draft_dir: Path, evidence:
         return None, str(error)
 
 
-def _scratch_with_edits(edits_path: Path, draft_dir: Path, drafted: list[str]) -> tuple[Path, list[str]]:
+def _scratch_with_edits(edits_path: Path, draft_dir: Path, drafted: list[str], *,
+                        apply: bool = False) -> tuple[Path, dict[str, bytes]]:
     """Copy ``draft_dir`` to a fresh scratch dir and apply exact-count edits there.
 
     Each edit is ``{"stem", "old", "new", "count"=1}``; ``old`` must occur exactly
@@ -684,7 +690,8 @@ def _scratch_with_edits(edits_path: Path, draft_dir: Path, drafted: list[str]) -
     import tempfile
 
     try:
-        raw = json.loads(edits_path.read_text(encoding="utf-8"))
+        edit_bytes = edits_path.read_bytes()
+        raw = json.loads(edit_bytes.decode("utf-8"))
     except (OSError, ValueError) as e:
         raise ValueError(f"--edits {edits_path}: {e}") from e
     edits = raw.get("edits") if isinstance(raw, dict) else raw
@@ -702,30 +709,95 @@ def _scratch_with_edits(edits_path: Path, draft_dir: Path, drafted: list[str]) -
         raise ValueError("invalid --edits:\n  " + "\n  ".join(problems))
     scratch = Path(tempfile.mkdtemp(prefix="npc-verify-edits-")) / draft_dir.name
     shutil.copytree(draft_dir, scratch, ignore=shutil.ignore_patterns("*.verify.md"))
+    originals: dict[str, bytes] = {}
     texts: dict[str, str] = {}
     for index, edit in enumerate(edits, 1):
         stem, count = edit["stem"], edit.get("count", 1)
-        text = texts.setdefault(stem, (scratch / f"{stem}.md").read_text(encoding="utf-8"))
+        if stem not in originals:
+            originals[stem] = (scratch / f"{stem}.md").read_bytes()
+        text = texts[stem] if stem in texts else originals[stem].decode("utf-8")
         found = text.count(edit["old"])
         if found != count:
             problems.append(f"edit {index} ({stem}): old text occurs {found}x, expected {count}x")
             continue
         texts[stem] = text.replace(edit["old"], edit["new"])
+    if apply:
+        digest = hashlib.sha256(edit_bytes).hexdigest()
+        for stem, text in texts.items():
+            header, separator, body = text.partition("\n## ")
+            original_header = originals[stem].decode("utf-8").partition("\n## ")[0]
+            first, newline, rest = header.partition("\n")
+            if (header != original_header or not separator
+                    or not first.startswith("<!-- summary_native npc draft |") or not first.endswith(" -->")):
+                problems.append(f"{stem}: --apply requires an unchanged draft provenance and evidence header")
+                continue
+            outline_problems = synth.check_outline("## " + body, synth.load_outline("npc_dossier"))
+            if outline_problems:
+                problems.append(f"{stem}: {'; '.join(outline_problems)}")
+                continue
+            texts[stem] = (first.removesuffix(" -->") + f" | applied edits sha256: {digest} -->"
+                           + newline + rest + separator + body)
     if problems:
         shutil.rmtree(scratch.parent, ignore_errors=True)
         raise ValueError("--edits did not apply; nothing verified:\n  " + "\n  ".join(problems))
     for stem, text in texts.items():
         atomic_write_text(scratch / f"{stem}.md", text)
-    return scratch, sorted(texts)
+    return scratch, originals
+
+
+def _apply_verified_edits(live: Path, scratch: Path, originals: dict[str, bytes]) -> None:
+    """Serialize apply operations and restore bytes on a failed replacement."""
+    import fcntl
+    import os
+
+    directory_fd = os.open(live, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(directory_fd, fcntl.LOCK_EX)
+        targets = []
+        for stem, original in sorted(originals.items()):
+            draft = live / f"{stem}.md"
+            if draft.read_bytes() != original:
+                raise ValueError(f"{stem}: draft changed while verifying edits")
+            report = live / f"{stem}.verify.md"
+            targets.append((draft, original, (scratch / draft.name).read_bytes()))
+            targets.append((report, report.read_bytes() if report.exists() else None,
+                            (scratch / report.name).read_bytes()))
+        written = []
+        try:
+            for path, before, after in targets:
+                if (path.read_bytes() if path.exists() else None) != before:
+                    raise ValueError(f"{path.name}: changed while applying edits")
+                atomic_write_bytes(path, after)
+                written.append((path, before, after))
+        except (OSError, ValueError) as exc:
+            rollback_errors = []
+            for path, before, after in reversed(written):
+                try:
+                    # Preserve independent changes from any writer that bypassed this lock.
+                    if path.read_bytes() == after:
+                        if before is None:
+                            path.unlink()
+                        else:
+                            atomic_write_bytes(path, before)
+                except OSError as rollback_error:
+                    rollback_errors.append(f"{path.name}: {rollback_error}")
+            if rollback_errors:
+                raise OSError(f"{exc}; could not restore {', '.join(rollback_errors)}") from exc
+            raise
+    finally:
+        os.close(directory_fd)
 
 
 def _npc_verify(args, root: Path, report, npc_range_dir: Path, aliases: dict[str, str]) -> int:
-    """npc-verify: deterministic, never edits a draft (contracts/cli.md). Exit 5 on any failure."""
+    """Verify drafts deterministically and optionally apply an exact set of verified edits."""
+    if args.apply and args.edits is None:
+        return _err("--apply requires --edits FILE")
     if report.blocking_count:
         print(report.to_markdown(), end="", file=sys.stderr)
         print("validation has blocking problems; fix the summaries, then build --force", file=sys.stderr)
         return 1
-    draft_dir = npc_range_dir / npc_draft.DRAFT_DIR
+    draft_dir = live_draft_dir = npc_range_dir / npc_draft.DRAFT_DIR
+    originals: dict[str, bytes] = {}
     evidence = {e.stem: e for e in npc_link.read_evidence_files(npc_range_dir)}
     drafted = sorted(
         p.stem for p in draft_dir.glob("*.md")
@@ -751,13 +823,17 @@ def _npc_verify(args, root: Path, report, npc_range_dir: Path, aliases: dict[str
         if args.resume is not None:
             return _err("--edits cannot be combined with --resume")
         try:
-            draft_dir, edited = _scratch_with_edits(Path(args.edits), draft_dir, drafted)
+            draft_dir, originals = _scratch_with_edits(Path(args.edits), draft_dir, drafted, apply=args.apply)
+            edited = sorted(originals)
         except ValueError as e:
             return _err(str(e))
         verify_root = draft_dir.parent / "verify_runs"
         if not args.name:
             stems = edited
-        print(f"verifying {len(edited)} edited draft(s) in scratch copy {draft_dir.parent}; real drafts untouched")
+        if args.apply and not set(edited).issubset(stems):
+            return _err("--apply requires verification of every edited draft")
+        status = "before applying" if args.apply else "real drafts untouched"
+        print(f"verifying {len(edited)} edited draft(s) in scratch copy {draft_dir.parent}; {status}")
     input_values, input_error = _verification_inputs_or_error(root, report, draft_dir, evidence, stems)
     if input_error:
         return _err(input_error)
@@ -844,6 +920,12 @@ def _npc_verify(args, root: Path, report, npc_range_dir: Path, aliases: dict[str
             totals[k] += result.counts.get(k, 0)
     print(f"verified {len(stems)} drafts: {len(stems) - failed} pass, {failed} fail"
           + ("" if not failed else " (" + ", ".join(f"{k} {n}" for k, n in totals.items() if n) + ")"))
+    if args.apply and not failed:
+        try:
+            _apply_verified_edits(live_draft_dir, draft_dir, originals)
+        except (OSError, ValueError) as exc:
+            return _err(f"could not apply verified edits: {exc}")
+        print(f"applied verified edits to {len(originals)} draft(s)")
     journal["status"] = "completed"
     journal["exit_code"] = schema.EXIT_VERIFY_FAILED if failed else 0
     atomic_write_text(run_path, json.dumps(journal, indent=2, sort_keys=True) + "\n")
@@ -893,6 +975,8 @@ def _players_path(config_path: Path) -> Path:
 def _extract(args, root: Path, config_path: Path, cfg: dict, report, range_dir: Path, summaries_dir: Path,
              registry_path) -> int:
     """extract: the map step. flag > grounding.yaml summary_native.extract > schema (contracts/cli.md)."""
+    if args.rechunk is not None and args.resume is not None:
+        return _err("--resume cannot be combined with --rechunk")
     if args.resume is not None and args.force:
         return _err("--resume cannot be combined with --force")
     if args.resume is not None and args.dump_only:
@@ -989,6 +1073,7 @@ def _audit(args, root: Path, config_path: Path, cfg: dict, report, range_dir: Pa
 def _synth(args, root: Path, config_path: Path, cfg: dict, report, range_dir: Path, registry_path,
            summaries_dir: Path) -> int:
     try:
+        args.max_tokens = resolve.resolve_synth_max_tokens(cfg, explicit=args.max_tokens)
         # every document: flag > grounding.yaml summary_native.prose > schema.
         prose = resolve.resolve_prose(
             cfg, backend=args.backend, model=args.model, effort=getattr(args, "claude_code_effort", None))

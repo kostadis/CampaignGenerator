@@ -201,9 +201,20 @@ def test_a_changed_model_misses_the_cache(camp, fm):
     assert rc == 0 and len(fm.extract_calls) == 4
 
 
-def test_only_a_changed_chapter_is_re_extracted(camp, fm):
-    """A summary edit makes the corpus stale (refusal); after a rebuild only that chunk's key changed."""
-    run_cli(extract_args(camp))
+def test_only_a_changed_chapter_is_re_extracted(camp, fm, monkeypatch):
+    """A summary edit and authority promotion only invalidate the affected GM prompt."""
+    from pipelines.summary_native import cli
+
+    revision = "before-promotion"
+
+    def authority_inputs(args, root):
+        args.authority_filtered_payload_digest = revision
+        args.authority_records_digest = revision
+        args.authority_source_digest = revision
+
+    monkeypatch.setattr(cli, "_prepare_audience_inputs", authority_inputs)
+    assert run_cli(extract_args(camp))[0] == 0
+    revision = "after-promotion"
     f = camp / "docs" / "summaries" / "004-the-reckoning.md"
     f.write_text(f.read_text() + "\nAn added line.\n")
     rc, out, err = run_cli(["build", "--config", str(camp / "config/config.yaml"),
@@ -683,3 +694,77 @@ def test_extract_content_rejection_is_terminal_and_does_not_quarantine_peer(camp
     assert rc == 3
     # Both configured endpoints remain usable for independent chunks.
     assert {EP_A, EP_B}.issubset(set(seen))
+
+
+@pytest.mark.parametrize("recover", [True, False])
+def test_uncited_chunk_is_retried_and_never_cached_as_success(camp, fm, monkeypatch, recover):
+    import re
+
+    attempts = []
+    def render(client, system, user, model, max_tokens):
+        raw = fm.extract_render(client, system, user, model, max_tokens)
+        if "CHAPTERS IN THIS CHUNK: 004-004" not in user:
+            return raw
+        attempts.append(user)
+        return raw if recover and len(attempts) > 1 else re.sub(r" \[ch [^\]]+\]", "", raw)
+
+    monkeypatch.setattr(extract, "render_part", render)
+    rc, _, err = run_cli(extract_args(camp))
+    assert rc == (0 if recover else 3), err
+    assert len(attempts) == 2 and "citations" in attempts[1].removeprefix(attempts[0])
+    checked = notes_dir(camp) / "chunk03.004-004.checked.json"
+    assert checked.is_file() is recover
+    if not recover:
+        assert "004-004" in err and "--rechunk 004" in err
+        assert "uncited" in (notes_dir(camp) / "drops.md").read_text()
+
+
+def test_gap_summary_names_empty_section_and_uncited_scene(camp, fm, monkeypatch):
+    import re
+
+    def render(client, system, user, model, max_tokens):
+        raw = fm.extract_render(client, system, user, model, max_tokens)
+        if "CHAPTERS IN THIS CHUNK: 004-004" not in user:
+            return raw
+        return _without(raw, "## Events", keep_heading=True, body="- A bullet without evidence.").replace(
+            "[ch 004 / 004.02]", "[ch 004 / 004.01]")
+
+    monkeypatch.setattr(extract, "render_part", render)
+    rc, out, err = run_cli(extract_args(camp))
+    assert rc == 0, err
+    for report in (out, (notes_dir(camp) / "drops.md").read_text()):
+        assert re.search(r"004-004[^\n]*Events empty[^\n]*scene 004.02 uncited", report)
+        assert not re.search(r"002-002[^\n]*scene .* uncited", report)
+
+
+def test_rechunk_replaces_one_cached_chunk(camp, fm):
+    assert run_cli(extract_args(camp))[0] == 0
+    fm.extract_calls.clear()
+    rc, _, err = run_cli(extract_args(camp, "--rechunk", "004"))
+    assert rc == 0, err
+    assert [c["range"] for c in fm.extract_calls] == ["004-004"]
+
+
+@pytest.mark.parametrize("refresh", [("--rechunk", "004"), ("--force",)])
+def test_a_failed_gm_refresh_retries_only_the_failed_chunk_on_the_next_run(camp, fm, monkeypatch, refresh):
+    import re
+
+    args = extract_args(camp)
+    assert run_cli(args)[0] == 0
+
+    def uncited(client, system, user, model, max_tokens):
+        answer = fm.extract_render(client, system, user, model, max_tokens)
+        if "CHAPTERS IN THIS CHUNK: 004-004" in user:
+            return re.sub(r" \[ch [^\]]+\]", "", answer)
+        return answer
+
+    monkeypatch.setattr(extract, "render_part", uncited)
+    rc, _, err = run_cli([*args, *refresh])
+    assert rc == 3 and "004-004" in err
+    checked = notes_dir(camp) / "chunk03.004-004.checked.json"
+    assert not checked.exists()
+    fm.extract_calls.clear()
+    monkeypatch.setattr(extract, "render_part", fm.extract_render)
+    assert run_cli(args)[0] == 0
+    assert [call["range"] for call in fm.extract_calls] == ["004-004"]
+    assert checked.is_file()
