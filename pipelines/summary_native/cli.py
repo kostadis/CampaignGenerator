@@ -84,7 +84,7 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "audit":
             p.add_argument("--track-file", metavar="FILE", action="append", default=None,
                            help="tracking file (repeatable; same spelling as campaign_state --track-file; "
-                                "default: grounding.yaml campaign_state.track_files)")
+                                "default: config/grounding.yaml campaign_state.track_files)")
             p.add_argument("--candidates", type=_positive_int, default=schema.DEFAULT_AUDIT_CANDIDATES, metavar="N",
                            help=f"max candidate chapters per item (default {schema.DEFAULT_AUDIT_CANDIDATES})")
         if name == "thread-propose":
@@ -207,6 +207,9 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--audit", nargs="+", default=None, metavar="FILE",
                            help="retired for campaign_state (the audit is `summary_native audit`); "
                                 "refused for every document")
+            p.add_argument("--track-file", metavar="FILE", action="append", default=None,
+                           help="campaign_state only: tracking file (repeatable; use the same files as audit; "
+                                "default: config/grounding.yaml campaign_state.track_files)")
             p.add_argument("--recent-chapters", type=int, default=None,
                            help=f"chapters counted back from the range end (default {schema.DEFAULT_RECENT_CHAPTERS}; 0 = all); "
                                 "planning and world_state's Key NPCs; refused for party and campaign_state")
@@ -375,6 +378,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_delta(args)
     if args.command == "synth" and synth.retired_flag_refusal(args):
         return _err(synth.retired_flag_refusal(args))  # before any config or corpus read: the flag is gone, whatever else is wrong
+    if args.command == "synth" and args.track_file and args.doc != "campaign_state":
+        return _err("--track-file applies to campaign_state only")
     if args.command == "thread-propose" and (args.since is None or args.until is None):
         return _err("thread-propose needs --since and --until: the thread notes of a chapter range, never all chapters")
     try:
@@ -1039,6 +1044,13 @@ def _prepare_audience_inputs(args, root: Path) -> None:
     args.authority_source_digest = (args.authority_manifest or {}).get("ledger_sha256")
 
 
+def _tracking_files(args, config_path: Path) -> list[str]:
+    if args.track_file:
+        return args.track_file
+    configured = _grounding_group(config_path.expanduser().resolve(), "campaign_state")
+    return configured.get("track_files") or []
+
+
 def _audit(args, root: Path, config_path: Path, cfg: dict, report, range_dir: Path, summaries_dir: Path,
            registry_path) -> int:
     """audit: judge each tracking item. Backend family and defaults are extract's (contracts/cli.md);
@@ -1054,8 +1066,7 @@ def _audit(args, root: Path, config_path: Path, cfg: dict, report, range_dir: Pa
         args.concurrency = resolve_concurrency(explicit=args.parallel, backend=args.backend, model=args.model)
     except ValueError as e:
         return _err(str(e))
-    given = args.track_file or _grounding_group(config_path.expanduser().resolve(), "campaign_state").get("track_files") or []
-    track_files = [_under(root, t) for t in given]
+    track_files = [_under(root, t) for t in _tracking_files(args, config_path)]
     return audit.run_audit(
         args,
         root=root,
@@ -1082,7 +1093,7 @@ def _synth(args, root: Path, config_path: Path, cfg: dict, report, range_dir: Pa
         args.model = resolve_cli_model(args, legacy_default=DEFAULT_MODEL).effective_model
     except ValueError as e:
         return _err(str(e))
-    track = _grounding_group(config_path.expanduser().resolve(), "campaign_state").get("track_files") or []
+    track = _tracking_files(args, config_path) if args.doc == "campaign_state" else []
     npc_root = None
     thread_registry_path = None
     thread_proposals_path = None

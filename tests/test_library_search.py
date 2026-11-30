@@ -134,13 +134,15 @@ def test_embedder_mismatch_names_both_models(tmp_path):
     assert "qwen3-embedding:0.6b" in msg and "all-MiniLM-L6-v2" in msg
 
 
-def test_mismatch_checked_before_searching(tmp_path):
+def test_mismatch_checked_before_searching(tmp_path, capsys):
     cfg, root = _setup(tmp_path, {"b1/001-a.md": (1, "x")})
     cfg.env["MEMPALACE_BACKEND"] = "chroma"
+    cfg.env["MEMPALACE_EMBEDDING_ENDPOINT"] = "https://changed.example/embed"
     c = FakeClient([])
     with pytest.raises(EmbedderMismatch):
         search_library(cfg, "q", client=c)
     assert c.calls == []
+    assert capsys.readouterr().err == ""
 
 
 def test_search_error_raises(tmp_path):

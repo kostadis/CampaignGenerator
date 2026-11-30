@@ -210,3 +210,63 @@ def test_default_config_path_unchanged(monkeypatch, tmp_path):
     monkeypatch.setattr(cli, "load_library_config", lambda p: seen.append(p) or cfg)
     cli.main(["status", "--json"])
     assert seen == [Path("~/.config/hypostasis/hypostasis.yaml").expanduser()]
+
+
+@pytest.mark.parametrize("command", ["search", "refresh", "status"])
+def test_endpoint_drift_warns_and_continues_without_leaking_secrets(
+    command, monkeypatch, tmp_path, capsys,
+):
+    from pipelines.library.build import build
+    from tests.test_library_build import FakeClient, world
+
+    cfg = world(tmp_path, {1: ("Intro",)})
+    endpoint = "MEMPALACE_EMBEDDING_ENDPOINT"
+    cfg.env[endpoint] = "https://user:build-password@old.example/embed?token=build-token"
+    build(cfg, client=FakeClient())
+    capsys.readouterr()
+    cfg.env[endpoint] = "https://user:current-password@new.example/embed?token=current-token"
+    _patch(monkeypatch, cfg)
+
+    args = [command] + (["q"] if command == "search" else []) + ["--json"]
+    if command == "refresh":
+        from tests.test_library_refresh import PalaceClient, _touch_change
+
+        _touch_change(cfg, 1, ("Intro", "Second passage"))
+        monkeypatch.setattr(cli, "_client", lambda c: PalaceClient())
+        args += ["--quiet"]
+    assert cli.main(args) == 0
+    output = capsys.readouterr()
+    assert "warning" in output.err.lower()
+    assert "endpoint" in output.err.lower()
+    payload = json.loads(output.out)
+    if command == "status":
+        assert payload["embedder_match"] is True
+        assert payload["embedder_endpoint_changed"] is True
+    else:
+        assert any("endpoint" in notice for notice in payload["warnings"])
+    if command == "refresh":
+        assert payload["changed"] == [1] and payload["passages"] == 2
+    for secret in ("build-password", "build-token", "current-password", "current-token"):
+        assert secret not in output.err and secret not in output.out
+
+
+@pytest.mark.parametrize("stamped", [False, True])
+def test_status_has_no_endpoint_warning_for_matching_or_legacy_stamp(
+    stamped, monkeypatch, tmp_path, capsys,
+):
+    cfg, _ = _setup(tmp_path, {})
+    stamp_path = cfg.work_dir / "embedder.json"
+    stamp = json.loads(stamp_path.read_text())
+    cfg.env["MEMPALACE_EMBEDDING_ENDPOINT"] = "https://another.example/embed"
+    if stamped:
+        stamp["endpoint"] = " https://another.example/embed/ "
+    else:
+        del stamp["endpoint"]
+    stamp_path.write_text(json.dumps(stamp))
+    _patch(monkeypatch, cfg)
+    _select(monkeypatch, [])
+
+    assert cli.main(["status", "--json"]) == 0
+    output = capsys.readouterr()
+    assert output.err == ""
+    assert json.loads(output.out)["embedder_endpoint_changed"] is (False if stamped else None)

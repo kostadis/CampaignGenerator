@@ -37,9 +37,13 @@ class BuildReport:
     index_bytes: int = 0
     changed: list = field(default_factory=list)
     removed: list = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        payload = asdict(self)
+        if not self.warnings:
+            del payload["warnings"]
+        return payload
 
 
 def dir_bytes(p: Path) -> int:
@@ -148,15 +152,35 @@ def _log_config(what: str, config: LibraryConfig) -> None:
         f"model {e.get('MEMPALACE_EMBEDDING_MODEL')}")
 
 
-def _mine(client, rendered, files) -> None:
-    n = "all" if files is None else len(files)
-    log(f"mining {n} files into wing {WING} (mempalace output follows)")
+def _mine(client, rendered, files: list[str]) -> dict[str, str]:
+    log(f"mining {len(files)} files into wing {WING} (mempalace output follows)")
     t = time.time()
-    if files is None:
-        client.mine(rendered, wing=WING)
-    else:
-        client.mine(rendered, wing=WING, files=files)
+    skipped = client.mine(rendered, wing=WING, files=files)
     log(f"mined in {time.time() - t:.1f}s")
+    return skipped
+
+
+def _apply_mine_skips(client, entries: dict, skipped: dict[str, str], report: BuildReport) -> set[int]:
+    """A book is indexed only when all its passages were mined."""
+    rejected = set()
+    for key, entry in entries.items():
+        if entry["status"] != "indexed":
+            continue
+        notices = [f"{path}: {skipped[path]}" for path in entry["files"] if path in skipped]
+        if not notices:
+            continue
+        bid = int(key)
+        reason = "miner skipped " + "; ".join(notices)
+        cleanup_failed: dict[int, str] = {}
+        _try_delete(client, bid, cleanup_failed)
+        if bid in cleanup_failed:
+            entries[key] = _failed_entry(entry, f"{reason}; {cleanup_failed[bid]}")
+            report.failed.append({"book_id": bid, "reason": entries[key]["reason"]})
+        else:
+            entry.update(status="skipped", reason=reason)
+            report.skipped.append({"book_id": bid, "reason": reason})
+        rejected.add(bid)
+    return rejected
 
 
 def build(config: LibraryConfig, *, client) -> BuildReport:
@@ -205,18 +229,17 @@ def build(config: LibraryConfig, *, client) -> BuildReport:
         if entry["status"] == "indexed":
             records += recs
             laid_out.append(b)
-            report.indexed += 1
-            report.changed.append(b["book_id"])
         elif entry["status"] == "skipped":
             report.skipped.append({"book_id": b["book_id"], "reason": entry["reason"]})
         else:
             report.failed.append({"book_id": b["book_id"], "reason": entry["reason"]})
-    report.passages = len(records)
-
     write_palace_layout(rendered, records, laid_out)
     if laid_out:
         try:
-            _mine(client, rendered, None)
+            # The miner requires an explicit manifest for its skip report.
+            # This tree was recreated above and only contains rendered sections
+            # and layout metadata, so there are no project ignore files to apply.
+            skipped = _mine(client, rendered, [r["file"] for r in records])
             mark_library_palace(config.palace)
         except Exception as e:
             for b in laid_out:
@@ -225,6 +248,14 @@ def build(config: LibraryConfig, *, client) -> BuildReport:
                 )
             write_json(work / LEDGER, ledger)
             raise
+        rejected = _apply_mine_skips(client, ledger, skipped, report)
+        if rejected:
+            records = [r for r in records if r["book_id"] not in rejected]
+            laid_out = [b for b in laid_out if b["book_id"] not in rejected]
+            write_palace_layout(rendered, records, laid_out)
+    report.changed = [b["book_id"] for b in laid_out]
+    report.indexed = len(laid_out)
+    report.passages = len(records)
     write_json(work / LEDGER, ledger)
     write_json(work / STAMP, embedder_stamp(config))
     report.index_bytes = dir_bytes(config.palace)
@@ -248,7 +279,7 @@ def refresh(config: LibraryConfig, *, client) -> BuildReport:
     _log_config("refresh", config)
     require_library_palace(config.palace)
     stamp = require_built(config)
-    require_embedder_match(config, stamp)
+    warning = require_embedder_match(config, stamp)
     check_source_root(config)
     work = Path(config.work_dir)
     rendered = work / RENDERED
@@ -290,6 +321,8 @@ def refresh(config: LibraryConfig, *, client) -> BuildReport:
     sections = {k: v for k, v in sections.items() if v["book_id"] not in dropping}
 
     report = BuildReport(selected=len(books) + len(sel_skipped), skipped=list(sel_skipped))
+    if warning:
+        report.warnings.append(warning)
     for bid in removed:
         if bid in delete_failed:  # keep it in the ledger so the next refresh retries
             prior[str(bid)] = _failed_entry(prior.get(str(bid)), delete_failed[bid])
@@ -314,7 +347,6 @@ def refresh(config: LibraryConfig, *, client) -> BuildReport:
                 new_sections[r["file"]] = r
             new_files += entry["files"]
             new_entries[str(bid)] = entry
-            report.changed.append(bid)
         else:
             prior[str(bid)] = entry
             bucket = report.skipped if entry["status"] == "skipped" else report.failed
@@ -331,7 +363,7 @@ def refresh(config: LibraryConfig, *, client) -> BuildReport:
     write_palace_layout(rendered, list(all_sections.values()), _laid_out(new_entries))
     if new_files:
         try:
-            _mine(client, rendered, new_files)
+            skipped = _mine(client, rendered, new_files)
             mark_library_palace(config.palace)
         except Exception as e:
             for k, entry in new_entries.items():
@@ -339,6 +371,14 @@ def refresh(config: LibraryConfig, *, client) -> BuildReport:
             write_palace_layout(rendered, list(sections.values()), _laid_out({}))
             write_json(work / LEDGER, prior)
             raise
+        rejected = _apply_mine_skips(client, new_entries, skipped, report)
+        if rejected:
+            all_sections = {
+                key: record for key, record in all_sections.items()
+                if record["book_id"] not in rejected
+            }
+            write_palace_layout(rendered, list(all_sections.values()), _laid_out(new_entries))
+    report.changed = [int(key) for key, entry in new_entries.items() if entry["status"] == "indexed"]
     prior.update(new_entries)
     write_json(work / LEDGER, prior)
     laid_out = _laid_out({})

@@ -1,6 +1,8 @@
 """Library-facing seam of mempalace_client: mine / delete_room / explicit-palace search."""
 
+import json
 import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -18,8 +20,6 @@ class _FakePopen:
         import io
         seen["cmd"], seen["kw"] = cmd, kw
         if "--files-from" in cmd:
-            from pathlib import Path
-
             seen["files"] = Path(cmd[cmd.index("--files-from") + 1]).read_text().split("\n")
         self.stdout = io.StringIO(out)
         self._rc = returncode
@@ -57,6 +57,43 @@ def test_mine_files_from(tmp_path, monkeypatch):
     seen = _run_recorder(monkeypatch)
     mc.mine(tmp_path / "r", palace=tmp_path / "p", wing="w", env={}, files=["b1/001-a.md", "b1/002-b.md"])
     assert seen["files"][:2] == ["b1/001-a.md", "b1/002-b.md"]
+
+
+
+@pytest.mark.parametrize("records, expected", [
+    ([], {}),
+    ([{"path": "b1/001-a.md", "reason": "symlink", "detail": "symlink"}],
+     {"b1/001-a.md": "symlink"}),
+    ([{"path": "b1/001-a.md", "reason": "too_short", "detail": "minimum: 50 chars"}],
+     {"b1/001-a.md": "too_short (minimum: 50 chars)"}),
+])
+def test_library_mine_returns_structured_skips(tmp_path, monkeypatch, records, expected):
+    seen = {}
+
+    def run(cmd, **kwargs):
+        report = Path(cmd[cmd.index("--skips-json") + 1])
+        report.write_text(json.dumps(records))
+        seen["report"] = report
+        return _FakePopen(cmd, "", 0, seen, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", run)
+    client = mc.LibraryPalaceClient(tmp_path / "p", env={})
+    assert client.mine(tmp_path, wing="w", files=["b1/001-a.md"]) == expected
+    assert seen["files"] == ["b1/001-a.md"]
+    assert not seen["report"].exists()
+
+
+@pytest.mark.parametrize("report", [None, "broken", "{}", '[{"path":"b1/001-a.md"}]'])
+def test_library_mine_refuses_unusable_skip_report(tmp_path, monkeypatch, report):
+    def run(cmd, **kwargs):
+        if report is not None:
+            Path(cmd[cmd.index("--skips-json") + 1]).write_text(report)
+        return _FakePopen(cmd, "", 0, {}, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", run)
+    client = mc.LibraryPalaceClient(tmp_path / "p", env={})
+    with pytest.raises(MempalaceProcessError, match="skip report"):
+        client.mine(tmp_path, wing="w", files=["b1/001-a.md"])
 
 
 def test_mine_nonzero_raises(tmp_path, monkeypatch):

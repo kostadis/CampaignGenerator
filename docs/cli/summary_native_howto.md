@@ -774,6 +774,11 @@ automatically, and writes the drafts. The prose backend is separate from the
 extraction one: `summary_native.prose.*`, default `claude-code` /
 `claude-sonnet-5-5` / effort `medium`.
 
+A malformed citation in model output stops synthesis with exit 4. The error
+names the section and the citation, and the run record captures the failure.
+A well-formed citation that cannot be resolved can still be flagged as
+unverified for review.
+
 **Key NPCs come from published dossiers, and a missing one refuses the build.**
 `world_state`'s Key NPCs are rendered from the NPC dossiers `npc-publish`
 wrote (never from `## Secrets`). If any selected NPC has no published, verified
@@ -885,8 +890,11 @@ chapters; code accepts **SUPPORTED** only for a citation inside the candidates
 and a verbatim span of at least 8 characters. An item with no candidate chapter is
 `NOT FOUND (no-candidates)` and costs no call; a `SHOWN` answer that fails a check
 becomes `NOT FOUND (unverified)`, with the failed check named in `audit.md`.
-Track files come from `--track-file` (repeatable, same spelling as
-`campaign_state --track-file`) or `grounding.yaml campaign_state.track_files`.
+Both `audit` and `synth campaign_state` accept repeatable `--track-file FILE`
+arguments. Pass the same files to both commands. To share defaults, set
+`campaign_state.track_files` in `config/grounding.yaml`, beside
+`config/config.yaml`. Relative paths resolve against the campaign root.
+Explicit flags override the configured list.
 `--candidates N` (default 3), `--backend --model --endpoint --endpoints
 --parallel --max-tokens --dump-only --force` are as for `extract`. Output:
 `audit: 443 items — 171 SUPPORTED, 249 NOT FOUND (31 no candidates, 18 unverified)`.
@@ -894,7 +902,9 @@ Track files come from `--track-file` (repeatable, same spelling as
 `synth campaign_state` renders its Audit section from `audit.json`. With no audit
 run it says "Audit not run for this range."; with a stale one (a track file
 added, removed or changed, or the notes re-extracted) it **refuses**, naming
-`summary_native audit`. Rerun the audit, then rebuild.
+`summary_native audit`. Rerun the audit, then rebuild. If the audit used
+tracking files and synthesis has none configured, pass the original
+`--track-file` arguments or set the shared defaults.
 
 ### Where everything goes
 
@@ -966,6 +976,7 @@ Exit codes are the same as everywhere: `0` ok, `1` blocking validation problems,
 | exit 4: `batch i/N failed after one retry: …; no proposal was written` | thread-propose | The backend failed; nothing was merged. Rerun. A batch that *answers* with unusable JSON is not exit 4: its notes become single-note proposals. |
 | exit 4: `model call failed in Arc score: <subject> …` | synth party, planning | The arc call failed; no draft was written. Rerun. |
 | `the audit is stale (track file(s) changed: …); run summary_native audit` / `(the checked notes changed)` | synth campaign_state | Rerun `audit`. |
+| `the audit used …, but synthesis has no tracking files` | synth campaign_state | Pass the same `--track-file` arguments as the audit or set `campaign_state.track_files` in `config/grounding.yaml`. |
 | `state/audit/items.json is unreadable; run summary_native audit --force` | synth campaign_state | As said. |
 | `…/state/drafts/<doc>.draft.md exists; pass --force to overwrite it` | synth | `--force` only if you do not mind losing that draft (it is output; see above). |
 | `no draft for <doc> at …; run summary_native synth <doc>` (also: `only <doc>.incomplete.md exists`) | annotate | Build the draft first. A draft is annotated only once complete. |
@@ -973,7 +984,7 @@ Exit codes are the same as everywhere: `0` ok, `1` blocking validation problems,
 | `--endpoints applies to --backend dgx only, not <backend>` | extract, audit | Use dgx, or `--endpoint`. |
 | `give --endpoint or --endpoints, not both` | extract, audit | Pick one. |
 | `--parallel must be at least 1` / `--candidates must be at least 1` / `--chunk-chars must be a whole number of at least 1` | extract, audit | Fix the value. |
-| `no track files: pass --track-file FILE, or set grounding.yaml campaign_state.track_files` | audit | Name one. |
+| `no track files: pass --track-file FILE, or set campaign_state.track_files in config/grounding.yaml` | audit | Supply a file relative to the campaign root or use an absolute path. |
 | `track file X: no such file` | audit | Check the path (relative paths resolve against the campaign root). |
 | `the track files hold no items (lines starting with `- `)` | audit | Items are `- ` lines. |
 | `no summaries for chapters A-B in <dir>` / corpus missing or stale (`run summary_native build`) | extract, audit | Build the corpus for this range. |
@@ -982,7 +993,7 @@ Exit codes are the same as everywhere: `0` ok, `1` blocking validation problems,
 | exit 3: `N item(s) failed after one retry: …` | audit | Rerun; they are recorded `NOT JUDGED` until then. |
 | exit 3: `Incomplete: …/state/drafts/<doc>.incomplete.md` | synth | A section is missing; the file is never promotable. An earlier complete draft is kept. |
 | exit 4: `no chunk could be extracted: the backend could not be reached …` / `no item could be judged …` | extract, audit | The backend is unreachable; see `state/runs/<stamp>/record.json`. |
-| exit 4: `model call failed in section <heading> …` | synth | See `record.json`; no draft written. |
+| exit 4: `model call failed in section <heading> …` | synth | See `record.json` for the backend error or malformed citation. The run writes no draft. |
 
 ### Three ways to get a new session into the documents
 
@@ -1691,11 +1702,12 @@ Read and correct `docs/summary_native/ch002-070/state/drafts/world_state.draft.m
 **6. campaign_state, audited against your tracking files.**
 
 ```bash
-summary_native audit --summaries-dir docs/summaries --track-file <your tracking file>
-summary_native synth campaign_state --summaries-dir docs/summaries
+summary_native audit --summaries-dir docs/summaries --track-file docs/tracking.txt
+summary_native synth campaign_state --summaries-dir docs/summaries --track-file docs/tracking.txt
 ```
 
-(Omit `--track-file` to use `campaign_state.track_files` from `grounding.yaml`.)
+Use the same tracking paths in both commands. Omit the flags when
+`campaign_state.track_files` is set in `config/grounding.yaml`.
 Anything in the tracking files that no summary supports comes back labelled
 `NOT FOUND IN SUMMARIES`.
 Its two thread sections come from the thread registry (6b ratifies the threads):

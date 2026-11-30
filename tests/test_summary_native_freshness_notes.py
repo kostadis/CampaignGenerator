@@ -113,6 +113,15 @@ class TestAuditFresh:
         extra.write_text("- x\n", encoding="utf-8")
         assert "summary_native audit" in freshness.check_audit_fresh(range_dir, [*tracks, extra])
 
+    def test_removing_a_track_file_names_it_even_if_another_has_the_same_basename(self, world):
+        range_dir, registry, players, tracks = world
+        p = _write_notes_manifest(range_dir, registry, players)
+        same_name = range_dir / tracks[0].name
+        same_name.write_text("- Another tracking item\n", encoding="utf-8")
+        _write_items(range_dir, [*tracks, same_name], freshness.sha_file(p))
+        msg = freshness.check_audit_fresh(range_dir, tracks)
+        assert msg and f"track file(s) changed: {same_name.name}" in msg
+
     def test_new_notes_refuse(self, world):
         range_dir, registry, players, tracks = world
         p = _write_notes_manifest(range_dir, registry, players)

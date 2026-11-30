@@ -41,9 +41,10 @@ class SearchResultSet:
     raw_hits: int = 0
     raw_cap: int = RAW_CAP
     shortfall: int = 0
+    warnings: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
-        return {
+        payload = {
             "query": self.query,
             "results": self.results,
             "distinct_books": self.distinct_books,
@@ -54,6 +55,9 @@ class SearchResultSet:
             "raw_cap": self.raw_cap,
             "shortfall": self.shortfall,
         }
+        if self.warnings:
+            payload["warnings"] = self.warnings
+        return payload
 
 
 def _lookup(hit: dict, root: Path, sections: dict):
@@ -78,7 +82,7 @@ def search_library(
 ) -> SearchResultSet:
     require_library_palace(config.palace)
     stamp = require_built(config)
-    require_embedder_match(config, stamp)
+    warning = require_embedder_match(config, stamp)
     root = rendered_root(config).resolve()
     sections = json.loads((root / "sections.json").read_text(encoding="utf-8"))
 
@@ -138,6 +142,7 @@ def search_library(
         raw_hits=len(hits),
         raw_cap=RAW_CAP,
         shortfall=max(0, shortfall),
+        warnings=[warning] if warning else [],
     )
 
 

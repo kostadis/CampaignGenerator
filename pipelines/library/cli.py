@@ -83,6 +83,7 @@ def main(argv=None) -> int:
             print(json.dumps(out.to_dict(), indent=2) if args.json else format_human(out))
             return ExitCode.OK
         if args.cmd == "status":
+            from pipelines.library.state import warn_embedder_endpoint_change
             from pipelines.library.status import status
 
             s = status(config)
@@ -99,6 +100,7 @@ def main(argv=None) -> int:
                 print("library: embedder mismatch; restore env: in hypostasis.yaml or `library build`",
                       file=sys.stderr)
                 return int(ExitCode.EMBEDDER_MISMATCH)
+            warn_embedder_endpoint_change(s["embedder_endpoint_changed"])
             return int(ExitCode.OK)
         if args.cmd == "verify-citation":
             from pipelines.library.verify import verify_citation

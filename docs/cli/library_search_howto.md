@@ -79,7 +79,11 @@ Rules the code enforces:
 - **A book is selected only if** its `filepath` is under `source_root` **and** the `.json`
   sidecar next to the PDF exists. An unconverted book is silently not selected.
 - **The embedder is stamped at build time** (`<work_dir>/embedder.json`: backend, provider, model,
-  endpoint). Search, refresh and status compare backend/provider/model against the current `env:`.
+  endpoint). Search, refresh and status require the configured backend, provider and model to
+  match. Endpoint changes produce a warning and the command continues. Check that the new endpoint
+  serves the same model build. Search and refresh include the warning in JSON when it applies. The tiered `rpg_search` tool
+  exposes it as `library_warnings`.
+  Status JSON reports `embedder_endpoint_changed` as `null` when the stamp has no endpoint field.
 
 ---
 
@@ -94,7 +98,8 @@ Output: `built: 612/667 books, 41210 passages, 55 skipped, 0 failed, 2310.4s`.
 
 A build **replaces** the previous one: it deletes the previous build's drawers (room per book,
 `b<book_id>`), wipes `<work_dir>/rendered`, re-copies sidecars to the cache (a sidecar whose
-size and mtime already match is reused), re-renders every selected book and mines the whole tree.
+size and mtime already match is reused), re-renders every selected book and mines the generated passages. Build and refresh require a
+MemPalace CLI with `mine --files-from` and `--skips-json` support.
 Budget on the order of tens of minutes for the full library (the design estimate was about 40
 minutes for roughly 667 books). Run it in a terminal that will stay open.
 
@@ -105,12 +110,12 @@ Per-book outcomes in the report:
 | `skipped`, reason `sidecar missing` | The selected book's JSON vanished between selection and copy. |
 | `skipped`, reason `unreadable sidecar: ...` | The JSON does not parse. Fix the file. |
 | `skipped`, reason `no sections` | The JSON parsed but has no `data` (nor `adventureData`/`bookData`) sections. |
+| `skipped`, reason `miner skipped ...` | MemPalace skipped at least one passage. The report includes the path and reason. The book is excluded from search and citation verification. Partial drawers are cleaned up, and refresh retries the book. |
 | `failed`, reason `render error: ...` | One book raised during render. It is dropped; the rest of the build continues. |
-
 | `failed`, reason `could not delete old drawers: ...` | The old drawers of a previously built book could not be removed; the book is not re-mined (no mining over stale drawers). The next build/refresh retries it. |
 | `failed`, reason `mine failed: ...` | The mine itself raised. Every book of that run is marked `failed` (never `indexed`), the command exits 1, and (for `build`) the embedder stamp is removed so the library reads as not built. The next `refresh`/`build` retries. |
 
-One bad book never sinks a build. Exit is 0 even with skips and failures; read the counts.
+Per-book skips and failures leave the other books available. The command exits 0 and reports the affected books.
 
 ## Progress
 
@@ -140,8 +145,8 @@ after its mine succeeds; a failed mine or failed delete leaves it `failed`, so t
 Output:
 `refreshed: changed [2443], removed [], 612 books / 41210 passages, 0 skipped, 0 failed, 18.2s`.
 
-Refresh requires a built library and a matching embedder (exits 4 and 5, below). If you
-changed the embedder, you must `library build`, not refresh.
+Refresh requires a built library and a matching backend, provider and model (exits 4 and 5, below).
+If any of these three settings changed, run `library build`.
 
 ## Task: search
 

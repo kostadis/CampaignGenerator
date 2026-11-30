@@ -28,7 +28,6 @@ from pipelines.summary_native.npc_chunked import INVALID, OUTSIDE_CHUNK, SPAN_NO
 NO_CHAPTER = 9999
 
 _SCENE_HEADING_RE = re.compile(r"^### (\d{3}\.\d{2})\b", re.M)
-_FULL_CITE_RE = re.compile(r"\[ch \d{3} / [a-z0-9.]+(?:; ch \d{3} / [a-z0-9.]+)*\]")
 #: The target part of a citation, when it is words (a section's heading text), not a scene id.
 _WORD_TARGET_RE = re.compile(r"(ch \d{3} / )([A-Za-z][A-Za-z -]*[A-Za-z])(?=[;\]])")
 
@@ -102,11 +101,12 @@ def cites(text: str) -> list[tuple[str, int, str]]:
     out: list[tuple[str, int, str]] = []
     for raw in schema.STATE_CITE_RE.findall(text):
         b = _normalise_cite(raw)
-        parts = schema.STATE_CITE_PART_RE.findall(b) if _FULL_CITE_RE.fullmatch(b) else []
-        if not parts:
+        parts = [schema.STATE_CITE_PART_RE.fullmatch(part) for part in b[1:-1].split("; ")]
+        if any(part is None for part in parts):
             out.append((b, -1, ""))
             continue
-        for c, t in parts:
+        for part in parts:
+            c, t = part.groups()
             out.append((b, int(c), t))
     return out
 

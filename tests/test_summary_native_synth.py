@@ -916,6 +916,42 @@ class TestEveryDocumentBuildsTheSameWay:
         assert check["complete"] is False and "upstream 529" in check["error"]
         assert not (state(root) / "drafts" / f"{doc}.draft.md").exists()
 
+    @pytest.mark.parametrize("citation", [
+        "[ch 086 / 086.08 is not cited for this; see ch 085 / 085.01]",
+        "[ch 003 / 003.01suffix]",
+        "[ch 003 / 003.01; ch 002 / unknown]",
+    ])
+    def test_malformed_model_citation_fails_before_writing_a_draft(self, four, monkeypatch, citation):
+        root, _, models = four
+
+        def render(client, system, user, model, max_tokens):
+            if "SECTION: ## Party Overview" in user:
+                return f"- The party gathers. {citation}"
+            return models.render(client, system, user, model, max_tokens)
+
+        monkeypatch.setattr(cs.synth, "render_part", render)
+        rc, _, err = cs.run_cli(build(root, "party"))
+        assert rc == 4 and "model call failed in section Party Overview" in err
+        assert "malformed citation" in err and citation in err
+        (run,) = runs(root)
+        check = json.loads((run / "record.json").read_text())["check"]
+        assert check["complete"] is False and "malformed citation" in check["error"]
+        assert not (state(root) / "drafts" / "party.draft.md").exists()
+
+    def test_well_formed_unresolved_citation_is_still_reviewable(self, four, monkeypatch):
+        root, _, models = four
+
+        def render(client, system, user, model, max_tokens):
+            if "SECTION: ## Party Overview" in user:
+                return "- The party gathers. [ch 086 / 086.08]"
+            return models.render(client, system, user, model, max_tokens)
+
+        monkeypatch.setattr(cs.synth, "render_part", render)
+        rc, _, err = cs.run_cli(build(root, "party"))
+        assert rc == 0, err
+        draft = (state(root) / "drafts" / "party.draft.md").read_text()
+        assert "unverified: citation [ch 086 / 086.08] does not resolve" in draft
+
     @pytest.mark.parametrize("doc", schema.DOCS)
     def test_the_record_names_the_effective_backend_and_the_settings(self, four, doc):
         root, _, _ = four

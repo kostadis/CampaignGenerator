@@ -6,6 +6,7 @@ import pytest
 
 from pipelines.library import EmbedderMismatch, NotBuilt
 from pipelines.library.build import build, refresh
+from pipelines.library.verify import verify_citation
 from tests.test_library_build import sidecar, world
 
 
@@ -23,7 +24,7 @@ class PalaceClient:
             p.relative_to(root).as_posix() for p in root.rglob("*.md")]
         for f in names:
             self.drawers[str(root / f)] = f.split("/")[0]
-        return "ok"
+        return {}
 
     def delete_room(self, wing, room):
         self.calls.append(("delete_room", room))
@@ -176,3 +177,98 @@ def test_refresh_failed_delete_marks_failed_and_does_not_mine_it(tmp_path):
     assert not any(call[0] == "mine" for call in bd.calls)
     ledger = json.loads((cfg.work_dir / "library_ledger.json").read_text())
     assert ledger["1"]["status"] == "failed"
+
+
+class SkippingPalace(PalaceClient):
+    skipped_file = "b1/002-b.md"
+
+    def mine(self, render_root, *, wing, files=None):
+        super().mine(render_root, wing=wing, files=[f for f in files if f != self.skipped_file])
+        return {self.skipped_file: "symlink"} if self.skipped_file in files else {}
+
+
+@pytest.mark.parametrize("operation", [build, refresh])
+def test_miner_skip_excludes_whole_book_and_keeps_other_passages(tmp_path, operation):
+    cfg = world(tmp_path, {1: ("A", "B"), 2: ("C",)})
+    c = SkippingPalace()
+    if operation is refresh:
+        c.skipped_file = None
+        build(cfg, client=c)
+        c.calls.clear()
+        c.skipped_file = "b1/002-b.md"
+        _touch_change(cfg, 1, ("A", "B"))
+    rep = operation(cfg, client=c)
+
+    ledger = json.loads((cfg.work_dir / "library_ledger.json").read_text())
+    assert ledger["1"]["status"] == "skipped"
+    assert rep.skipped == [{"book_id": 1, "reason": ledger["1"]["reason"]}]
+    assert "b1/002-b.md" in ledger["1"]["reason"] and "symlink" in ledger["1"]["reason"]
+    assert rep.indexed == 1 and rep.passages == 1
+    assert rep.changed == ([2] if operation is build else [])
+    sections = json.loads((cfg.work_dir / "rendered" / "sections.json").read_text())
+    assert set(sections) == {"b2/001-c.md"}
+    assert set(c.drawers.values()) == {"b2"}
+    assert verify_citation(cfg.work_dir, "b1/001-a.md", "body of A")["found"] is False
+    assert verify_citation(cfg.work_dir, "b2/001-c.md", "body of C")["found"] is True
+    assert c.calls[-1] == ("delete_room", "b1")
+
+    c.skipped_file = None
+    rep = refresh(cfg, client=c)
+    assert rep.changed == [1] and rep.skipped == []
+    assert rep.indexed == 2 and rep.passages == 3
+    _no_stale(cfg, c)
+
+
+def test_partial_book_failed_cleanup_is_retried(tmp_path):
+    cfg = world(tmp_path, {1: ("A", "B"), 2: ("C",)})
+
+    class FailedCleanup(SkippingPalace):
+        def delete_room(self, wing, room):
+            raise RuntimeError("could not remove partial drawers")
+
+    bad = FailedCleanup()
+    rep = build(cfg, client=bad)
+    ledger = json.loads((cfg.work_dir / "library_ledger.json").read_text())
+    assert ledger["1"]["status"] == "failed"
+    assert "could not remove partial drawers" in rep.failed[0]["reason"]
+    assert rep.indexed == 1 and rep.passages == 1
+
+    good = PalaceClient()
+    good.drawers = dict(bad.drawers)
+    rep = refresh(cfg, client=good)
+    assert good.calls[0] == ("delete_room", "b1")
+    assert rep.changed == [1]
+    _no_stale(cfg, good)
+
+
+def test_build_all_miner_skipped_books_remains_refreshable(tmp_path):
+    cfg = world(tmp_path, {1: ("A",)})
+    c = SkippingPalace()
+    c.skipped_file = "b1/001-a.md"
+    rep = build(cfg, client=c)
+    assert (rep.indexed, rep.passages) == (0, 0)
+    assert [book["book_id"] for book in rep.skipped] == [1]
+    assert c.drawers == {}
+
+    c.skipped_file = None
+    rep = refresh(cfg, client=c)
+    assert (rep.indexed, rep.passages, rep.changed) == (1, 1, [1])
+
+
+def test_refresh_without_usable_skip_report_cannot_verify_failed_book(tmp_path, monkeypatch):
+    from pipelines.rlm import mempalace_client as mc
+    from tests.test_mempalace_client_library import _run_recorder
+
+    cfg, _ = _built(tmp_path, {1: ("A",), 2: ("C",)})
+    _touch_change(cfg, 1, ("A", "B"))
+
+    _run_recorder(monkeypatch)  # miner exits 0 without writing the skip report
+    miner = mc.LibraryPalaceClient(cfg.palace, cfg.env)
+
+    class MissingReport(PalaceClient):
+        mine = miner.mine
+
+    with pytest.raises(mc.MempalaceProcessError, match="skip report"):
+        refresh(cfg, client=MissingReport())
+    assert verify_citation(cfg.work_dir, "b1/001-a.md", "body of A")["found"] is False
+    assert verify_citation(cfg.work_dir, "b2/001-c.md", "body of C")["found"] is True

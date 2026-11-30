@@ -72,3 +72,45 @@ def test_verify_citation_tool(monkeypatch, tmp_path):
     assert r["found"] is True
     r = json.loads(mcp_server.library_verify_citation("../x", "q"))
     assert r["error"] == "failed"
+
+
+def test_search_returns_endpoint_warning_with_results(monkeypatch, tmp_path):
+    from tests.test_library_search import FakeClient, _hit, _setup
+
+    rel = "b1/001.md"
+    config, root = _setup(tmp_path, {rel: (1, "Entry text")})
+    config.env["MEMPALACE_EMBEDDING_ENDPOINT"] = "https://api.example/embed?token=current-token"
+    _ctx(monkeypatch, config=config, client=FakeClient([_hit(root, rel, 0.9)]))
+
+    response = mcp_server.library_search("entry")
+    payload = json.loads(response)
+    assert payload["results"][0]["file"] == rel
+    assert any("endpoint" in notice for notice in payload["warnings"])
+    assert "current-token" not in response
+
+
+def test_tiered_rpg_search_preserves_endpoint_warning(monkeypatch, tmp_path):
+    from pipelines.library import config as library_config
+    from pipelines.rlm import mempalace_client, rpg_retriever
+    from tests.test_library_search import FakeClient, _hit, _setup
+
+    rel = "b1/001.md"
+    config, root = _setup(tmp_path, {rel: (1, "Entry text")})
+    config.env["MEMPALACE_EMBEDDING_ENDPOINT"] = "https://api.example/embed?token=current-token"
+    monkeypatch.setattr(library_config, "load_library_config", lambda: config)
+    monkeypatch.setattr(mempalace_client, "LibraryPalaceClient",
+                        lambda *a: FakeClient([_hit(root, rel, 0.9)]))
+    monkeypatch.setattr(rpg_retriever, "_fetch_library", rpg_retriever._fetch_library_impl)
+    monkeypatch.setattr(rpg_retriever, "MempalaceClient",
+                        lambda **kwargs: mempalace_client.FakeMempalaceClient())
+    monkeypatch.setattr(mcp_server, "_campaign_scope", None)
+    monkeypatch.setattr(mcp_server, "_resolve_palace_path", lambda: None)
+    monkeypatch.setattr(mcp_server, "_resolve_rpg_library_url", lambda: None)
+    monkeypatch.setattr(mcp_server, "_resolve_fivetools_data_root", lambda: None)
+
+    response = mcp_server.rpg_search("entry", include_cheap=False, include_expensive=False)
+    payload = json.loads(response)
+    assert payload["library_status"] == "ok"
+    assert payload["hits"][0]["library_file"] == rel
+    assert any("endpoint" in notice for notice in payload["library_warnings"])
+    assert "current-token" not in response

@@ -15,7 +15,7 @@ class FakeClient:
 
     def mine(self, render_root, *, wing, files=None):
         self.calls.append(("mine", Path(render_root), wing, files))
-        return "ok"
+        return {}
 
     def delete_room(self, wing, room):
         self.calls.append(("delete_room", wing, room))
