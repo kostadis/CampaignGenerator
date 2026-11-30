@@ -54,7 +54,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
-from campaignlib.projection_config import ProjectionConfig
+from campaignlib.projection_config import ProjectionConfig, planning_note_candidates
 from campaignlib.selection import ModelSelection
 from server.backend_forwarding import backend_cli_args
 from server.platform_config_service import resolve_selection, selection_cli_args
@@ -83,6 +83,17 @@ def _service(request: Request) -> ProjectionConfigService:
 @router.get("/config")
 def get_projection_config(request: Request) -> ProjectionConfig:
     return _service(request).get_config()
+
+
+@router.get("/planning-notes")
+def get_planning_notes(request: Request):
+    inputs = _service(request).get_config().inputs
+    paths = inputs.note_paths
+    return {
+        "files": planning_note_candidates(Path.cwd()),
+        "planning_notes": paths.get("planning_notes", []),
+        "speculations": paths.get("speculations", []),
+    }
 
 
 @router.put("/config")
@@ -192,6 +203,14 @@ def _sse_response(cmd: list[str]) -> StreamingResponse:
     )
 
 
+def _sse_refusal(message: str) -> StreamingResponse:
+    async def events():
+        yield f"data: {json.dumps(message)}\n\n"
+        yield 'event: done\ndata: {"returncode": 1}\n\n'
+
+    return StreamingResponse(events(), media_type="text/event-stream")
+
+
 def _selection_args(
     request: Request, *, model: str | None, backend: str | None,
     endpoint: str | None, selection: ModelSelection | None,
@@ -258,6 +277,7 @@ async def run_build(
     backend: str | None = None,
     endpoint: str | None = None,
     max_tokens: int | None = None,
+    preflight: bool = False,
 ):
     """Rebuild exactly the named sections of ``doc``.
 
@@ -277,6 +297,13 @@ async def run_build(
                    "every section) before building; there is no implicit "
                    "\"all\".",
         )
+
+    if preflight:
+        status = await run_in_threadpool(get_sections, doc)
+        missing = [f"{row['name']}: {', '.join(row['missing'])}" for row in status["sections"]
+                   if row["state"] == "no-input"]
+        if missing:
+            return _sse_refusal("Required inputs missing:\n" + "\n".join(missing))
 
     svc = _service(request)
     sel = svc.get_selection()
@@ -302,6 +329,7 @@ async def run_recent_events(
     output: str = "",
     window: int | None = None,
     store: str = "",
+    exact: bool = False,
 ):
     """Wraps ``build_recent_events`` (research D15). Deterministic — no
     model call, so no selection resolution applies. ``corpus`` is required
@@ -317,8 +345,18 @@ async def run_recent_events(
             detail="corpus is required — pass at least one --corpus glob.",
         )
 
+    if exact:
+        root = Path.cwd().resolve()
+        missing = [value for value in picked if not (
+            (root / value).is_file() and (root / value).resolve().is_relative_to(root)
+        )]
+        if missing:
+            return _sse_refusal("Selected corpus files are unavailable:\n" + "\n".join(missing))
+        picked = sorted(set(picked))
+
     cfg = _service(request).resolved()
     cmd = [console_script("build_recent_events"), "--corpus", *picked]
+    _cmd_flag(cmd, "--exact-corpus", exact)
     _cmd_opt(cmd, "--output", output or cfg.output.recent_events)
     win = window if window is not None else cfg.output.recent_events_window
     cmd += ["--window", str(win)]

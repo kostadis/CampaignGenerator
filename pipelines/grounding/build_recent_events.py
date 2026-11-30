@@ -26,9 +26,9 @@ from campaignlib.projection_config import (
 )
 
 try:  # package import (pytest) vs same-dir script execution
-    from pipelines.grounding.event_spine import render, update
+    from pipelines.grounding.event_spine import load_store, render, update
 except ImportError:
-    from event_spine import render, update
+    from event_spine import load_store, render, update
 
 
 def main():
@@ -45,6 +45,8 @@ def main():
                     help="Campaign label for the header (default: current dir name)")
     ap.add_argument("--store", type=Path, default=None,
                     help="Event spine store (default: config stores.events)")
+    ap.add_argument("--exact-corpus", action="store_true",
+                    help="Require every corpus argument to be an existing file, without globbing")
     args = ap.parse_args()
 
     # Loaded once, before any work begins (contracts/cli.md's resolution
@@ -57,9 +59,12 @@ def main():
     window = args.window if args.window is not None else cfg.output.recent_events_window
     store = args.store if args.store is not None else Path(cfg.stores.events)
 
-    total, replaced = update(args.corpus, store)
+    total, replaced = update(args.corpus, store, exact=args.exact_corpus)
     print(f"store {store}: {total} rows; replaced chapter(s): "
           f"{', '.join(map(str, replaced))}")
+    if args.exact_corpus:
+        count = sum(row["chapter"] in replaced for row in load_store(store))
+        print(f"Selected chapters contributed {count} events.")
     kept, nch = render(store, output, window, args.campaign)
     print(f"wrote {output}: {kept} events across {nch} chapter(s) "
           f"(window={window or 'all'})")

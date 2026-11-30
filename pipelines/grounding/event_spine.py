@@ -69,8 +69,13 @@ def _dedup_key(text: str) -> str:
 def rows_from_corpus(corpus_file: Path) -> list[dict]:
     """Deterministic event rows for one chapter's merged.json."""
     chapter = chapter_of(str(corpus_file))
+    facts = json.loads(corpus_file.read_text(encoding="utf-8"))
+    if not isinstance(facts, list):
+        raise ValueError("expected a JSON array of fact objects")
     rows, seen = [], set()
-    for fa in json.loads(corpus_file.read_text(encoding="utf-8")):
+    for index, fa in enumerate(facts, start=1):
+        if not isinstance(fa, dict):
+            raise ValueError(f"fact {index} must be a JSON object")
         if fa.get("type") != "event":
             continue
         text = (fa.get("fact") or "").strip()
@@ -122,15 +127,28 @@ def save_store(store: Path, rows: list[dict]) -> None:
         encoding="utf-8")
 
 
-def update(corpus_globs: list[str], store: Path) -> tuple[int, list[int]]:
+def update(corpus_globs: list[str], store: Path, *, exact: bool = False) -> tuple[int, list[int]]:
     """Replace rows for every chapter present in the corpus; keep the rest."""
-    files = sorted({f for g in corpus_globs for f in glob.glob(g)})
+    if exact:
+        missing = [path for path in corpus_globs if not Path(path).is_file()]
+        if missing:
+            raise SystemExit(f"selected corpus files are unavailable: {missing}")
+        files = sorted({str(Path(path).resolve()) for path in corpus_globs})
+    else:
+        files = sorted({f for g in corpus_globs for f in glob.glob(g)})
     if not files:
         raise SystemExit(f"no files matched: {corpus_globs}")
     fresh: dict[int, list[dict]] = defaultdict(list)
     for f in files:
-        for row in rows_from_corpus(Path(f)):
-            fresh[row["chapter"]].append(row)
+        try:
+            if exact:
+                fresh.setdefault(chapter_of(f), [])
+            for row in rows_from_corpus(Path(f)):
+                fresh[row["chapter"]].append(row)
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
+            if not exact:
+                raise
+            raise SystemExit(f"cannot read selected corpus file {f}: {exc}") from exc
     kept = [r for r in load_store(store) if r.get("chapter") not in fresh]
     rows = kept + [r for ch in fresh for r in fresh[ch]]
     save_store(store, rows)

@@ -1152,8 +1152,9 @@ def main():
         help="LLM brainstorm over registry + evidence -> notes/ (NOT canon)")
     sp.add_argument("--proposals", type=Path, default=None,
                     help="Proposals file (default: config stores.thread_proposals)")
+    default_speculation_output = "notes/thread_speculations.md"
     sp.add_argument("--output", type=Path, default=None,
-                    help="Speculation output (default: config inputs.speculations)")
+                    help=f"Speculation output (default: {default_speculation_output} or a legacy scalar input path)")
     sp.add_argument("--model", default=None, metavar="ID")
     sp.add_argument("--max-tokens", type=int, default=4096)
     from campaignlib import add_backend_args
@@ -1238,7 +1239,11 @@ def main():
         if args.proposals is None:
             args.proposals = Path(cfg.stores.thread_proposals)
         if args.output is None:
-            args.output = Path(cfg.inputs.speculations)
+            configured = cfg.inputs.speculations
+            args.output = Path(configured if isinstance(configured, str) else default_speculation_output)
+        for selected in (cfg.inputs.planning_notes, cfg.inputs.speculations):
+            if isinstance(selected, list) and args.output.resolve() in {Path(path).resolve() for path in selected}:
+                raise SystemExit(f"{args.output} is a selected Planning note. Choose another path with --output.")
         speculate(data, args.proposals, args.output, args)
         print(f"wrote {args.output} (speculation — NOT canon; notes staging)")
         return

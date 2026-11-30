@@ -13,17 +13,9 @@ the engine import the web app to read its own config — the inversion
 ``pipelines/grounding/party.py``/``planning.py`` had before Phase 1 of
 ``grounding-isolation.md``.
 
-**Field-for-field, not behavior-for-behavior.** The shape mirrors
-:mod:`campaignlib.planning_config`: grouped, strict (``extra="forbid"``)
-pydantic models, one root, a ``selection`` field for feature 003. But
-``ProjectionConfig``'s fields are all always-present locations with real
-defaults — there is no per-entry authored-vs-resolved split here, because
-there are no per-entry lists to resolve against a base directory. Every path
-is stored, read, and written exactly as authored, relative to the campaign
-root; nothing in this module ever calls ``.resolve()`` on one (research D14).
-An empty string is never a way to spell "unset" here (data-model.md §1 rule
-4) — a field simply omitted from the YAML takes its declared default, which
-is why every field below has one.
+Configuration paths retain their authored form. Consumers resolve them against
+the campaign root. The Planning note lists default to empty and preserve the
+two historical scalar fields for existing explicit configurations.
 
 **Deliberately absent.** No ``corpus`` field: both consumers (event spine,
 thread registry) declare ``--corpus`` as a required CLI argument, and a
@@ -37,16 +29,27 @@ both absences recursively, not by string-matching a snapshot.
 
 from __future__ import annotations
 
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import yaml
 from campaignlib.selection import ModelSelection
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from campaignlib.util import atomic_write_text
 
 PROJECTION_CONFIG_FILENAME = "projections.yaml"
+PLANNING_NOTE_FIELDS = ("planning_notes", "speculations")
+LEGACY_PLANNING_NOTES = {"docs/planning_notes.md", "notes/thread_speculations.md"}
+
+
+def planning_note_candidates(campaign: Path) -> list[str]:
+    """Discover campaign Markdown notes, including the old Planning Notes file."""
+    root = campaign.resolve()
+    paths = list((root / "notes").rglob("*.md"))
+    paths.extend(root / path for path in LEGACY_PLANNING_NOTES)
+    return sorted({path.relative_to(root).as_posix() for path in paths
+                   if path.is_file() and path.resolve().is_relative_to(root)})
 
 
 class ProjectionStores(BaseModel):
@@ -89,8 +92,33 @@ class ProjectionInputs(BaseModel):
     dossiers_fallback: str = "docs/ensemble/state_dossiers"
     narrative_importance: str = "docs/ensemble/narrative_importance.yaml"
     party: str = "docs/party.md"
-    planning_notes: str = "docs/planning_notes.md"
-    speculations: str = "notes/thread_speculations.md"
+    planning_notes: str | list[str] = Field(default_factory=list)
+    speculations: str | list[str] = Field(default_factory=list)
+
+    @field_validator(*PLANNING_NOTE_FIELDS)
+    @classmethod
+    def _validate_note_paths(cls, value: str | list[str]) -> str | list[str]:
+        if isinstance(value, str):
+            return value  # Existing configured single-file input.
+        for authored in value:
+            path = PurePosixPath(authored)
+            if (str(path) != authored or path.is_absolute() or ".." in path.parts
+                    or path.suffix != ".md"):
+                raise ValueError(f"invalid planning note path: {authored!r}")
+        return sorted(set(value))
+
+    @model_validator(mode="after")
+    def _validate_note_classification(self):
+        if isinstance(self.planning_notes, list) or isinstance(self.speculations, list):
+            both = set(self.note_paths.get("planning_notes", [])) & set(self.note_paths.get("speculations", []))
+            if both:
+                raise ValueError("assign each note to one section: " + ", ".join(sorted(both)))
+        return self
+
+    @property
+    def note_paths(self) -> dict[str, list[str]]:
+        return {key: ([value] if isinstance(value, str) else value)
+                for key in PLANNING_NOTE_FIELDS if (value := getattr(self, key))}
 
 
 class ProjectionOutput(BaseModel):

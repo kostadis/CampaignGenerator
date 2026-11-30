@@ -179,8 +179,8 @@ class TestLoadSave:
         assert cfg.inputs.dossiers_fallback == "docs/ensemble/state_dossiers"
         assert cfg.inputs.narrative_importance == "docs/ensemble/narrative_importance.yaml"
         assert cfg.inputs.party == "docs/party.md"
-        assert cfg.inputs.planning_notes == "docs/planning_notes.md"
-        assert cfg.inputs.speculations == "notes/thread_speculations.md"
+        assert cfg.inputs.planning_notes == []
+        assert cfg.inputs.speculations == []
         assert cfg.output.sections_dir == "docs/grounding_sections"
         assert cfg.output.draft == "docs/projections/{doc}_draft.md"
         assert cfg.output.legacy_draft == "docs/{doc}_draft.md"

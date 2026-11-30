@@ -13,6 +13,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
@@ -119,3 +121,30 @@ def test_wrapper_cli_updates_store_and_renders(tmp_path):
     assert proc.returncode == 0, proc.stderr
     assert (tmp_path / "events.jsonl").exists()
     assert "Wrapped event." in (tmp_path / "recent_events.md").read_text()
+
+
+def test_exact_event_corpus_removes_stale_rows_for_selected_empty_chapter(tmp_path):
+    store = tmp_path / "events.jsonl"
+    clearing = _corpus(tmp_path, 1, [_event("The old event.")])
+    unaffected = _corpus(tmp_path, 2, [_event("The other chapter.")])
+    update([str(clearing), str(unaffected)], store)
+    clearing.write_text("[]")
+    total, chapters = update([str(clearing), str(clearing)], store, exact=True)
+    assert (total, chapters) == (1, [1])
+    assert load_store(store)[0]["event"] == "The other chapter."
+
+
+@pytest.mark.parametrize("malformed", [{}, "", [None]])
+def test_exact_event_corpus_refuses_malformed_input_without_replacing_the_store(tmp_path, malformed):
+    store = tmp_path / "events.jsonl"
+    otherwise_valid = _corpus(tmp_path, 1, [_event("The original first event.")])
+    invalid = _corpus(tmp_path, 2, [_event("The original second event.")])
+    update([str(otherwise_valid), str(invalid)], store, exact=True)
+    before = store.read_bytes()
+    otherwise_valid.write_text(json.dumps([_event("A replacement event.")]))
+    invalid.write_text(json.dumps(malformed))
+
+    with pytest.raises(SystemExit, match="cannot read selected corpus file") as error:
+        update([str(otherwise_valid), str(invalid)], store, exact=True)
+    assert str(invalid) in str(error.value)
+    assert store.read_bytes() == before

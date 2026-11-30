@@ -62,7 +62,7 @@ entities:
 
 
 def test_drift_against_legacy_store_surfaces_grouping_finding(tmp_path, monkeypatch):
-    """docs/aliases.json (the legacy store cmd_check's grouping detector (a5)
+    """docs/ensemble/aliases.json (the legacy store cmd_check's grouping detector (a5)
     reads, per entity_registry/registry.py) grouping two names the registry
     resolves to two DIFFERENT entities — that's grouping drift, and it must
     flip `clean` to False."""
@@ -75,7 +75,7 @@ entities:
   - name: Kazryn Nyantani
     type: npc
 """)
-    _write(tmp_path / "docs" / "aliases.json",
+    _write(tmp_path / "docs" / "ensemble" / "aliases.json",
            '{"Grundar": ["Kazryn Nyantani"]}')
 
     r = client.get("/api/ensemble/registry")
