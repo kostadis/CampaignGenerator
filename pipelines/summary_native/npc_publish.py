@@ -1,9 +1,10 @@
 """Publish reviewed NPC dossiers to ``docs/npcs/<slug>.md`` (spec 032 T042, FR-031, R16).
 
 Deterministic, no model. This module is the only writer of ``docs/npcs/<slug>.md`` and of
-``<npc root>/publish_log.json`` (default ``docs/npcs/summary_native/``); it never deletes, and it never writes,
-renames or deletes anything under ``docs/npcs/authored/`` (hand-built dossiers there are
-only read, whole, by ``npc_authored.read_handbuilt``).
+``<npc root>/publish_log.json`` (default ``docs/npcs/summary_native/``); it never deletes, except through a
+signed lineage plan (``npc_lineage``, spec 050: rename or retire of a slug this log proves was published),
+and it never writes, renames or deletes anything under ``docs/npcs/authored/`` (hand-built dossiers there
+are only read, whole, by ``npc_authored.read_handbuilt``).
 
 Two sources, one gate:
 
@@ -677,12 +678,18 @@ def _read_json(path: Path) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
-def publication_entry(item: PublishItem, stamp: str) -> dict:
-    """The ordinary publish log entry for a fully validated NPC plan item."""
-    return {
+def publication_entry(item: PublishItem, stamp: str, *, supersedes: dict | None = None) -> dict:
+    """The ordinary publish log entry for a fully validated NPC plan item.
+
+    ``supersedes`` (spec 050) names the predecessor a rename retired; it is absent for an ordinary publication.
+    """
+    entry = {
         "source": item.source, "range": item.facts.range, "run": item.facts.run,
         "published_sha256": sha256_text(item.body), "published_at": stamp,
     }
+    if supersedes is not None:
+        entry["supersedes"] = supersedes
+    return entry
 
 
 def publication_receipt(item: PublishItem, stamp: str, outcome: str, reason: str | None, **extra) -> dict:

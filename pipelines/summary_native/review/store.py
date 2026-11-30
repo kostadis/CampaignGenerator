@@ -514,6 +514,9 @@ ACTION_DECISIONS: dict[str, frozenset[tuple[str, str]]] = {
     # (review/cli.py npc sign); npc_publish requires that disposition.
     "signoff_document": _SIGNOFF_PAIRS,
     "signoff_npc_draft": _SIGNOFF_PAIRS,
+    # Spec 050: the GM's signature on the exact rename/retire plan (never on the draft alone).
+    "signoff_npc_rename": _SIGNOFF_PAIRS,
+    "signoff_npc_retire": _SIGNOFF_PAIRS,
     "confirm_claim_mapping": _FINDING_PAIRS,
     "resolve_claim_finding": frozenset({("reject", "reject_action"), ("discuss", "defer")}),
     "dismiss_claim_finding": _FINDING_PAIRS,
@@ -529,7 +532,9 @@ ACTION_DECISIONS: dict[str, frozenset[tuple[str, str]]] = {
 def _validate_action_decision(item: ReviewItem, *, verdict: str, disposition: str) -> None:
     """Enforce item-specific meaning at every decision ingestion boundary."""
     action = item.proposed_action.action
-    if disposition == "document_signoff" and action not in {"signoff_document", "signoff_npc_draft"}:
+    if disposition == "document_signoff" and action not in {
+        "signoff_document", "signoff_npc_draft", "signoff_npc_rename", "signoff_npc_retire",
+    }:
         raise ReviewStoreError(
             "REVIEW_ACTION_MISMATCH: only a document sign-off item accepts document_signoff",
             "REVIEW_ACTION_MISMATCH",

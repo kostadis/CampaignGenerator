@@ -108,3 +108,56 @@ def tree_snapshot(root: Path, *subdirs: str) -> dict[str, tuple[int, str]]:
             if p.is_file():
                 snap[p.relative_to(root).as_posix()] = (p.stat().st_mtime_ns, hashlib.sha256(p.read_bytes()).hexdigest())
     return snap
+
+
+# ── Spec 050: rename / retire of a published NPC (local transaction) ─────────
+
+LINEAGE_BOUNDARIES = ("lineage_prepare", "lineage_target_write")
+
+
+class LineageMutations:
+    """Counts (and can interrupt) every dossier / log / receipt mutation the lineage transaction makes."""
+
+    def __init__(self, root: Path, fail_at: int | None):
+        self.root = Path(root).resolve()
+        self.fail_at = fail_at
+        self.count = 0
+
+    def tick(self, path) -> None:
+        try:
+            Path(path).resolve().relative_to(self.root / "docs" / "npcs")
+        except ValueError:
+            return
+        if self.fail_at is not None and self.count == self.fail_at:
+            raise InjectedFault(f"lineage_target_write[{self.count}]")
+        self.count += 1
+
+
+@contextlib.contextmanager
+def inject_lineage(boundary: str, root: Path, *, index: int | None = None):
+    """``lineage_prepare``: the process dies as the journal is being prepared (nothing is journaled yet).
+    ``lineage_target_write``: it dies just before the ``index``-th target mutation of the committing
+    recovery loop (``index=None`` only counts them, so a test can learn how many there are)."""
+    if boundary not in LINEAGE_BOUNDARIES:
+        raise ValueError(f"unknown boundary {boundary!r}; one of {LINEAGE_BOUNDARIES}")
+    from pipelines.summary_native import authority_apply, npc_lineage_apply
+
+    recorder = LineageMutations(root, index if boundary == "lineage_target_write" else None)
+    with contextlib.ExitStack() as stack:
+        if boundary == "lineage_prepare":
+            stack.enter_context(mock.patch.object(npc_lineage_apply, "_prepare_transaction_locked", _raiser(boundary)))
+        else:
+            write = authority_apply.atomic_write_bytes
+            unlink = Path.unlink
+
+            def counted_write(path, data):
+                recorder.tick(path)
+                return write(path, data)
+
+            def counted_unlink(self, *a, **k):
+                recorder.tick(self)
+                return unlink(self, *a, **k)
+
+            stack.enter_context(mock.patch.object(authority_apply, "atomic_write_bytes", counted_write))
+            stack.enter_context(mock.patch.object(Path, "unlink", counted_unlink))
+        yield recorder
