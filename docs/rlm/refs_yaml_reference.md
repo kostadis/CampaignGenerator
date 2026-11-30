@@ -141,7 +141,7 @@ collection that moves between machines.
 ## refs.local.yaml — full schema
 
 ```yaml
-# <campaign-dir>/refs.local.yaml — git-ignored, per-machine
+# <campaign-dir>/config/refs.local.yaml — git-ignored, per-machine
 roots:
   fivetools_data: ~/src/5etools-kostadis/data/   # canonical 5etools JSON tree
   rpg_library: /mnt/g/                            # rpg-library corpus root (single-root case)
@@ -163,13 +163,14 @@ For each root name the resolver checks in order:
 1. `refs.local.yaml` — `roots.<name>:` value
 2. Environment variable — `FIVETOOLS_DATA_ROOT`, `RPG_LIBRARY_ROOT`, or
    `HOMEBREW_PRIVATE_ROOT`
-3. Built-in default — `fivetools_data` defaults to
-   `~/src/5etools-kostadis/data`; `homebrew_private` defaults to
-   `~/src/homebrew-private`; `rpg_library` has **no default** (path is too
-   machine-specific)
+3. Host wiring — `fivetools_data_root` and `homebrew_private` come from
+   `~/.config/campaigngenerator/wiring.yaml`, rendered by mneme. Set
+   `MNEME_WIRING` only to select a different wiring file.
 
-If a required root can't be resolved, the launcher exits with a clear error
-naming the missing root and telling you which key to set.
+A named library such as `library: drivethrurpg` needs its own
+`roots.rpg_library_drivethrurpg` value in `config/refs.local.yaml`.
+Use the directory the library scanned, such as `/mnt/g/My Drive/DriveThru`,
+so the root matches the stored PDF paths.
 
 To generate a starter `refs.local.yaml` with detected defaults:
 
@@ -198,4 +199,4 @@ the file can be as short as:
 canonical: all
 ```
 
-No `refs.local.yaml` needed either — `fivetools_data` has a built-in default.
+Host wiring or `FIVETOOLS_DATA_ROOT` can supply `fivetools_data` without a `refs.local.yaml` file.

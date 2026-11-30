@@ -182,9 +182,10 @@ of the 22 token-spending endpoints calls and none re-derives.
   Party and Planning (`selection` in the file each already owned). Setup, Session Prep, NPC Table,
   Query and Connection Graph own no document and always inherit; they get a read-only
   `GET /api/<service>/selection/resolved` preview but nowhere to set anything.
-- **Endpoint** for a dgx run resolves from `wiring.yaml` (`dgx_endpoint`) when the service pins
-  none. The *model* deliberately does not fall back to wiring's `dgx_model` — that would be a
-  substitution of the operator's pick.
+- A DGX run can inherit its endpoint from the sidebar's **DGX Endpoint** field
+  (`runtime.dgx_endpoint` in `platform.yaml`). A per-run or service endpoint takes
+  precedence. Clearing the sidebar field defers to `DGX_ENDPOINT` and then to
+  `dgx_endpoint` in the host wiring file. The selected model stays independent.
 
 `server/config.py::MODELS` (the model list `GET /api/config/models` serves) is a
 hardcoded Python list, not a `runtime` value — relocating its *source* into `wiring.yaml` is

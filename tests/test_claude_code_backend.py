@@ -158,6 +158,8 @@ def test_overflow_error_surfaces_when_exit_nonzero(monkeypatch):
         backends._claude_code_generate(
             system="s", user="u", model="m", max_tokens=200)
     assert "exited 1" not in str(excinfo.value)
+    assert "max_tokens" in str(excinfo.value)
+    assert "--narrate-tokens" not in str(excinfo.value)
 
 
 def test_nonzero_exit_without_json_raises_raw(monkeypatch):

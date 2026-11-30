@@ -159,3 +159,16 @@ test('a curated id can still be applied without typing it', async ({ page }) => 
   await expect.poll(() => harness.puts.length).toBeGreaterThan(0)
   expect(harness.puts[harness.puts.length - 1].default_model).toBe(CURATED_MODELS[0])
 })
+
+
+test('persists the DGX endpoint independently of the backend model', async ({ page }) => {
+  await selectBackend(page, 'DGX')
+  const endpoint = page.getByLabel('DGX ENDPOINT')
+  await endpoint.fill('http://dgx:8000/v1')
+  await page.getByRole('button', { name: 'Save endpoint' }).click()
+  await expect.poll(() => harness.puts.at(-1)?.dgx_endpoint).toBe('http://dgx:8000/v1')
+  await expect(modelInput(page)).toHaveValue('')
+
+  await page.reload()
+  await expect(endpoint).toHaveValue('http://dgx:8000/v1')
+})

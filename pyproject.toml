@@ -15,6 +15,7 @@ dependencies = [
     "fastapi>=0.140,<1",
     "uvicorn>=0.54,<1",
     "requests>=2.34,<3",
+    "numpy>=2,<3",
     "mcp>=2,<3",  # servers on the SDK v2 API since #497
     "aiofiles>=25.1",  # calendar-versioned: a year bump is not a breaking-change signal
     # Declared directly, not left to arrive transitively via fastapi: the
@@ -110,6 +111,7 @@ scabard_sync = "scabard_sdk.scabard_sync:main"
 test = [
     "pytest",
     "jsonschema>=4",
+    "httpx>=0.28,<1",
 ]
 openrouter = [
     "openai",

@@ -119,6 +119,25 @@ async function setModel(value: string) {
   })
 }
 
+const dgxEndpoint = ref('')
+const dgxEndpointError = ref('')
+const dgxEndpointSaving = ref(false)
+watch(() => config.resolved.runtime?.dgx_endpoint, value => {
+  dgxEndpoint.value = value || ''
+}, { immediate: true })
+
+async function saveDgxEndpoint() {
+  dgxEndpointSaving.value = true
+  dgxEndpointError.value = ''
+  try {
+    await config.updateRuntime({ dgx_endpoint: dgxEndpoint.value.trim() || null })
+  } catch (error) {
+    dgxEndpointError.value = error instanceof Error ? error.message : String(error)
+  } finally {
+    dgxEndpointSaving.value = false
+  }
+}
+
 async function setCodexReasoning(value: string) {
   // Empty is the persisted omission state: let Codex choose its own default.
   config.codexReasoningEffort = value as typeof config.codexReasoningEffort
@@ -483,6 +502,24 @@ function navigate(path: string) {
           {{ config.codexReasoningCompatibilityError || 'Higher effort can take longer; model support varies. gpt-5.6-sol supports max.' }}
         </div>
       </div>
+
+      <form v-if="currentBackend === 'dgx'" class="dgx-endpoint-selector" @submit.prevent="saveDgxEndpoint">
+        <label class="model-label" for="sidebar-dgx-endpoint">DGX ENDPOINT</label>
+        <input
+          id="sidebar-dgx-endpoint"
+          v-model="dgxEndpoint"
+          class="model-select"
+          type="url"
+          placeholder="http://dgx:8000/v1"
+          :disabled="dgxEndpointSaving"
+        />
+        <button type="submit" class="btn-neutral btn-sm" :disabled="!config.loaded || dgxEndpointSaving">
+          {{ dgxEndpointSaving ? 'Saving…' : 'Save endpoint' }}
+        </button>
+        <div class="batch-help" :role="dgxEndpointError ? 'alert' : undefined">
+          {{ dgxEndpointError || 'Leave blank to use the environment or host wiring.' }}
+        </div>
+      </form>
 
       <div class="model-selector">
         <label class="model-label">MODEL</label>

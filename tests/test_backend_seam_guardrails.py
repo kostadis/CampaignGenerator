@@ -859,9 +859,11 @@ def test_backend_dgx_resolves_endpoint_from_wiring(monkeypatch):
                         lambda key, default=None:
                         "http://wired-box:8001/v1" if key == "dgx_endpoint" else default)
 
+    monkeypatch.setattr(client_mod, "_OpenAICompatClient",
+                        lambda endpoint, **_: endpoint)
     out = client_mod.make_client(backend="dgx", model_override="some/model")
 
-    assert isinstance(out, client_mod._OpenAICompatClient)
+    assert out == "http://wired-box:8001/v1"
 
 
 @pytest.mark.parametrize("source", ["arg", "env"])
@@ -878,9 +880,11 @@ def test_backend_dgx_endpoint_precedence_over_wiring(monkeypatch, source):
     else:
         monkeypatch.setenv("DGX_ENDPOINT", "http://chosen-box:8001/v1")
 
+    monkeypatch.setattr(client_mod, "_OpenAICompatClient",
+                        lambda endpoint, **_: endpoint)
     out = client_mod.make_client(**kwargs)
 
-    assert "chosen-box" in out.oai.base_url.host or "chosen-box" in str(out.oai.base_url)
+    assert out == "http://chosen-box:8001/v1"
 
 
 def test_backend_anthropic_still_reaches_anthropic(monkeypatch):
