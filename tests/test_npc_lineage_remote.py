@@ -103,6 +103,7 @@ def local_matches_remote(r: Remote, paths) -> None:
 
 EXPECTED_RENAME_PATHS = {
     "docs/npcs/khelessa-draga.md", "docs/npcs/khalessa-draga.md", "docs/npcs/summary_native/publish_log.json",
+    npc_publish.RETIRED_REL,
 }
 
 
@@ -348,3 +349,36 @@ def test_delta_destination_command_takes_the_lineage_plan(tmp_path, capsys):
     capsys.readouterr()
     assert main([*args, "--lineage-plan", r.plan.plan_id]) == 0
     assert json.loads(capsys.readouterr().out)["baseline"]["entries"].keys() >= {OLD_SLUG, "jimjar"}
+
+
+# ── Review findings: a retired slug is never republished through the destination ──
+
+
+@pytest.mark.parametrize("kind", ["retire", "rename"])
+def test_a_slug_retired_through_the_destination_cannot_be_republished(tmp_path, kind):
+    r = Remote(tmp_path, kind=kind)
+    out = r.confirm()
+    assert out["publication_status"] == "confirmed", out
+    retired = json.loads(r.remote_bytes(npc_publish.RETIRED_REL))
+    slug = r.plan.old_slug
+    assert slug in retired
+    remote = PublicationRemote.load(r.root)
+    head = r.head()
+    name = "Khalessa Draga" if kind == "rename" else "Jimjar"
+    r.w.npc(name)
+    items = npc_publish.plan_publish(
+        r.root, r.w.rd, names=[name], source=npc_publish.SOURCE_SN, published_log=remote.baseline_at(head),
+        read_target=lambda t: remote.read_at(head, t.relative_to(r.root).as_posix()),
+        retired=npc_publish.parse_retired(remote.read_at(head, npc_publish.RETIRED_REL)),
+        _signoff_checker=lambda *_: True,
+    )
+    assert npc_publish.SLUG_RETIRED in (items[0].refusal or "")
+    # the destination's own baseline also refuses the slug if it ever reappears published
+    files = {p: remote.read_at(head, p) for p in r.remote_files()}
+    log = json.loads(files["docs/npcs/summary_native/publish_log.json"])
+    log[slug] = {"source": "summary_native", "range": "r", "run": "r", "published_sha256": "0" * 64, "published_at": "t"}
+    files["docs/npcs/summary_native/publish_log.json"] = json.dumps(log).encode()
+    files[f"docs/npcs/{slug}.md"] = b"x"
+    from pipelines.summary_native.delta.publication_remote import _verify_baseline
+    with pytest.raises(PublicationRemoteError, match=f"{npc_publish.SLUG_RETIRED}|is recorded as retired"):
+        _verify_baseline(files.get, "t")

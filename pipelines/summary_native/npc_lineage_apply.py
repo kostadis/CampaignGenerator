@@ -20,7 +20,7 @@ from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 
-from pipelines.summary_native import npc_lineage
+from pipelines.summary_native import npc_lineage, npc_publish
 from pipelines.summary_native.authority import AuthorityError
 from pipelines.summary_native.authority_apply import (
     TransactionTarget,
@@ -105,6 +105,7 @@ def apply_local(root: Path, plan_id: str, *, now: Callable[[], datetime] | None 
         stamp = (now() if now else datetime.now(timezone.utc)).isoformat(timespec="seconds")
         changes = npc_lineage.change_set(
             plan, facts["log"], stamp, observed_sha=facts["body_sha256"], item=item,
+            retired=npc_publish.parse_retired(read(npc_publish.RETIRED_REL)),
             transaction={"publication": "local"},
         )
         journal = apply_changes(

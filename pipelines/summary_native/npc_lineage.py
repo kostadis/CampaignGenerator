@@ -66,6 +66,7 @@ NO_SIGNOFF = "NPC_LINEAGE_NO_SIGNOFF"
 DRAFT_SIGNOFF_MISSING = "NPC_RENAME_DRAFT_SIGNOFF_MISSING"
 DESTINATION_CONFIGURED = "NPC_LINEAGE_DESTINATION_CONFIGURED"
 PENDING_TRANSACTION = "NPC_LINEAGE_PENDING_TRANSACTION"
+OLD_ENTRY_INVALID = "NPC_LINEAGE_OLD_ENTRY_INVALID"
 
 _EXITS = {
     RETIRE_NO_REASON: EXIT_USAGE,
@@ -244,7 +245,42 @@ def write_plan(root: Path, plan: LineagePlan) -> Path:
 # ── Validation (FR-004, FR-005, FR-008) ─────────────────────────────────────
 
 
+def _entry_shape_problem(entry: dict) -> str | None:
+    """Why ``entry`` could not be carried as a ``supersedes`` record the baseline verifier accepts, or None.
+
+    Mirrors ``publication_remote._check_supersedes`` (the tool must never write a record its own verifier
+    rejects): non-empty ``run``/``range``/``published_at`` strings, a sha256 ``published_sha256``, and a
+    ``supersedes`` chain that is itself well formed.
+    """
+    for k in ("run", "range", "published_at"):
+        if not (isinstance(entry.get(k), str) and entry[k]):
+            return f"{k!r} is missing or not a non-empty string"
+    if not (isinstance(entry.get("published_sha256"), str) and _SHA.fullmatch(entry["published_sha256"])):
+        return "'published_sha256' is missing or not a sha256"
+    record, depth = entry.get("supersedes"), 0
+    while record is not None:
+        depth += 1
+        if depth > 64 or not isinstance(record, dict):
+            return "its 'supersedes' chain is malformed"
+        slug = record.get("slug")
+        if not (isinstance(slug, str) and slug and "/" not in slug and slug not in (".", "..")):
+            return "its 'supersedes' chain is malformed"
+        if not all(isinstance(record.get(k), str) and record[k] for k in ("run", "range", "published_at", "lineage_plan")):
+            return "its 'supersedes' chain is malformed"
+        if not all(isinstance(record.get(k), str) and _SHA.fullmatch(record[k]) for k in ("published_sha256", "observed_sha256")):
+            return "its 'supersedes' chain is malformed"
+        record = record.get("supersedes")
+    return None
+
+
 def _old_target_facts(read: Read, slug: str, entry: dict) -> dict:
+    problem = _entry_shape_problem(entry)
+    if problem is not None:
+        raise LineageRefusal(
+            OLD_ENTRY_INVALID,
+            f"the publish-log entry for {slug!r} cannot be recorded as lineage: {problem}; "
+            "repair the entry (or re-publish the dossier) first, so nothing was changed",
+        )
     data = read(npc_path(slug))
     if data is None:
         raise LineageRefusal(
@@ -449,6 +485,7 @@ def receipt_record(plan: LineagePlan, stamp: str, *, successor: dict | None, tra
 
 
 def change_set(plan: LineagePlan, log: Mapping[str, dict], stamp: str, *, observed_sha: str,
+               retired: Mapping[str, dict] | None = None,
                item: npc_publish.PublishItem | None = None, transaction: dict | None = None) -> dict[str, bytes | None]:
     """``{campaign-relative path: bytes | None}``; ``None`` deletes. Pure.
 
@@ -466,6 +503,10 @@ def change_set(plan: LineagePlan, log: Mapping[str, dict], stamp: str, *, observ
         changes[npc_path(plan.new_slug)] = npc_publish.render_published(item.source, item.body, item.facts).encode()
         successor = {"slug": plan.new_slug, "published_sha256": entry["published_sha256"]}
     changes[LOG_REL] = _canonical(new_log)
+    # The durable retired-slugs record, in the same change set: ordinary publishing refuses these slugs.
+    new_retired = {**(retired or {}), plan.old_slug: {
+        "lineage_plan": plan.plan_id, "kind": plan.kind, "successor": plan.new_slug, "retired_at": stamp}}
+    changes[npc_publish.RETIRED_REL] = _canonical(new_retired)
     changes[receipt_rel(plan.plan_id)] = _canonical(receipt_record(plan, stamp, successor=successor, transaction=transaction))
     return changes
 

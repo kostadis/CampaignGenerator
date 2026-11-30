@@ -203,7 +203,8 @@ def test_change_set_for_a_retire_has_no_successor(w):
     plan = w.plan_retire()
     facts = npc_lineage.validate(plan, npc_lineage.disk_reader(w.root))
     changes = npc_lineage.change_set(plan, facts["log"], "2026-11-30T09:30:00+00:00", observed_sha=facts["body_sha256"])
-    assert set(changes) == {npc_lineage.npc_path("jimjar"), npc_lineage.LOG_REL, npc_lineage.receipt_rel(plan.plan_id)}
+    assert set(changes) == {npc_lineage.npc_path("jimjar"), npc_lineage.LOG_REL, npc_lineage.receipt_rel(plan.plan_id),
+                            npc_publish.RETIRED_REL}
     receipt = json.loads(changes[npc_lineage.receipt_rel(plan.plan_id)])
     assert receipt["successor"] is None and receipt["retired"]["reason"] == "duplicate of another NPC"
     assert receipt["retired"]["slug"] == "jimjar" and receipt["retired"]["run"] and receipt["retired"]["range"]

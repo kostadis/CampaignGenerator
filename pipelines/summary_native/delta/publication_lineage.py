@@ -128,6 +128,7 @@ def _prepare(root, plan, request, remote, head, now):
     stamp = (now() if now is not None else datetime.now(timezone.utc)).isoformat(timespec="seconds")
     changes = npc_lineage.change_set(
         plan, facts["log"], stamp, observed_sha=facts["body_sha256"], item=item,
+        retired=npc_publish.parse_retired(remote.read_at(head, npc_publish.RETIRED_REL)),
         transaction={"publication": "remote", "publication_request_id": request.request_id},
     )
     receipt_path = npc_lineage.receipt_rel(plan.plan_id)

@@ -487,9 +487,15 @@ def _verify_baseline(read: Callable[[str], bytes | None], label: str, *,
         log = json.loads(data) if data is not None else None
         if not isinstance(log, dict) or not log:
             raise ValueError("no NPC publication log")
+        try:
+            retired = npc_publish.parse_retired(read(npc_publish.RETIRED_REL))
+        except npc_publish.PublishRefusal as exc:
+            raise ValueError(str(exc)) from None
         for slug, entry in log.items():
             if not isinstance(entry, dict) or PurePosixPath(_path(slug)).name != slug:
                 raise ValueError("invalid NPC publication entry")
+            if slug in retired:
+                raise ValueError(npc_publish.retired_refusal(slug, retired[slug]))
             digest = entry.get("published_sha256")
             target = read(f"docs/npcs/{slug}.md")
             if not isinstance(digest, str) or not _SHA256.fullmatch(digest) or target is None:

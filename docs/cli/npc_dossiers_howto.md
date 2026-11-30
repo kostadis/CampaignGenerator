@@ -750,7 +750,12 @@ interrupted, `delta npc retry` finishes it (run `authority recover` first if a l
   published time and the plan id. A chain (A to B to C) nests; history is never flattened.
 * `lineage/receipts/<plan>.json` records what was retired (slug, digests, run, range, and your
   reason for a retirement) and the successor. There is no tombstone file in `docs/npcs/`.
-* the baseline check understands `supersedes` and refuses a retired slug that reappears.
+* `lineage/retired.json` is the durable retired-slugs record, written in the same change set (local journal
+  and remote commit) as the rename or retire. Ordinary `npc-publish` refuses a slug listed there, and the
+  baseline check refuses a retired slug that reappears.
+* an ordinary republish of a renamed successor carries its `supersedes` chain forward, locally and through
+  the destination.
+* `baseline` check understands `supersedes` as above.
 * `docs/npcs/authored/` is never written.
 
 ### Every refusal, decoded
@@ -775,6 +780,8 @@ interrupted, `delta npc retry` finishes it (run `authority recover` first if a l
 | `NPC_LINEAGE_LIVE_PATCH_UNRECORDED` | the old dossier was edited after a plan that did not record live-patched bytes. Build a new plan. Exit 3. |
 | `NPC_LINEAGE_NO_SIGNOFF` | no current `npc-lineage sign` on this exact plan and these old bytes. |
 | `NPC_LINEAGE_DESTINATION_CONFIGURED` | the campaign has a publication destination; use `npc-publish --lineage-plan`. Exit 2. |
+| `NPC_LINEAGE_OLD_ENTRY_INVALID` | the old dossier's log entry lacks a non-empty `run`, `range` or `published_at`, a sha256 `published_sha256`, or has a malformed `supersedes` chain, so it could not be recorded as lineage the baseline check accepts. Nothing was changed; repair the entry (a normal republish of the old slug restores it) and build a new plan. |
+| `NPC_PUBLISH_SLUG_RETIRED` | ordinary `npc-publish` (local or through the destination) was asked to publish a slug a rename or retire retired (`lineage/retired.json`). The slug is not brought back; the same text appears in the baseline check if it reappears published. |
 | `NPC_LINEAGE_PENDING_TRANSACTION` | a local transaction is pending; `authority recover` it. Exit 5. |
 
 Every refusal is raised before anything is written; the campaign and the destination are unchanged.

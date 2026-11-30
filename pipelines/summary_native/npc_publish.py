@@ -185,6 +185,39 @@ def log_path(npc_root: Path) -> Path:
     return Path(npc_root) / LOG_NAME
 
 
+RETIRED_REL = f"{schema.DEFAULT_NPC_ROOT}/lineage/retired.json"
+SLUG_RETIRED = "NPC_PUBLISH_SLUG_RETIRED"
+
+
+def parse_retired(data: bytes | None) -> dict[str, dict]:
+    """``{slug: {lineage_plan, kind, successor}}`` from the durable retired-slugs record (spec 050).
+
+    The record is written in the same change set as the rename or retire that retires the slug, so a
+    retired slug cannot be published again by ordinary ``npc-publish``. Absent means none retired.
+    """
+    if data is None:
+        return {}
+    try:
+        record = json.loads(data)
+    except (ValueError, UnicodeDecodeError) as e:
+        raise PublishRefusal(f"{RETIRED_REL}: unreadable retired-slugs record ({type(e).__name__})") from None
+    if not isinstance(record, dict) or not all(isinstance(v, dict) for v in record.values()):
+        raise PublishRefusal(f"{RETIRED_REL}: retired-slugs record must map each slug to an object")
+    return record
+
+
+def read_retired(root: Path) -> dict[str, dict]:
+    path = Path(root) / RETIRED_REL
+    return parse_retired(path.read_bytes() if path.is_file() else None)
+
+
+def retired_refusal(slug: str, info: dict) -> str:
+    successor = info.get("successor")
+    how = f"renamed to {successor!r}" if successor else "retired with no successor"
+    return (f"{SLUG_RETIRED}: {slug!r} was {how} by lineage plan {info.get('lineage_plan')}; "
+            "ordinary publishing never brings a retired slug back")
+
+
 def read_publish_log(root: Path, npc_root: Path) -> dict[str, dict]:
     """``{slug: {source, range, run, published_sha256, published_at}}``; ``{}`` when absent."""
     p = log_path(npc_root)
@@ -538,6 +571,7 @@ def plan_publish(
     verification: Mapping[str, str | None] | None = None,
     published_log: dict[str, dict] | None = None,
     read_target: Callable[[Path], bytes | None] | None = None,
+    retired: dict[str, dict] | None = None,
     _signoff_checker: Callable[[Path, str], bool] | None = None,
 ) -> list[PublishItem]:
     """Resolve the selection into one ``PublishItem`` per NPC (refusal or ready to write).
@@ -568,6 +602,7 @@ def plan_publish(
     if source is not None and source not in SOURCES:
         raise PublishRefusal(f"--source must be one of {', '.join(SOURCES)}")
     log = read_publish_log(root, npc_range_dir.parent) if published_log is None else published_log
+    retired = read_retired(root) if retired is None else retired
     known = npc_compose.known_npcs(npc_range_dir)  # {stem: subject}
     by_name = {subject.casefold(): stem for stem, subject in known.items()}
     gm_exists = lambda stem: (npc_range_dir / npc_compose.GM_DIR / f"{stem}.md").is_file()  # noqa: E731
@@ -607,6 +642,9 @@ def plan_publish(
     for slug, (display, stem) in chosen.items():
         item = PublishItem(name=display, slug=slug, target=root / schema.NPCS_DIR / f"{slug}.md")
         items.append(item)
+        if slug in retired:
+            item.refusal = retired_refusal(slug, retired[slug])
+            continue
         if slug in collisions:
             item.refusal = f"slug collision: {', '.join(collisions[slug])} all map to '{slug}'"
             continue
@@ -707,9 +745,13 @@ def publication_receipt(item: PublishItem, stamp: str, outcome: str, reason: str
     return {**receipt, **extra}
 
 
-def prepare_member_publication(item: PublishItem, stamp: str) -> tuple[bytes, dict, bytes]:
-    """Render the already approved target, log entry and ordinary receipt."""
-    entry = publication_entry(item, stamp)
+def prepare_member_publication(item: PublishItem, stamp: str,
+                               previous: dict | None = None) -> tuple[bytes, dict, bytes]:
+    """Render the already approved target, log entry and ordinary receipt.
+
+    ``previous`` is the slug's existing log entry: a republish carries its ``supersedes`` lineage forward.
+    """
+    entry = publication_entry(item, stamp, supersedes=(previous or {}).get("supersedes"))
     digest = entry["published_sha256"]
     rendered = render_published(item.source, item.body, item.facts).encode()
     receipt = publication_receipt(
@@ -836,7 +878,7 @@ def publish(
             try:
                 text = render_published(it.source, it.body, it.facts)
                 stamp = clock().isoformat(timespec="seconds")
-                entry = publication_entry(it, stamp)
+                entry = publication_entry(it, stamp, supersedes=(log.get(it.slug) or {}).get("supersedes"))
                 intent_id = f"{it.slug}-{entry['published_sha256'][:12]}-{stamp}"
                 if (receipt_dir is not None and it.target.is_file()
                         and it.target.read_text(encoding="utf-8") == text
