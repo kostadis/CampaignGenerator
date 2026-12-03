@@ -58,7 +58,7 @@ const PLAN = {
   ],
 }
 
-function cardsMount() {
+function cardsMount(writeFailure?: { code: string; message: string; data: object }) {
   const calls: { url: string; body: any }[] = []
   vi.stubGlobal('fetch', vi.fn((url: string, init?: { method?: string; body?: string }) => {
     const body = init?.body ? JSON.parse(init.body) : undefined
@@ -67,6 +67,7 @@ function cardsMount() {
     if (String(url).endsWith('/cards/export')) return reply(200, { ok: true, code: 'REVIEW_CARDS_EXPORTED', message: 'packet p1: 3 cards (5 members) for review review-1',
       data: { packetId: 'p1', reviewId: 'review-1', cards: 3, members: 5, skippedSignoffs: [{ itemId: 'npc-s', npc: 'nug', code: 'REVIEW_STALE_CUSTODY', message: 'changed' }] } })
     if (String(url).endsWith('/cards/decide')) {
+      if (body.write && writeFailure) return reply(409, { ok: false, ...writeFailure })
       if (body.write) return reply(200, { ok: true, code: 'REVIEW_CARDS_SAVED', message: 'saved', data: { ...PLAN, saved: [{ request_id: 'cards-packet-6fd2ef8a7a07f677da29-e6cf', events: [{ event_id: 'decision-2d3e-0000', item_id: 'item-rec', decision_revision: 1 }] }] } })
       return reply(200, { ok: true, code: 'REVIEW_CARDS_PLAN', message: 'plan', data: PLAN })
     }
@@ -137,6 +138,24 @@ describe('ReviewLauncher card packet', () => {
     await flushPromises()
     expect(calls[1].body).toEqual({ decisions_path: 'decisions.json', reviewer: 'GM', write: true, plan_sha256: HASH })
     expect(wrapper.text()).toContain('saved')
+  })
+
+  it.each([
+    { code: 'REVIEW_CARDS_PLAN_CHANGED', message: 'Review changed. Preview and confirm again.', data: { ...PLAN, planSha256: 'updated-plan' }, detail: 'updated-plan' },
+    { code: 'AUTH_RECOVERY', message: 'Run summary_native authority recover tx-123', data: { transaction_id: 'tx-123' }, detail: 'tx-123' },
+  ])('requires another preview after $code', async ({ detail, ...failure }) => {
+    const { wrapper, calls, field, button } = cardsMount(failure)
+    await field('Review ID', 'review-1')
+    await field('Decisions file', 'decisions.json')
+    await button('Plan').trigger('click')
+    await flushPromises()
+    await button('Confirm and record').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain(failure.message)
+    expect(wrapper.text()).toContain(detail)
+    expect(button('Confirm and record').attributes('disabled')).toBeDefined()
+    expect(calls.filter(call => call.body.write)).toHaveLength(1)
+    expect(button('Plan').attributes('disabled')).toBeUndefined()
   })
 
   it('editing the path or reviewer resets confirm', async () => {

@@ -69,7 +69,9 @@ async function planCards(){
 }
 async function confirmCards(){
   if(!cardPlan.value) return
-  await request(`/${rid()}/cards/decide`,'POST',{decisions_path:decisionsPath.value,reviewer:reviewer.value,write:true,plan_sha256:cardPlan.value.planSha256})
+  const confirmedHash=cardPlan.value.planSha256
+  cardPlan.value=null
+  await request(`/${rid()}/cards/decide`,'POST',{decisions_path:decisionsPath.value,reviewer:reviewer.value,write:true,plan_sha256:confirmedHash})
 }
 const rid=()=>encodeURIComponent(reviewId.value.trim())
 async function recordDecision(){

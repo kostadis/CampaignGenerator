@@ -159,7 +159,7 @@ So "which decisions came from packet P" is a filter on `request_id`. `review his
 **Decision**:
 
 - **Dry run by default.** `cards decide` follows `carry`, `policy` and `noise decide` (XII): it is a dry run unless `--write`. It needs `--reviewer`, because the decisions file carries no reviewer (FR-005) and the store requires one.
-- **The plan hash.** The plan is a canonical document: per card and member, it gives the category and, for records, the exact decision dict including `expected_decision_revision`. Its `plan_sha256` is reported. The hash also covers the **reviewer** (T046): the reviewer is recorded on every decision, so a write under a different `--reviewer` than the one planned is `REVIEW_CARDS_PLAN_CHANGED`.
+- **The plan hash.** The plan is a canonical document: per card and member, it gives the category and, for records, the exact decision dict including `expected_decision_revision`. Its `plan_sha256` is reported. The hash binds the campaign, review, packet, generation and reviewer as well as the cards. A write under a different scope or reviewer returns `REVIEW_CARDS_PLAN_CHANGED` when the submitted packet itself is valid.
 - **`--write` requires `--plan-sha256`.** The flag is spelled as `review migrate` spells it. Decide rebuilds the plan, and refuses with `REVIEW_CARDS_PLAN_CHANGED` if the hash differs.
 
 So what is recorded is exactly what the GM saw (US1: "shows a plan … then records exactly that"). A concurrent CLI decision between plan and write cannot slip a different set through.

@@ -224,6 +224,8 @@ def _emit(args: argparse.Namespace, *, ok: bool, code: str, message: str, data=N
 
             for line in custody.refusal_text_lines(data):
                 print(line)
+        elif code == "AUTH_RECOVERY" and isinstance(data, dict) and data.get("recovery_command"):
+            print(f"Transaction {data['transaction_id']} ({data['state']})")
         elif code in _CARDS_TEXT_CODES and isinstance(data, dict):
             for line in _cards_text_lines(code, data, args):
                 print(line)

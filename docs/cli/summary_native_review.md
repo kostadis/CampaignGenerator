@@ -332,13 +332,9 @@ to record it: summary_native review cards decide npc-review-000000000000 --decis
 
 The default is a dry run (`REVIEW_CARDS_PLAN`). To record it, run the printed command: `--write`
 with the plan's hash. `--write` with no hash is `REVIEW_CARDS_PLAN_REQUIRED`. A hash that no
-longer matches the rebuilt plan is `REVIEW_CARDS_PLAN_CHANGED` (exit 5). The reviewer is part of the plan hash, so
-writing with a different `--reviewer` than the one you planned is also `REVIEW_CARDS_PLAN_CHANGED` and prints the new plan,
-so you can confirm that one instead:
-
-```text
-REVIEW_CARDS_PLAN_CHANGED: the plan differs from the one confirmed (the review changed after the dry run, or a different --reviewer was given); run the dry run again and confirm the new plan
-```
+longer matches the rebuilt plan is `REVIEW_CARDS_PLAN_CHANGED` (exit 5). The hash binds the
+campaign, review, packet, generation, reviewer, and displayed decisions. The refusal shows the
+current plan for explicit confirmation.
 
 Success is `REVIEW_CARDS_SAVED`:
 
@@ -392,9 +388,9 @@ export, naming the draft path), `REVIEW_CARDS_MEMBER_STALE` (the item itself mov
 `REVIEW_STALE_CUSTODY` (the spec 042 detail of what changed). Fix the cause, export, and mark
 that card again.
 
-A large file is saved in batches of 100. If a later batch fails after earlier ones committed,
-the code is the inner failure (for example `REVIEW_STALE_DECISION`) and `data` is
-`{recorded, not_recorded, cause}`. Re-run the same file: what was recorded is a noop.
+A single confirmation saves every eligible decision together. Receipts still group members by card and the configured batch size. If another session changes what you previewed, the command refuses the stale confirmation. Run the preview again and inspect it before confirming. A preview generated before this version also needs a fresh confirmation.
+
+If an interrupted save reports a pending transaction, run the recovery command shown in the message, then reopen the review. Recovery completes the confirmed save. If recovery reports unexpected bytes, preserve the files and inspect the reported conflict. If you lost the success response, preview the same decisions file again. Identical decisions show up as no-ops.
 
 ### Saving again: noop and supersede
 

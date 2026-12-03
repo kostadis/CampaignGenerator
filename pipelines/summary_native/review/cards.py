@@ -17,6 +17,7 @@ from typing import Any, Callable, Literal
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
+from pipelines.summary_native.authority_apply import authority_lock
 from pipelines.summary_native.review import custody, store
 from pipelines.summary_native.review.models import canonical_bytes
 
@@ -665,15 +666,19 @@ def _with_rejected_note(base: str, findings: list[dict]) -> str:
 def plan_decide(root: Path, review_id: str, decisions: CardDecisions, *, reviewer: str) -> dict:
     """Expand a decisions file from the STORED packet into a DecisionPlan (a dict, camelCase).  Writes nothing.
 
-    One snapshot read supplies items, events and custody.  ``reviewer`` is part of the plan hash, so a write
-    under a different reviewer than the one planned is ``REVIEW_CARDS_PLAN_CHANGED``.
+    One snapshot read supplies items, events and custody. The hash binds the plan to its campaign,
+    review, packet, generation and reviewer.
     """
+    root = Path(root).resolve()
+    snapshot = store.read_review_state(root, review_id, with_custody=True)
+    return _plan_decide_from_state(root, review_id, decisions, reviewer=reviewer, snapshot=snapshot)
+
+
+def _plan_decide_from_state(root: Path, review_id: str, decisions: CardDecisions, *, reviewer: str,
+                            snapshot: tuple) -> dict:
     from campaignlib.review_config import load_campaign_review_config
     from pipelines.summary_native.review import delegated
-    from pipelines.summary_native.review.store import read_review_state
 
-    root = Path(root).resolve()
-    snapshot = read_review_state(root, review_id, with_custody=True)
     manifest, live_items, events, _stale_ids, custody_gen = snapshot
     index = delegated.index_events(events)
     packet = load_packet(root, review_id, decisions.packet_id)
@@ -800,9 +805,10 @@ def plan_decide(root: Path, review_id: str, decisions: CardDecisions, *, reviewe
             for member in entry["members"]:
                 counts[member["category"]] += 1
         cards_out.append(entry)
-    plan_sha = hashlib.sha256(canonical_bytes({"cards": cards_out, "reviewer": reviewer})).hexdigest()
-    return {"reviewId": review_id, "packetId": packet.packet_id, "generation": packet.generation,
-            "reviewer": reviewer, "planSha256": plan_sha, "cards": cards_out, "counts": counts}
+    plan = {"reviewId": review_id, "packetId": packet.packet_id, "generation": packet.generation,
+            "reviewer": reviewer, "cards": cards_out}
+    plan_sha = hashlib.sha256(canonical_bytes({**plan, "campaignId": manifest.campaign_id})).hexdigest()
+    return {**plan, "planSha256": plan_sha, "counts": counts}
 
 
 def apply_decide(root: Path, review_id: str, decisions: CardDecisions, *, reviewer: str, plan_sha256: str) -> dict:
@@ -811,19 +817,20 @@ def apply_decide(root: Path, review_id: str, decisions: CardDecisions, *, review
     from pipelines.summary_native.review import delegated
 
     root = Path(root).resolve()
-    plan = plan_decide(root, review_id, decisions, reviewer=reviewer)
-    if plan["planSha256"] != plan_sha256:
-        raise _refuse("REVIEW_CARDS_PLAN_CHANGED",
-                      "the plan differs from the one confirmed (the review changed after the dry run, or a "
-                      "different --reviewer was given); run the dry run again and confirm the new plan", detail=plan)
-    groups = [[m["decision"] for m in card["members"] if m["category"] != "noop"]
-              for card in plan["cards"] if card["state"] == "applied"]
-    groups = [g for g in groups if g]
-    if not groups:
-        return {**plan, "saved": []}
-    cap = load_campaign_review_config(root).max_batch_decisions
-    batches = pack_batches(groups, cap)
-    saved = delegated.submit_decisions(
-        root, review_id, generation=plan["generation"], reviewer=reviewer,
-        decisions=[d for batch in batches for d in batch], prefix=f"cards-{plan['packetId']}", batches=batches)
+    with authority_lock(root, exclusive=True, create=False):
+        snapshot = store.read_review_state(root, review_id, _already_locked=True, with_custody=True)
+        plan = _plan_decide_from_state(root, review_id, decisions, reviewer=reviewer, snapshot=snapshot)
+        if plan["planSha256"] != plan_sha256:
+            raise _refuse("REVIEW_CARDS_PLAN_CHANGED",
+                          "the plan differs from the one confirmed; inspect the current campaign, review, packet, "
+                          "reviewer and decisions, then confirm the new plan", detail=plan)
+        groups = [[m["decision"] for m in card["members"] if m["category"] != "noop"]
+                  for card in plan["cards"] if card["state"] == "applied"]
+        cap = load_campaign_review_config(root).max_batch_decisions
+        requests = delegated.decision_requests(
+            pack_batches([group for group in groups if group], cap),
+            generation=plan["generation"], reviewer=reviewer, prefix=f"cards-{plan['packetId']}")
+        manifest, items, events, _, custody_generation = snapshot
+        saved = store.save_decision_groups_locked(
+            root, review_id, requests, snapshot=(manifest, custody_generation, items, events), plan_digest=plan_sha256)
     return {**plan, "saved": saved}

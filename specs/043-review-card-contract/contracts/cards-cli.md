@@ -31,7 +31,7 @@ It builds a packet from REVIEW's undecided items and stores it in the review (re
 | `--write` without `--plan-sha256` | `REVIEW_CARDS_PLAN_REQUIRED` | |
 | The hash differs from the rebuilt plan (the review changed, or `--reviewer` differs from the planned one: the reviewer is in the hash) | `REVIEW_CARDS_PLAN_CHANGED` (exit 5) | the new plan |
 | Nothing to record (all noop or unmarked) with `--write` | `REVIEW_CARDS_SAVED` with `saved: []` | idempotent re-apply (SC-003) |
-| A batch failed after earlier batches committed | the inner code (for example `REVIEW_STALE_DECISION`) | `{recorded, not_recorded, cause}` (R9) |
+| Interrupted after journal preparation | recovery required | transaction ID and recovery action; see the [confirmed card decisions contract](../../051-atomic-review-decisions/contracts/cards-decide.md) |
 
 Whole-file refusals record nothing (research R7):
 

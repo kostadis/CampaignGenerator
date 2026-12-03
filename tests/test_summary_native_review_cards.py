@@ -283,35 +283,54 @@ def test_us1_s4_discuss_records_defer_with_note(noise_cards):
     assert event["note"] == cards.card_note("mixed", "ask the GM")
 
 
-def test_us1_s5_partial_save_is_reported(noise_cards, monkeypatch):
+def test_us1_s5_late_validation_failure_writes_nothing(noise_cards, monkeypatch):
     root, _ = noise_cards
     (root / "config" / "review.yaml").write_text("max_batch_decisions: 2\n", encoding="utf-8")
     rc, env = _export(root, RID)
     packet = _load_packet(root, RID, env["data"]["packetId"])
     path = _decisions(root, packet, {"noise-class:label": ("approve", ""), "mixed": ("reject", "")})
     rc, plan = _decide_cmd(root, RID, path)
-    sha = plan["data"]["planSha256"]
-    real = delegated.save_decisions
-    calls = []
+    before = sha_tree(root / "docs")
+    real = delegated.decision_requests
 
-    def flaky(root_, review_, request, **kw):
-        calls.append(request["request_id"])
-        if len(calls) == 2:
-            raise ReviewStoreError("REVIEW_STALE_DECISION: injected", "REVIEW_STALE_DECISION")
-        return real(root_, review_, request, **kw)
+    def invalid_last_request(*args, **kwargs):
+        requests = real(*args, **kwargs)
+        assert len(requests) > 1
+        requests[-1]["decisions"][-1]["expected_decision_revision"] += 1
+        return requests
 
-    monkeypatch.setattr(delegated, "save_decisions", flaky)
-    rc, env = _decide_cmd(root, RID, path, "--write", "--plan-sha256", sha)
-    assert rc == 3 and env["code"] == "REVIEW_STALE_DECISION"
-    on_disk = sorted(e["item_id"] for e in _events(root, RID))
-    assert sorted(env["data"]["recorded"]) == on_disk and len(on_disk) == 2
-    assert sorted(env["data"]["recorded"] + env["data"]["not_recorded"]) == ["label-1", "label-2", "label-3", "mixed"]
-    monkeypatch.setattr(delegated, "save_decisions", real)
-    rc, plan2 = _decide_cmd(root, RID, path)
-    assert plan2["data"]["counts"]["noop"] == 2 and plan2["data"]["counts"]["record"] == 2
-    rc, done = _decide_cmd(root, RID, path, "--write", "--plan-sha256", plan2["data"]["planSha256"])
-    assert rc == 0
-    assert sorted(e["item_id"] for e in _events(root, RID)) == ["label-1", "label-2", "label-3", "mixed"]
+    monkeypatch.setattr(delegated, "decision_requests", invalid_last_request)
+    rc, env = _decide_cmd(root, RID, path, "--write", "--plan-sha256", plan["data"]["planSha256"])
+    assert rc == 3 and env["code"] == "REVIEW_STALE_DECISION", env
+    assert not _events(root, RID)
+    assert sha_tree(root / "docs") == before
+
+
+@pytest.mark.parametrize("count, sizes", [(99, [99]), (100, [100]), (101, [100, 1]), (120, [100, 20])])
+def test_confirm_oversized_card_returns_exact_group_receipts(campaign, count, sizes):
+    root, cid, summary_sha, _d, sources = campaign
+    items = [_noise_item(cid, f"label-{n:03}", "label", summary_sha=summary_sha) for n in range(count)]
+    _create(root, cid, RID, items, sources)
+    rc, env = _export(root, RID)
+    assert rc == 0, env
+    packet = _load_packet(root, RID, env["data"]["packetId"])
+    path = _decisions(root, packet, {"noise-class:label": ("approve", "")})
+    plan, (rc, saved) = _plan_then_write(root, RID, path)
+    assert rc == 0, saved
+    receipts = saved["data"]["saved"]
+    assert [len(group["events"]) for group in receipts] == sizes
+    expected_rows = [m["itemId"] for m in plan["data"]["cards"][0]["members"]]
+    assert [row["item_id"] for group in receipts for row in group["events"]] == expected_rows
+    persisted = {e["event_id"]: e for e in _events(root, RID)}
+    assert len(persisted) == count
+    for group in receipts:
+        receipt_path = root / "docs" / "reviews" / RID / "requests" / f"{group['request_id']}.json"
+        assert json.loads(receipt_path.read_bytes())["result"] == group
+        for row in group["events"]:
+            event = persisted[row["event_id"]]
+            assert event["request_id"] == group["request_id"]
+            assert event["item_id"] == row["item_id"]
+            assert event["decision_revision"] == row["decision_revision"] == 1
 
 
 def test_us1_write_requires_plan_sha(noise_cards):
@@ -325,6 +344,30 @@ def test_us1_write_requires_plan_sha(noise_cards):
     rc, env = _decide_cmd(root, RID, path, reviewer="  ")
     assert rc == 2 and env["code"] == "REVIEW_INVALID_BATCH"
     assert _tree(root, RID) == before
+
+
+def test_confirmation_digest_cannot_be_reused_for_another_review(campaign):
+    root, cid, summary_sha, _, sources = campaign
+    planned = []
+    for review_id in ("first-review", "second-review"):
+        item = _item(cid, review_id, "shared-finding", summary_sha=summary_sha)
+        _create(root, cid, review_id, [item], sources)
+        rc, packet_result = _export(root, review_id)
+        assert rc == 0, packet_result
+        packet = _load_packet(root, review_id, packet_result["data"]["packetId"])
+        path = _decisions(root, packet, {item.item_id: ("approve", "confirmed")}, name=f"{review_id}.json")
+        rc, preview = _decide_cmd(root, review_id, path)
+        assert rc == 0, preview
+        planned.append((path, preview["data"]))
+
+    _, first = planned[0]
+    second_path, second = planned[1]
+    assert first["cards"] == second["cards"]
+    before = sha_tree(root / "docs")
+    rc, refused = _decide_cmd(root, second["reviewId"], second_path, "--write", "--plan-sha256", first["planSha256"])
+    assert rc == 5 and refused["code"] == "REVIEW_CARDS_PLAN_CHANGED", refused
+    assert refused["data"] == second
+    assert sha_tree(root / "docs") == before
 
 
 def test_us1_plan_changed_refuses(noise_cards):
@@ -388,7 +431,7 @@ def test_signoff_body_is_exact_draft_even_when_previously_discussed(tmp_path):
     assert again["previousDiscussion"] == "Previously discussed by GM: check the quote"
 
 
-def test_us1_cards_aligned_batches(noise_cards, monkeypatch):
+def test_us1_cards_aligned_batches(noise_cards):
     # Pure packing: a card is never split unless it alone exceeds the cap.
     two = [[{"i": 1}, {"i": 2}], [{"i": 3}, {"i": 4}]]
     assert cards.pack_batches(two, 3) == [two[0], two[1]]
@@ -403,19 +446,11 @@ def test_us1_cards_aligned_batches(noise_cards, monkeypatch):
     packet = _load_packet(root, RID, env["data"]["packetId"])
     path = _decisions(root, packet, {"noise-class:label": ("approve", ""), "noise-class:idiom": ("approve", ""),
                                      "mixed": ("approve", "")})
-    real = delegated.save_decisions
-    sizes = []
-
-    def counting(root_, review_, request, **kw):
-        sizes.append([d["item_id"] for d in request["decisions"]])
-        return real(root_, review_, request, **kw)
-
-    monkeypatch.setattr(delegated, "save_decisions", counting)
     _plan, (rc, saved) = _plan_then_write(root, RID, path)
     assert rc == 0
-    assert sorted(len(s) for s in sizes) == [2, 3]
-    label = {"label-1", "label-2", "label-3"}
-    assert any(set(s) == label for s in sizes)  # the 3-member card was not split
+    groups = [[row["item_id"] for row in group["events"]] for group in saved["data"]["saved"]]
+    assert sorted(len(group) for group in groups) == [2, 3]
+    assert {"label-1", "label-2", "label-3"} in [set(group) for group in groups]
 
 
 def test_us1_load_packet_refusals(noise_cards):
@@ -518,6 +553,7 @@ def test_us2_s5_signoff_draft_changed_refuses_that_card_only(tmp_path):
     packet = _fx_packet(fx)
     sign_c, sign_d, find_b = fx.signoff("c").item_id, fx.signoff("d").item_id, fx.findings("b")[0].item_id
     path = _decisions(fx.root, packet, {sign_c: ("approve", ""), sign_d: ("approve", ""), find_b: ("approve", "")})
+    assert fx.decide([sign_d], note=cards.card_note(sign_d, ""))[0] == 0
     fx.touch(fx.draft("c"))
     rc, plan = _decide_cmd(fx.root, fx.review_id, path)
     assert rc == 0, plan
@@ -528,12 +564,14 @@ def test_us2_s5_signoff_draft_changed_refuses_that_card_only(tmp_path):
     assert refused["members"] == [{"itemId": sign_c, "category": "refused", "disposition": None,
                                    "previous": None, "decision": None}]
     assert cards_[sign_d]["state"] == "applied" and cards_[find_b]["state"] == "applied"
-    assert plan["data"]["counts"]["refused"] == 1 and plan["data"]["counts"]["record"] == 2
-    n_before = len(_events(fx.root, fx.review_id))
+    assert cards_[sign_d]["members"][0]["category"] == "noop"
+    assert plan["data"]["counts"] == {"refused": 1, "record": 1, "supersede": 0, "noop": 1, "unmarked": 3}
+    before = {e["event_id"] for e in _events(fx.root, fx.review_id)}
     rc, saved = _decide_cmd(fx.root, fx.review_id, path, "--write", "--plan-sha256", plan["data"]["planSha256"])
     assert rc == 0, saved
-    recorded = {e["item_id"] for e in _events(fx.root, fx.review_id)[n_before:]}
-    assert recorded == {sign_d, find_b}
+    recorded = {e["item_id"] for e in _events(fx.root, fx.review_id) if e["event_id"] not in before}
+    assert recorded == {find_b}
+    assert [[e["item_id"] for e in r["events"]] for r in saved["data"]["saved"]] == [[find_b]]
 
 
 def test_us2_s5_signoff_echo_missing_or_different_refused(tmp_path):
