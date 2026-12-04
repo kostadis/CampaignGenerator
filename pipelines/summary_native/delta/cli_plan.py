@@ -18,7 +18,7 @@ from .cli import DELTA_HANDLERS
 from .cli_result import emit, guarded
 from .errors import EXIT_OK, EXIT_REFUSAL, EXIT_USAGE, DeltaRefusal
 from .plan import (
-    DELTA_ROOT_REL, EMPTY_SELECTION_MESSAGE, PRODUCTS, ModelChoice, PlanModels, create_plan,
+    DELTA_ROOT_REL, EMPTY_SELECTION_MESSAGE, PRODUCTS, ManagedCoverageRequest, ModelChoice, PlanModels, create_plan,
     load_plan, plans_dir, save_plan,
 )
 
@@ -84,23 +84,59 @@ def _plan(args: argparse.Namespace) -> int:
     root = campaign_root(args)
     choice = resolve_model_choice(root, args.backend, args.model)
     ref = None
+    baseline = None
     if "grounding" in products:
         try:
-            ref = baseline_mod.bind(root).ref
+            baseline = baseline_mod.bind(root)
+            ref = baseline.ref
         except DeltaRefusal:
             ref = None  # `baseline status` reports why; a plan can still be recorded
+    coverage = None
+    if getattr(args, "managed_through", None) is not None:
+        if "grounding" not in products or not args.target_ref or args.managed_through < 0:
+            raise DeltaRefusal("--managed-through requires product grounding, a nonnegative chapter and --target-ref", EXIT_USAGE)
+        if ref is None:
+            raise DeltaRefusal("managed coverage requires an active managed generation", EXIT_REFUSAL)
+        try:
+            ranges = tuple(sorted({(root / item).resolve().relative_to(root.resolve()).as_posix()
+                                   for item in args.checked_range or ()}))
+        except ValueError as exc:
+            raise DeltaRefusal("checked ranges must stay within the campaign", EXIT_USAGE) from exc
+        coverage = ManagedCoverageRequest(through=args.managed_through, target_ref=args.target_ref,
+                                          checked_ranges=ranges)
+        if choice.backend == "codex-cli":
+            from types import SimpleNamespace
+
+            from campaignlib.api.client import resolve_cli_reasoning
+
+            try:
+                effort = resolve_cli_reasoning(SimpleNamespace(backend=choice.backend)).effective_effort
+            except ValueError as exc:
+                raise DeltaRefusal(str(exc), EXIT_USAGE) from exc
+            choice = choice.model_copy(update={"effort": effort})
+    elif getattr(args, "target_ref", None) or getattr(args, "checked_range", None):
+        raise DeltaRefusal("--target-ref and --checked-range require --managed-through", EXIT_USAGE)
     plan = create_plan(
         campaign_identity=campaign_identity(root), products=products,
         stopping_point=args.stop or DEFAULT_STOP,
         source_paths=[Path(s).absolute() for s in args.source], campaign_root=root,
-        models=PlanModels(generation=choice, consistency=choice), grounding_baseline_ref=ref)
+        models=PlanModels(generation=choice, consistency=choice), grounding_baseline_ref=ref,
+        managed_coverage=coverage)
     path = save_plan(plan, plans_dir(root))
     record = {"plan_id": plan.plan_id, "revision": plan.revision, "path": str(path),
               "products": list(plan.products), "stopping_point": plan.stopping_point.value,
               "sources": [{**s.model_dump(), "path": Path(s.path).relative_to(root).as_posix()} for s in plan.sources],
               "grounding_baseline_ref": plan.grounding_baseline_ref,
               "call_counts": {"model": 0}}
-    return emit(args, record, f"plan {plan.plan_id} saved: {path}")
+    summary = f"plan {plan.plan_id} saved: {path}"
+    if coverage is not None:
+        from . import managed_grounding
+
+        preflight = managed_grounding.evaluate(root, plan, baseline)
+        managed_grounding.save_preflight(root, plan.plan_id, preflight.report)
+        record["managed_preflight"] = preflight.report
+        summary += "\n" + managed_grounding.describe(preflight.report)
+    return emit(args, record, summary)
 
 
 @guarded

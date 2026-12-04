@@ -691,3 +691,10 @@ The third simulacrum guarded the vault and said “Wait for the fourth bell.” 
     assert ordinal.text.endswith("bell.” [ch 002 / 002.01]")
     assert (cardinal.line, cardinal.position, cardinal.tokens) == (3, 1, ("7",))
     assert cardinal.text.startswith("Jimjar carried")
+
+
+def test_orphaned_attribution_is_a_hard_quote_failure():
+    draft = CLEAN.replace("## Notable Quotes\n", "## Notable Quotes\n\n— Jimjar [ch 002 / moment]\n")
+    result = check(draft)
+    assert result.verdict == "fail"
+    assert any(f.code == npc_verify.PLACEHOLDER and "no preceding quote" in f.detail for f in result.failures)

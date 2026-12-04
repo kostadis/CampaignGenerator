@@ -211,6 +211,33 @@ def _record_and_dependencies(root: Path, draft: Path, state_dir: Path) -> tuple[
     return record, tuple(sorted(dependencies.values(), key=lambda item: item.path))
 
 
+def _check_managed_members(root: Path, drafts: Path, retained, timeline, references, since: int, until: int) -> None:
+    from pipelines.summary_native.delta.errors import DeltaRefusal
+    from pipelines.summary_native.delta.lineage import DeltaLineageRecord
+    from pipelines.summary_native.delta.managed_grounding import require_target_commit
+
+    identities = {Path(item.path).relative_to(drafts.relative_to(root)).as_posix(): item.sha256
+                  for item in (timeline, *references)}
+    checked = set()
+    for record in retained:
+        if record.sha256 in checked:
+            continue
+        checked.add(record.sha256)
+        payload = json.loads((root / record.path).read_bytes())
+        if payload.get("kind") != "delta" or payload.get("managed") is None:
+            continue
+        lineage = DeltaLineageRecord.model_validate(payload)
+        managed = lineage.managed
+        expected = {member.name: member.sha256 for member in lineage.members
+                    if member.name == schema.TIMELINE_FILE or member.name.startswith("reference/")}
+        if identities != expected or (since, until) != (managed.since, managed.through):
+            raise PromotionPathError("staged timeline, references or range differ from the managed delta check")
+        try:
+            require_target_commit(root, managed)
+        except DeltaRefusal as exc:
+            raise PromotionPathError(exc.message) from exc
+
+
 def build_bundle_selection(
     campaign_dir: Path,
     *,
@@ -248,6 +275,7 @@ def build_bundle_selection(
             dependencies[item.path] = item
     timeline = _identity(root, drafts / schema.TIMELINE_FILE)
     references = _tree(root, drafts / "reference")
+    _check_managed_members(root, drafts, retained, timeline, references, since, until)
     config = _identity(root, config_path or (root / "config/config.yaml"))
     aliases = tuple(
         _path_identity(root, relative)

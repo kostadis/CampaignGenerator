@@ -450,19 +450,26 @@ class DeltaDraftSpec:
 
 
 def _blocks(section_raw: str, per_bullet: bool) -> list[str]:
-    lines = section_raw.splitlines()[1:]
     blocks: list[list[str]] = []
-    prev_blank = True
-    for ln in lines:
-        if not ln.strip():
-            prev_blank = True
+    blank_lines: list[str] = []
+    for line in section_raw.splitlines()[1:]:
+        if not line.strip():
+            blank_lines.append(line)
             continue
-        if prev_blank or (per_bullet and ln.startswith("- ")):
-            blocks.append([ln])
+        # A plain attribution belongs to the preceding blockquote even when Markdown
+        # separates the two with blank lines. Keep those bytes inside the same candidate.
+        attribution = (
+            not per_bullet and blocks and blocks[-1][-1].lstrip().startswith(">")
+            and npc_check.is_quote_attribution_line(line)
+        )
+        if attribution:
+            blocks[-1].extend([*blank_lines, line])
+        elif not blocks or blank_lines or (per_bullet and line.startswith("- ")):
+            blocks.append([line])
         else:
-            blocks[-1].append(ln)
-        prev_blank = False
-    return ["\n".join(b) for b in blocks]
+            blocks[-1].append(line)
+        blank_lines.clear()
+    return ["\n".join(block) for block in blocks]
 
 
 def _is_new_block(block: str, horizon: int, prior_text: str) -> bool:
@@ -774,14 +781,18 @@ def review_dependencies_digest(graph: DependencyGraph, stem: str) -> str:
 
 
 def refresh_review_dependencies(graph: DependencyGraph, stems: Iterable[str],
-                                current: dict[DepNode, str]) -> list[str]:
-    """Rebind manual inputs and rules without adopting changed draft or evidence bytes."""
+                                current: dict[DepNode, str], *, verified_drafts: set[str] | None = None) -> list[str]:
+    """Rebind authored inputs and rules, plus any exact draft verified for this handoff."""
+    verified_drafts = verified_drafts or set()
     refreshed = []
     for stem in stems:
         dependencies = graph.dependencies(stem)
         for node in tuple(dependencies):
             digest = current.get(node)
-            if node.kind in {"composition", "rule", "identity_ruling"} and digest is not None and digest != dependencies[node]:
+            reviewed = node.kind in {"composition", "rule", "identity_ruling"} or (
+                node.kind == "draft" and stem in verified_drafts
+            )
+            if reviewed and digest is not None and digest != dependencies[node]:
                 graph.add(stem, node, digest)
         if dependencies != graph.dependencies(stem):
             refreshed.append(stem)

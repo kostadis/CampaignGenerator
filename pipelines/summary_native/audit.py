@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sys
 import time
 from dataclasses import dataclass
@@ -83,6 +84,7 @@ class _Plan:
     candidates: list  # notes.Chapter, in chapter order
     user: str
     key: str
+    preferred_chapters: list[int]
 
 
 @dataclass
@@ -124,15 +126,27 @@ def _judge_one(client, plan: _Plan, system: str, args, run_dir: Path, endpoint: 
     return _Outcome("judged", secs, endpoint, raw, verdict)
 
 
-def _previous(range_dir: Path) -> dict[str, dict]:
-    """``{cache key: verdict record}`` from the last ``audit.json`` (judged items only)."""
+def _previous(range_dir: Path) -> dict:
+    """Read the last report's verdicts and source snapshot, including older reports."""
     try:
         data = json.loads((freshness.audit_dir(range_dir) / AUDIT_FILE).read_text(encoding="utf-8"))
-        records = data["verdicts"]
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError):
         return {}
-    return {r["cache_key"]: r for r in records
-            if isinstance(r, dict) and r.get("cache_key") and r.get("answer") is not None}
+    return data if isinstance(data, dict) else {}
+
+
+def _previous_window(range_dir: Path, since: int, until: int) -> dict:
+    """Find the latest shorter audited window when this range first extends it."""
+    earlier = []
+    for sibling in range_dir.parent.glob("ch*-*"):
+        match = re.fullmatch(r"ch(\d+)-(\d+)", sibling.name)
+        if match and int(match[1]) == since and since <= int(match[2]) < until:
+            earlier.append((int(match[2]), sibling))
+    for _, sibling in sorted(earlier, reverse=True):
+        report = _previous(sibling)
+        if report.get("chapter_sha256"):
+            return report
+    return {}
 
 
 def _refuse(msg: str) -> int:
@@ -205,16 +219,30 @@ def run_audit(
         return _refuse("the track files hold no items (lines starting with `- `)")
     wordlist, _ = npc_forms.load_wordlist()
 
+    previous_report = _previous(range_dir)
+    previous_rows = [row for row in previous_report.get("verdicts") or [] if isinstance(row, dict)]
+    prior_window = previous_report or _previous_window(range_dir, since, until)
+    previous_items = {(row.get("file"), row.get("text")): row
+                      for row in prior_window.get("verdicts") or [] if isinstance(row, dict)}
+    hashes = {str(n): hashlib.sha256(chapter.text.encode("utf-8")).hexdigest()
+              for n, chapter in by_number.items()}
+    old_hashes = prior_window.get("chapter_sha256")
+    changed = ({int(n) for n, digest in hashes.items() if old_hashes.get(n) != digest}
+               if isinstance(old_hashes, dict) else set())
     chapter_index = audit_select.ChapterIndex(by_number.values(), forms, wordlist)
     system = load_system()
     plans: list[_Plan] = []
     for it in items:
-        nums = chapter_index.candidates(it.text, candidates_n)
+        prior = previous_items.get((it.file, it.text), {})
+        preferred = set(prior.get("preferred_chapters") or [])
+        if changed and prior.get("verdict") == audit_select.NOT_FOUND:
+            preferred = changed
+        nums = chapter_index.candidates(it.text, candidates_n, preferred=preferred)
         cands = [by_number[n] for n in nums]
         user = build_user(it, cands) if cands else ""
         key = cache_key(system=system, user=user or it.text, backend=backend, model=args.model,
                         max_tokens=args.max_tokens)
-        plans.append(_Plan(it, cands, user, key))
+        plans.append(_Plan(it, cands, user, key, sorted(preferred.intersection(nums))))
 
     started = now()
     run_dir = runs.new_run_dir(Path(range_dir) / schema.STATE_DIR / "runs", runs.run_stamp(started))
@@ -232,6 +260,7 @@ def run_audit(
         "step": "audit",
         "run_id": run_dir.name,
         "range": {"since": since, "until": until},
+        "chapter_sha256": hashes,
         "backend": backend,
         "model": args.model,
         "max_tokens": args.max_tokens,
@@ -287,7 +316,9 @@ def run_audit(
         record["finished"] = now().isoformat(timespec="seconds")
         atomic_write_record(run_dir / "record.json", record)
 
-    previous = {} if args.force else _previous(range_dir)
+    previous = {} if args.force else {
+        row["cache_key"]: row for row in previous_rows if row.get("cache_key") and row.get("answer") is not None
+    }
     outcomes: dict[str, _Outcome] = {}
     todo: list[_Plan] = []
     for p in plans:
@@ -394,7 +425,7 @@ def _finish(range_dir, plans, outcomes, args, backend, candidates_n, track_facts
         else:
             v = audit_select.Verdict(audit_select.NOT_JUDGED).to_dict()
         row = {"id": p.item.id, "file": p.item.file, "text": p.item.text, "candidates": nums,
-               "cache_key": p.key, **v}
+               "preferred_chapters": p.preferred_chapters, "cache_key": p.key, **v}
         if o.answer is not None:
             row["answer"] = o.answer
         verdicts.append(row)
@@ -405,7 +436,7 @@ def _finish(range_dir, plans, outcomes, args, backend, candidates_n, track_facts
         rec_items.append(rec)
     record["items"] = rec_items
     data = {"kind": "audit", "schema": 1, "range": record["range"], "counts": audit_select.counts_of(verdicts),
-            "verdicts": verdicts}
+            "chapter_sha256": record["chapter_sha256"], "verdicts": verdicts}
     if write:
         ad = freshness.audit_dir(range_dir)
         ad.mkdir(parents=True, exist_ok=True)

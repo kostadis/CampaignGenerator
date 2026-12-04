@@ -220,6 +220,62 @@ def _chain_coverage(campaign_dir: Path, manifest: GenerationManifest, seen: tupl
     return manifest.selected_range.until
 
 
+def _retained_delta_managed(campaign_dir: Path, manifest: GenerationManifest) -> dict | None:
+    generation_dir = (campaign_dir / manifest.published_path).parent
+    for record in manifest.retained_records:
+        path = generation_dir / record.retained_path
+        try:
+            data = path.read_bytes()
+            record_data = json.loads(data)
+        except (OSError, ValueError):
+            continue
+        if isinstance(record_data, dict) and record_data.get("kind") == "delta" and record_data.get("managed") is not None:
+            if _sha(data) != record.sha256:
+                raise DeltaRefusal(f"retained managed delta lineage changed: {record.retained_path}", EXIT_STALE)
+            return record_data["managed"]
+    return None
+
+
+def managed_coverage_start(campaign_dir: Path, manifest: GenerationManifest,
+                           seen: frozenset[str] = frozenset()) -> int | None:
+    if manifest.generation_id in seen:
+        raise DeltaRefusal("the delta baseline chain loops", EXIT_STALE)
+    managed = _retained_delta_managed(campaign_dir, manifest)
+    if managed is not None:
+        return managed["since"]
+    own = manifest.selected_range.since if manifest.selected_range else None
+    parent = _delta_parent(campaign_dir, manifest)
+    if parent is None:
+        return own
+    inherited = managed_coverage_start(campaign_dir, parent, seen | {manifest.generation_id})
+    return min((start for start in (own, inherited) if start is not None), default=None)
+
+
+def managed_member_coverage(campaign_dir: Path, manifest: GenerationManifest,
+                            seen: frozenset[str] = frozenset()) -> dict[str, int | None]:
+    if manifest.generation_id in seen:
+        raise DeltaRefusal("the delta baseline chain loops", EXIT_STALE)
+    managed = _retained_delta_managed(campaign_dir, manifest)
+    through = managed["through"] if managed else manifest.selected_range.until if manifest.selected_range else None
+    names = (*DOCUMENT_NAMES, "timeline", "reference_tree", "reading_contract_records")
+    coverage = dict.fromkeys(names, through)
+    if managed:
+        return coverage
+    parent = _delta_parent(campaign_dir, manifest)
+    if parent is None:
+        if through is None:
+            coverage = dict.fromkeys(names, max(_custody_rows(campaign_dir, manifest), default=None))
+        return coverage
+    inherited = managed_member_coverage(campaign_dir, parent, seen | {manifest.generation_id})
+    for name in ("timeline", "reference_tree"):
+        is_member = ((lambda path: path == TIMELINE_NAME) if name == "timeline"
+                     else lambda path: path.startswith("reference/"))
+        previous = {m.path: m.sha256 for m in parent.members if is_member(m.path)}
+        current = {m.path: m.sha256 for m in manifest.members if is_member(m.path)}
+        coverage[name] = inherited[name] if previous == current else None
+    return coverage
+
+
 def _members(manifest: GenerationManifest, published: Path, campaign_dir: Path | None = None) -> list[MemberBinding]:
     through = manifest.selected_range.until if manifest.selected_range else None
     why = [] if through is not None else [
@@ -231,17 +287,28 @@ def _members(manifest: GenerationManifest, published: Path, campaign_dir: Path |
             if before is None or before < manifest.selected_range.since - 1:
                 why = [f"coverage before chapter {manifest.selected_range.since} is not recorded by the "
                        f"baseline generation {parent.generation_id}; this delta's range is the only coverage claimed"]
+    managed = _retained_delta_managed(campaign_dir, manifest) if campaign_dir is not None else None
+    if managed is not None:
+        through, why = managed["through"], []
+    coverage = (managed_member_coverage(campaign_dir, manifest) if campaign_dir is not None
+                else {"timeline": through, "reference_tree": through})
     by_path = {m.path: m for m in manifest.members}
     timeline = by_path.get(TIMELINE_NAME)
     refs = sorted((m.path, m.sha256) for m in manifest.members if m.path.startswith("reference/"))
     records = sorted((r.retained_path, r.sha256) for r in manifest.retained_records)
+    def member_gaps(member: str) -> list[str]:
+        horizon = coverage[member]
+        if through is not None and horizon is not None and horizon < through:
+            return [f"member was carried forward from coverage through chapter {horizon}"]
+        return list(why)
+
     return [
         MemberBinding(name="timeline", sha256=timeline.sha256 if timeline else None,
-                      coverage_through=through if timeline else None,
-                      gaps=list(why) if timeline else ["no timeline member in the generation"]),
+                      coverage_through=coverage["timeline"] if timeline else None,
+                      gaps=member_gaps("timeline") if timeline else ["no timeline member in the generation"]),
         MemberBinding(name="reference_tree", sha256=canonical_digest(refs) if refs else None,
-                      coverage_through=through if refs else None,
-                      gaps=list(why) if refs else ["no reference tree in the generation"]),
+                      coverage_through=coverage["reference_tree"] if refs else None,
+                      gaps=member_gaps("reference_tree") if refs else ["no reference tree in the generation"]),
         MemberBinding(name="reading_contract_records",
                       sha256=canonical_digest(records) if records else None,
                       coverage_through=through if records else None,
@@ -437,10 +504,14 @@ def _custody_rows_pinned_by(campaign_dir: Path, manifest: GenerationManifest,
     gid = manifest.generation_id
     rows: dict[int, tuple[str, str, str]] = (
         _custody_rows_pinned_by(campaign_dir, parent, (*seen, manifest.generation_id)) if parent is not None else {})
+    managed = _retained_delta_managed(campaign_dir, manifest)
+    if managed is not None:
+        return {item["chapter"]: (item["path"], item["sha256"], gid) for item in managed["sources"]}
+    external = {}
     for dep in manifest.external_dependencies:
         m = _CHAPTER_FILE.match(Path(dep.path).name)
         if m:
-            rows[int(m.group(1))] = (dep.path, dep.sha256, gid)
+            external[int(m.group(1))] = (dep.path, dep.sha256, gid)
     out_root = since = until = None
     if manifest.selected_range is not None:
         out_root, since, until = (manifest.selected_range.out_root, manifest.selected_range.since,
@@ -464,7 +535,7 @@ def _custody_rows_pinned_by(campaign_dir: Path, manifest: GenerationManifest,
             if isinstance(item, dict) and isinstance(item.get("chapter"), int) \
                     and isinstance(item.get("path"), str) and isinstance(item.get("sha256"), str):
                 rows[item["chapter"]] = (item["path"], item["sha256"], gid)
-    return rows
+    return rows | external
 
 
 def custody_resolver(baseline: GroundingBaseline, campaign_dir: Path | str):

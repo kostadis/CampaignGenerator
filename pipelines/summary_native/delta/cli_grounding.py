@@ -13,6 +13,7 @@ from pathlib import Path
 
 from .client import client_options
 from . import baseline as baseline_mod, grounding_candidates, grounding_check, grounding_edits, rebase as rebase_mod
+from . import managed_grounding
 from .cli import DELTA_HANDLERS
 from .cli_plan import campaign_root, emit, guarded, load_plan_arg
 from .errors import EXIT_OK, EXIT_REFUSAL, EXIT_STALE, EXIT_USAGE, DeltaRefusal
@@ -43,6 +44,55 @@ def _source_texts(plan: DeltaPlan) -> dict[str, str]:
 def _choice(args: argparse.Namespace, plan: DeltaPlan, which: str) -> tuple[str | None, str]:
     chosen = getattr(plan.models, which)
     return (args.backend or chosen.backend), (args.model or chosen.model)
+
+
+@guarded
+def _grounding_preflight(args: argparse.Namespace) -> int:
+    root = campaign_root(args)
+    plan, baseline = _bound(args, root)
+    if plan is None:
+        raise DeltaRefusal("--plan ID is required", EXIT_USAGE)
+    report = managed_grounding.evaluate(root, plan, baseline).report
+    managed_grounding.save_preflight(root, plan.plan_id, report)
+    return emit(args, report, managed_grounding.describe(report),
+                exit_code=EXIT_OK if report["ready"] else EXIT_REFUSAL)
+
+
+def _effort_option(backend: str) -> str:
+    return "codex_reasoning_effort" if backend == "codex-cli" else "claude_code_effort"
+
+
+def _client_options(args, plan, choice: str) -> dict:
+    options = client_options(args)
+    model = getattr(plan.models, choice)
+    if plan.managed_coverage is not None and model.effort is not None:
+        options[_effort_option(model.backend)] = model.effort
+    return options
+
+
+def _managed_preflight(args: argparse.Namespace, root: Path, plan, baseline, choice: str):
+    if plan.managed_coverage is None:
+        return None
+    selected = getattr(plan.models, choice)
+    if any(value is not None and value != pinned for value, pinned in (
+        (getattr(args, "backend", None), selected.backend), (getattr(args, "model", None), selected.model),
+        (getattr(args, _effort_option(selected.backend), None), selected.effort),
+    )):
+        raise DeltaRefusal("managed model settings differ from the plan; create a new managed plan", EXIT_USAGE)
+    if selected.backend == "codex-cli" and selected.effort is None:
+        from types import SimpleNamespace
+
+        from campaignlib.api.client import resolve_cli_reasoning
+
+        try:
+            intent = resolve_cli_reasoning(SimpleNamespace(backend=selected.backend))
+        except ValueError as exc:
+            raise DeltaRefusal(str(exc), EXIT_USAGE) from exc
+        if intent.effective_effort is not None:
+            raise DeltaRefusal("managed Codex effort differs from the plan; create a new managed plan", EXIT_USAGE)
+    preflight = managed_grounding.evaluate(root, plan, baseline)
+    managed_grounding.save_preflight(root, plan.plan_id, preflight.report)
+    return preflight
 
 
 @guarded
@@ -77,17 +127,23 @@ def _grounding_propose(args: argparse.Namespace) -> int:
     root = campaign_root(args)
     plan = load_plan_arg(args, root)
     _plan, baseline = _bound(args, root)
+    preflight = _managed_preflight(args, root, plan, baseline, "generation")
+    if preflight is not None and preflight.coverage is None:
+        return emit(args, preflight.report, "managed grounding preflight is blocked; see `delta grounding preflight`",
+                    exit_code=EXIT_REFUSAL)
     docs = baseline_docs_for(root, baseline)
     backend, model = _choice(args, plan, "generation")
     proposal_set = grounding_edits.propose_edits(
         docs, _source_texts(plan), plan_id=plan.plan_id, baseline_ref=baseline.ref,
-        backend=backend, model=model, client_options=client_options(args))
+        backend=backend, model=model, client_options=_client_options(args, plan, "generation"))
     saved = grounding_edits.save_proposals(root, proposal_set)
     record = {"plan_id": plan.plan_id, "revision": saved.revision, "status": "draft",
               "proposals": [p.model_dump() for p in saved.proposals],
               "rejected": [r.model_dump() for r in saved.rejected],
               "empty_justification": saved.empty_justification,
               "call_counts": {"model": 1}, "applied": 0}
+    if preflight is not None:
+        record["managed_preflight"] = preflight.report
     return emit(args, record, f"{len(saved.proposals)} draft proposal(s), {len(saved.rejected)} rejected; "
                 "none applied. Decide each with `delta grounding decide`.")
 
@@ -121,6 +177,10 @@ def _grounding_check(args: argparse.Namespace) -> int:
     root = campaign_root(args)
     plan = load_plan_arg(args, root)
     _plan, baseline = _bound(args, root)
+    preflight = _managed_preflight(args, root, plan, baseline, "consistency")
+    if preflight is not None and preflight.coverage is None:
+        return emit(args, preflight.report, "managed grounding preflight is blocked; see `delta grounding preflight`",
+                    exit_code=EXIT_REFUSAL)
     docs = baseline_docs_for(root, baseline)
     rebase_block = None
     if plan.kind == "rebase":
@@ -137,31 +197,42 @@ def _grounding_check(args: argparse.Namespace) -> int:
         texts = _source_texts(plan)
         new_targets = grounding_check.new_targets_for_sources(
             {s.chapter: texts[s.path] for s in plan.sources})
+        if preflight is not None:
+            selected_chapters = {source.chapter for source in plan.sources}
+            new_targets |= {(source.chapter, target) for source in preflight.coverage.sources
+                            if source.chapter in selected_chapters for target in source.targets}
     custody = baseline_mod.custody_resolver(baseline, root)
     if plan.kind == "rebase":
         custody = rebase_mod.rejected_custody_resolver(rebase_mod.load_state(root, plan.plan_id), custody, kept)
+    prose_edits = candidate
+    if preflight is not None:
+        candidate = managed_grounding.refresh_prose_pointers(candidate, preflight)
     report = grounding_check.check_documents(docs, candidate, new_targets=new_targets, custody=custody)
     calls = 0
-    if plan.kind != "rebase" and any(candidate[k] != docs[k] for k in candidate):
+    if plan.kind != "rebase" and any(prose_edits[k] != docs[k] for k in prose_edits):
         backend, model = _choice(args, plan, "consistency")
         report.findings += grounding_check.propose_consistency_findings(
-            docs, candidate, texts, backend=backend, model=model, client_options=client_options(args))
+            docs, prose_edits, texts, backend=backend, model=model, client_options=_client_options(args, plan, "consistency"))
         calls = 1
+    generated = preflight.outputs if preflight is not None else {}
     saved = grounding_check.save_check_report(
         root, plan.plan_id, report,
-        candidate_sha256={k: hashlib.sha256(v).hexdigest() for k, v in candidate.items()}, model_calls=calls)
+        candidate_sha256={k: hashlib.sha256(v).hexdigest() for k, v in (candidate | generated).items()}, model_calls=calls)
     saved["call_counts"] = {"model": calls}
     lineage = grounding_candidates.materialize(
         root, plan.plan_id, baseline, candidate,
         check_path=Path(saved["path"]).relative_to(root).as_posix(), check_passed=report.passed,
-        rebase=rebase_block)
+        rebase=rebase_block, managed=preflight.coverage if preflight else None, generated=generated)
     saved["lineage"] = {m.name: m.mode for m in lineage.members}
-    saved["candidates"] = sorted(candidate)
+    saved["candidates"] = sorted(candidate | generated)
+    if preflight is not None:
+        saved["managed_preflight"] = preflight.report
     return emit(args, saved, f"check {'passed' if report.passed else 'BLOCKED'}: "
                 + "; ".join(f"{f.code} {f.document}:{f.line} {f.detail}" for f in report.findings),
                 exit_code=EXIT_OK if report.passed else EXIT_REFUSAL)
 
 
+DELTA_HANDLERS["grounding preflight"] = _grounding_preflight
 DELTA_HANDLERS["baseline status"] = _baseline_status
 DELTA_HANDLERS["baseline adopt"] = _baseline_adopt
 DELTA_HANDLERS["grounding propose"] = _grounding_propose

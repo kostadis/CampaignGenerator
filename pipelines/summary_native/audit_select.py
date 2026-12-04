@@ -113,6 +113,16 @@ _QUERY_STOP = frozenset("""
     such take than that the their them then there these they this those through too under
     until upon use very want was were what when where which while who will with would you your
 """.split())
+_SCENE_TITLE = re.compile(r"^### \d{3}\.\d{2}\b")
+_EVENT_FORMS = {
+    "arrive": ("arrival", "arrivals", "arrives", "arrived", "arriving", "reach", "reaches", "reached", "reaching"),
+    "attack": ("attacks", "attacked", "attacking"),
+    "defeat": ("defeats", "defeated", "defeating"),
+    "enter": ("entered", "entering", "enters", "entry"),
+    "escape": ("escaped", "escapes", "escaping"),
+    "rescue": ("rescued", "rescues", "rescuing"),
+}
+_EVENTS = {form: event for event, forms in _EVENT_FORMS.items() for form in (event, *forms)}
 # Ignore apostrophes at the end of plural possessives and split hyphenated words into phrases.
 _SEARCH_WORD_RE = re.compile(r"[^\W\d_]+(?:['’][^\W\d_]+)*")
 
@@ -138,6 +148,7 @@ class _ChapterTerms:
     counts: Counter[tuple[str, ...]]
     text: str
     headings: str
+    scenes: list[tuple[str, ...]]
 
 
 class ChapterIndex:
@@ -161,6 +172,7 @@ class ChapterIndex:
             passages = []
             normalized_lines = []
             headings = []
+            scenes = []
             for line in chapter.text.splitlines():
                 raw_words = _search_words(line)
                 if not raw_words:
@@ -170,16 +182,20 @@ class ChapterIndex:
                 if line.startswith(("# ", "### ")):
                     headings.append(normalized)
                 words = tuple(_singular(word, wordlist) for word in raw_words)
+                if _SCENE_TITLE.match(line):
+                    scenes.append(words)
                 counts.update((word,) for word in words)
                 counts.update(zip(words, words[1:]))
                 passages.append(set(words))
             self.frequency.update(counts.keys())
             self.chapters.append(
-                _ChapterTerms(chapter.number, passages, counts, "\n".join(normalized_lines), "\n".join(headings))
+                _ChapterTerms(chapter.number, passages, counts, "\n".join(normalized_lines),
+                              "\n".join(headings), scenes)
             )
 
-    def rank(self, item: str) -> list[tuple[int, float]]:
-        """Return the strongest lexical evidence first, breaking ties by earlier chapter."""
+    def rank(self, item: str, *, preferred: Iterable[int] = ()) -> list[tuple[int, float]]:
+        """Rank scene evidence first, then admit one relevant chapter from the preferred set."""
+        # Module milestone numbers are claim text. They do not select campaign chapters.
         raw_words = _search_words(item)
         words = tuple(_singular(word, self.wordlist) for word in raw_words)
         terms = {word for word in words if len(word) >= MIN_TOKEN_LETTERS and word not in _QUERY_STOP}
@@ -215,7 +231,10 @@ class ChapterIndex:
                 ]
                 name_hits.append((hits, title_hits, self._rarity(sum(bool(hit) for hit in hits))))
 
-        scores: dict[int, float] = {}
+        query_events = {_EVENTS[word] for word in words if word in _EVENTS}
+        scores = {}
+        scene_strength = {}
+        preferred = set(preferred)
         for index, ch in enumerate(self.chapters):
             # Named scene/location headings indicate focus; stray references in the body
             # are weaker even when they recur in a chapter's recap and evidence bullets.
@@ -225,14 +244,32 @@ class ChapterIndex:
                 for hits, title_hits, weight in name_hits if hits[index]
             )
             together = max((len(terms & passage) for passage in ch.passages), default=0)
-            if not (names or any(ch.counts[word,] for word in anchors)
+            scene_rank = 0
+            for scene in ch.scenes:
+                scene_events = {_EVENTS[word] for word in scene if word in _EVENTS}
+                if query_events & scene_events and any(word in terms and word not in _EVENTS for word in scene):
+                    scene_rank = 2
+                    break
+                if not query_events and phrases.intersection(zip(scene, scene[1:])):
+                    scene_rank = 1
+            if not (scene_rank or names or any(ch.counts[word,] for word in anchors)
                     or any(ch.counts[phrase] for phrase in phrases) or together >= 2):
                 continue
             score = names + sum(weight * self._strength(ch.counts[key])
                                 for key, weight in sorted(weights.items()) if ch.counts[key])
             score += max(0, together - 1)
-            scores[ch.number] = max(scores.get(ch.number, 0), score)
-        return sorted(scores.items(), key=lambda result: (-result[1], result[0]))
+            scores[ch.number] = score
+            scene_strength[ch.number] = scene_rank
+        ranked = sorted(scores, key=lambda number: (-scene_strength[number], -scores[number], number))
+        updated = next((number for number in ranked if number in preferred), None)
+        if updated is not None:
+            ranked.remove(updated)
+            first_in_tier = next(
+                (i for i, number in enumerate(ranked) if scene_strength[number] <= scene_strength[updated]),
+                len(ranked),
+            )
+            ranked.insert(first_in_tier, updated)
+        return [(number, scores[number]) for number in ranked]
 
     def _rarity(self, frequency: int) -> float:
         return 1 + math.log((1 + len(self.chapters)) / (1 + frequency))
@@ -241,9 +278,10 @@ class ChapterIndex:
     def _strength(count: int) -> float:
         return 1 + math.log(min(count, 12))
 
-    def candidates(self, item: str, n: int = schema.DEFAULT_AUDIT_CANDIDATES) -> list[int]:
+    def candidates(self, item: str, n: int = schema.DEFAULT_AUDIT_CANDIDATES, *,
+                   preferred: Iterable[int] = ()) -> list[int]:
         """The requested number of best matches, in chapter order for the judge."""
-        return sorted(number for number, _ in self.rank(item)[:max(n, 0)])
+        return sorted(number for number, _ in self.rank(item, preferred=preferred)[:max(n, 0)])
 
 
 def candidate_chapters(
@@ -460,6 +498,17 @@ def render_audit_md(data: Mapping) -> str:
         else:
             reason = v.get("reason")
             out.append(head + f"`{NOT_FOUND}` ({_REASON_TEXT.get(reason, reason)})")
+            checked = v.get("candidates")
+            if checked:
+                chapters = ", ".join(f"{n:03d}" for n in checked)
+                window = data.get("range")
+                if window and checked == list(range(window["since"], window["until"] + 1)):
+                    coverage = "full audit range"
+                else:
+                    coverage = "limited candidate set"
+                out.append(f"  - Checked chapters ({coverage}): {chapters}")
+            elif checked == [] or reason == NO_CANDIDATES:
+                out.append("  - Checked chapters: none")
             if v.get("detail"):
                 out.append(f"  - not accepted: {v['detail']}")
             out += [f"  - partial: {p}" for p in v.get("partial") or []]

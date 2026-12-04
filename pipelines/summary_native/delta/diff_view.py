@@ -49,13 +49,15 @@ def _fence(body: str, lang: str = "") -> str:
 
 def _grounding_section(root: Path, plan: DeltaPlan) -> list[str]:
     from . import grounding_publish as gp
-    from .baseline import baseline_documents, bind
+    from .baseline import _read_manifest, baseline_documents, bind
+    from .grounding_candidates import require_managed_review_inputs
 
     out = ["## Grounding documents", ""]
     try:
         candidates, lineage, _request = gp.load_inputs(root, plan.plan_id)
     except DeltaRefusal as exc:
         return out + [f"No candidates to review: {exc.message}", ""]
+    require_managed_review_inputs(root, plan, candidates, lineage)
     baseline_docs: dict[str, bytes] = {}
     coverage: dict = {}
     members: list = []
@@ -64,6 +66,12 @@ def _grounding_section(root: Path, plan: DeltaPlan) -> list[str]:
         coverage = dict(baseline.coverage)
         members = list(baseline.members)
         baseline_docs = baseline_documents(baseline, root)
+        if lineage.managed is not None:
+            manifest = _read_manifest(root, baseline.generation_id)
+            previous = root / manifest.published_path
+            baseline_docs.update({m.path: (previous / m.path).read_bytes() for m in manifest.members
+                                  if m.path in candidates and (m.path.startswith("reference/")
+                                                               or m.path == "canon_events_timeline.md")})
     except DeltaRefusal as exc:
         out += [f"Baseline unavailable ({exc.message}); no diff can be shown.", ""]
     for name in sorted(candidates):
@@ -85,6 +93,9 @@ def _grounding_section(root: Path, plan: DeltaPlan) -> list[str]:
     for m in members:
         d = m.model_dump(mode="json") if hasattr(m, "model_dump") else dict(m)
         out.append("- member " + ", ".join(f"{k}={d[k]}" for k in sorted(d)))
+    if lineage.managed is not None:
+        out += [f"- Candidate covers chapters {lineage.managed.since}–{lineage.managed.through} "
+                f"from {len(lineage.managed.sources)} checked summary sources."]
     out += ["", "### Lineage", ""]
     for lm in sorted(lineage.members, key=lambda m: m.name):
         out.append(f"- {lm.name}: {lm.mode} `{lm.sha256}`")

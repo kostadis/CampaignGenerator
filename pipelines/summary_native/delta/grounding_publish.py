@@ -31,7 +31,7 @@ from pydantic import BaseModel, ConfigDict
 
 from .errors import EXIT_RECOVERY, EXIT_REFUSAL, EXIT_STALE, EXIT_USAGE, DeltaRefusal
 from .lineage import DeltaLineageRecord, delta_record_problems, load_lineage
-from .grounding_candidates import CANDIDATES_DIR, LINEAGE_FILE, _range_name, require_check_binding
+from .grounding_candidates import LINEAGE_FILE, _range_name, load_candidate_files, require_check_binding
 from .grounding_edits import edits_dir
 from .plan import DeltaPlan, plan_digest
 
@@ -68,10 +68,9 @@ def lineage_bytes(lineage: DeltaLineageRecord) -> bytes:
 
 def load_inputs(campaign_dir: Path | str, plan_id: str) -> tuple[dict[str, bytes], DeltaLineageRecord, bytes]:
     base = grounding_dir(campaign_dir, plan_id)
-    cand_dir = base / CANDIDATES_DIR
-    candidates = {p.name: p.read_bytes() for p in sorted(cand_dir.glob("*.md"))} if cand_dir.is_dir() else {}
+    candidates = load_candidate_files(base)
     if not candidates:
-        raise DeltaRefusal(f"no candidate documents under {cand_dir}", EXIT_USAGE)
+        raise DeltaRefusal(f"no candidate documents under {base}", EXIT_USAGE)
     lineage_path = base / LINEAGE_FILE
     if not lineage_path.is_file():
         raise DeltaRefusal(f"no lineage record at {lineage_path}", EXIT_USAGE)
@@ -210,5 +209,9 @@ def apply(plan: DeltaPlan, preview_sha: str, *, campaign_dir: Path | str,
     if not current.complete:
         raise DeltaRefusal("lineage is incomplete: " + "; ".join(current.problems), EXIT_REFUSAL)
     require_check_binding(campaign, candidates, lineage)
+    if lineage.managed is not None:
+        from .managed_grounding import require_target_commit
+
+        require_target_commit(campaign, lineage.managed)
     request = json.loads(request_bytes) if request_bytes else {}
     return (publisher or default_publisher)(campaign, plan, request)

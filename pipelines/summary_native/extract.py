@@ -40,7 +40,7 @@ from pathlib import Path
 from campaignlib import client_from_args, stream_api
 from campaignlib.api.client import resolve_cli_model
 from campaignlib.util import atomic_write_text
-from pipelines.summary_native import context, corpus, freshness, notes, npc_chunked, runs, schema, synth, validate
+from pipelines.summary_native import context, corpus, extraction_carry, freshness, notes, npc_chunked, runs, schema, synth, validate
 from pipelines.summary_native.freshness import check_fresh
 from pipelines.summary_native.resolve import ExtractSettings
 from pipelines.summary_native.scheduler import EndpointState, Scheduler, WorkItem, atomic_write_record, read_record, select_resume
@@ -115,6 +115,9 @@ class _Outcome:
     error: str | None = None
     missing: list[str] = field(default_factory=list)  # outline sections the output never wrote (#515)
     rejected: notes.CheckedChunk | None = None
+    producer: dict | None = None
+    raw_sha256: str | None = None
+    model_prompt_sha256: str | None = None
 
 
 def _dumps(obj) -> str:
@@ -152,7 +155,7 @@ def _range_cache(range_dir: Path) -> dict[str, list[Path]]:
 
 def _read_cached(nd: Path, plan: _Plan, shared: dict[str, list[Path]] | None = None,
                  *, write_dir: Path | None = None,
-                 staged: Path | None = None) -> notes.CheckedChunk | None:
+                 staged: Path | None = None) -> tuple[notes.CheckedChunk | None, dict | None]:
     """Reuse an exact content-key match, re-checking raw output with today's checker.
 
     Prefer this range. A sibling hit is copied into this range's notes so it is self-contained;
@@ -186,17 +189,25 @@ def _read_cached(nd: Path, plan: _Plan, shared: dict[str, list[Path]] | None = N
             if path == local:
                 incomplete = cc
             continue
-        if hashlib.sha256(raw.encode("utf-8")).hexdigest() != data.get("raw_sha256"):
+        raw_sha256 = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+        if raw_sha256 != data.get("raw_sha256"):
             continue
+        producer = data.get("producer")
+        if (not isinstance(producer, dict) or producer.get("cache_key") != plan.key
+                or producer.get("raw_sha256") != raw_sha256):
+            producer = None
         destination = write_dir if write_dir is not None else nd
         _write_if_changed(destination / f"{plan.stem}.out.md", raw)
-        _write_checked(destination, plan, cc, raw)
-        return cc
-    return incomplete
+        _write_checked(destination, plan, cc, raw, producer=producer)
+        return cc, producer
+    return incomplete, None
 
 
-def _write_checked(nd: Path, plan: _Plan, cc: notes.CheckedChunk, raw: str) -> None:
-    data = {**cc.to_dict(), "cache_key": plan.key, "raw_sha256": hashlib.sha256(raw.encode("utf-8")).hexdigest()}
+def _write_checked(nd: Path, plan: _Plan, cc: notes.CheckedChunk, raw: str, *, producer: dict | None = None) -> None:
+    key = plan.key if producer is None else producer["cache_key"]
+    data = {**cc.to_dict(), "cache_key": key, "raw_sha256": hashlib.sha256(raw.encode("utf-8")).hexdigest()}
+    if producer is not None:
+        data["producer"] = producer
     _write_if_changed(nd / f"{plan.stem}.checked.json", _dumps(data))
 
 
@@ -281,7 +292,9 @@ def _extract_one(client, plan: _Plan, nd: Path, args, endpoint: str) -> _Outcome
                         "Add valid indented @support JSON lines immediately after each note.\n")
             continue
         _write_checked(nd, plan, cc, raw)
-        return _Outcome("extracted", secs, endpoint, cc)
+        return _Outcome("extracted", secs, endpoint, cc,
+                        raw_sha256=hashlib.sha256(raw.encode()).hexdigest(),
+                        model_prompt_sha256=hashlib.sha256(user.encode()).hexdigest())
     raise AssertionError("unreachable")  # pragma: no cover
 
 
@@ -491,6 +504,13 @@ def run_extract(
     chunk_chars, max_tokens = settings.chunk_chars, args.max_tokens
     rechunk = getattr(args, "rechunk", None)
     published_nd = freshness.notes_dir(range_dir, audience)
+    carry_ranges = getattr(args, "carry_from", None) or []
+    if carry_ranges and (args.force or rechunk is not None):
+        return _refuse("--carry-from cannot be combined with --force or --rechunk")
+    try:
+        carry = extraction_carry.index_ranges(range_dir, carry_ranges, audience)
+    except ValueError as exc:
+        return _refuse(str(exc))
     previous_manifest: dict = {}
     if rechunk is not None:
         try:
@@ -509,6 +529,7 @@ def run_extract(
         return _refuse(f"cannot load reviewed entity aliases: {exc}")
     aliases_digest = hashlib.sha256(_dumps(aliases).encode("utf-8")).hexdigest() if aliases else None
     plans: list[_Plan] = []
+    carry_keys = {}
     for k, chunk in enumerate(npc_chunked.make_chunks(chapters, chunk_chars), 1):
         rng = npc_chunked.chunk_range(chunk)
         user = build_user(chunk, evidence_header=("AUTHORIZED EVIDENCE (verbatim, audience filtered):" if audience != "gm" else None))
@@ -523,6 +544,8 @@ def run_extract(
             aliases_digest=aliases_digest,
         )
         key = notes.cache_key(**key_inputs, support_revision=notes.SUPPORT_REVISION)
+        if carry:
+            carry_keys[k] = key_inputs
         previous_entry = previous_chunks.get((k, rng), {})
         previous_digest = previous_entry.get("system_sha256") or previous_manifest.get("system_sha256")
         previous_revision = previous_entry.get("support_revision")
@@ -601,6 +624,8 @@ def run_extract(
         "started": started.isoformat(timespec="seconds"),
         "finished": None,
     }
+    if carry_ranges:
+        record["carry_from"] = carry_ranges
     if getattr(args, "resume", None) is not None:
         identity = {
             "step": "extract", "range": record["range"], "backend": backend,
@@ -608,6 +633,7 @@ def run_extract(
             "audience": audience, "system_sha256": record["system_sha256"],
             "inputs": record["inputs"], "support_revision": notes.SUPPORT_REVISION,
             "rechunk": rechunk,
+            "carry_from": carry_ranges or None,
         }
         try:
             resumed = _resume_run_dir(run_dir.parent, args.resume, identity)
@@ -646,11 +672,28 @@ def run_extract(
     outcomes: dict[int, _Outcome] = {}
     todo: list[_Plan] = []
     incomplete_cached: list[_Plan] = []
+    carry_inputs = {field: record["inputs"].get(field) for field in ("registry_sha256", "players_sha256")}
+    carry_authority = extraction_carry.authority_for_ranges(root, audience, configured=evidence is not None)
     for p in plans:
         selected = rechunk is None or rechunk in p.numbers
         bypass_cache = args.force or (rechunk is not None and selected)
         resume_staged = nd if staging and getattr(args, "resume", None) is not None else None
-        cc = None if bypass_cache else _read_cached(published_nd, p, shared, write_dir=nd, staged=resume_staged)
+        cc, producer = (None, None) if bypass_cache else _read_cached(
+            published_nd, p, shared, write_dir=nd, staged=resume_staged,
+        )
+        if not bypass_cache and (cc is None or cc.missing) and p.chapters in carry:
+            sources = [source for source in record["inputs"]["summaries"] if source["chapter"] in p.numbers]
+            carried = extraction_carry.verify(
+                carry[p.chapters], p, carry_keys[p.index], carry_inputs, sources, carry_authority,
+            )
+            if carried is not None:
+                raw, cc, producer = carried
+                _write_if_changed(nd / f"{p.stem}.out.md", raw)
+                _write_checked(nd, p, cc, raw, producer=producer)
+                outcomes[p.index] = _Outcome("cached", checked=cc, producer=producer)
+                continue
+            if cc is not None:  # A failed carry must not let an incomplete local result suppress extraction.
+                cc = None
         if cc is None and not selected:
             cc = _carry_historical(published_nd, p, previous_chunks.get((p.index, p.chapters), {}))
         if cc is not None and cc.missing:
@@ -665,7 +708,7 @@ def run_extract(
                 outcomes[p.index] = _Outcome("failed", error=_missing_error(cc.missing), missing=cc.missing)
                 incomplete_cached.append(p)
         elif cc is not None:
-            outcomes[p.index] = _Outcome("cached", checked=cc)
+            outcomes[p.index] = _Outcome("cached", checked=cc, producer=producer)
         else:
             outcomes[p.index] = _Outcome("pending")
             if selected:
@@ -851,6 +894,10 @@ def _finish(nd, plans, outcomes, args, backend, settings, absent, facts, since, 
         })
         rec = {"index": p.index, "chapters": p.chapters, "chars": p.chars, "cache_key": p.key,
                "status": o.status, "secs": round(o.secs, 1), "endpoint": o.endpoint, "kept": kept, "dropped": dropped}
+        if o.producer is not None:
+            for entry in (entries[-1], rec):
+                entry["producer"] = o.producer
+                entry["cache_key"] = o.producer["cache_key"]
         if cc is not None:
             if cc.support_revision is not None:
                 entries[-1]["support_revision"] = cc.support_revision
@@ -858,6 +905,9 @@ def _finish(nd, plans, outcomes, args, backend, settings, absent, facts, since, 
             if cc.support_revision != notes.SUPPORT_REVISION:
                 entries[-1]["system_sha256"] = p.historical_system_sha256
                 rec["system_sha256"] = p.historical_system_sha256
+        if o.raw_sha256 is not None:
+            rec["raw_sha256"] = o.raw_sha256
+            rec["model_prompt_sha256"] = o.model_prompt_sha256
         if o.error:
             rec["error"] = o.error
         if o.missing:

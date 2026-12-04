@@ -644,14 +644,18 @@ def _create_verified_dossier_review(root:Path,dossiers:list[dict],*,dependencies
     items.extend(_npc_signoff_items(identity.campaign_id,review_id,selected,{
         value.draft_path: str(entry["npc"])
         for value, entry in zip(selected, dossiers)
-    },verification_complete=True,dependencies=dependencies))
+    },verification_complete=True,dependencies=dependencies,publication={
+        str(entry["draft_path"]): {key: entry[key] for key in
+                                   ("publication_sha256", "composition_path", "composition_sha256")}
+        for entry in dossiers if "publication_sha256" in entry
+    }))
     sources=list(source_map.values())
     custody=SourceCustodyGeneration(campaign_id=identity.campaign_id,review_id=review_id,generation=1,recorded_at=now,sources=tuple(sources))
     manifest=ReviewManifest(campaign_id=identity.campaign_id,review_id=review_id,kind="npc_verification",generation=1,created_at=now,created_by="local-cli",selection=tuple(selection_refs),items=tuple({"campaign_id":identity.campaign_id,"review_id":review_id,"item_id":item.item_id,"revision":item.revision,"review_digest":item.review_digest} for item in items),source_manifest={"campaign_id":identity.campaign_id,"review_id":review_id,"generation":1,"digest":custody.custody_digest},rule_versions=({"rule_id":"npc-verify","version":npc_verify.VERIFIER_REVISION},))
     return create_review(root,manifest,custody,items)
 
 
-def _npc_signoff_items(campaign_id,review_id,selections,names,*,verification_complete:bool,dependencies=None):
+def _npc_signoff_items(campaign_id,review_id,selections,names,*,verification_complete:bool,dependencies=None,publication=None):
     """Create one whole-draft signoff item per exact selected NPC draft."""
     items=[]; seen=set()
     for selection in selections:
@@ -670,7 +674,7 @@ def _npc_signoff_items(campaign_id,review_id,selections,names,*,verification_com
             diagnostics=({"diagnostic_id":f"npc-draft-signoff-{item_id[-12:]}","legacy_code":"npc-draft-signoff-required","message":"Independent exact-draft approval is required before publication.","blocking":False,"details":{"mechanical_verdict":selection.result.verdict,"verification_complete":verification_complete}},),
             categories={"citation_non_entailment"},severity="needs_judgment",assignment_basis="gm_confirmed",
             rationale="Publication requires a separate GM signoff for exact draft bytes after a complete mechanical verification.",
-            proposed_action={"action":"signoff_npc_draft","details":{"npc":names.get(selection.draft_path,selection.draft_path),"draft_path":selection.draft_path,"draft_sha256":digest,"mechanical_verdict":selection.result.verdict,"verification_complete":verification_complete, **({"dependency_sha256": dependencies[selection.draft_path]} if dependencies else {})}},
+            proposed_action={"action":"signoff_npc_draft","details":{"npc":names.get(selection.draft_path,selection.draft_path),"draft_path":selection.draft_path,"draft_sha256":digest,"mechanical_verdict":selection.result.verdict,"verification_complete":verification_complete, **({"dependency_sha256": dependencies[selection.draft_path]} if dependencies else {}), **(publication or {}).get(selection.draft_path, {})}},
             scope={"kind":"document","value":selection.draft_path},
             rule_versions=({"rule_id":"npc-draft-signoff","version":"1"},),
             input_bindings=({"source_id":selection.draft_source_id,"path":selection.draft_path,"custody_sha256":digest,"semantic_sha256":digest},),

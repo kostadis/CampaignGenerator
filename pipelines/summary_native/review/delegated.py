@@ -75,6 +75,13 @@ def npc_signoff_blocker(root: Path, item) -> tuple[str, str] | None:
         return ("REVIEW_PATH", "draft outside campaign")
     if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != details.get("draft_sha256"):
         return ("REVIEW_NPC_SIGNOFF_STALE", "draft bytes changed")
+    if "composition_path" in details:
+        composition = (Path(root) / details["composition_path"]).resolve()
+        if not composition.is_relative_to(Path(root).resolve()):
+            return ("REVIEW_PATH", "composition outside campaign")
+        if (not composition.is_file()
+                or hashlib.sha256(composition.read_bytes()).hexdigest() != details.get("composition_sha256")):
+            return ("REVIEW_NPC_SIGNOFF_STALE", "composition bytes changed")
     return None
 
 
@@ -134,6 +141,8 @@ def plan_carry(root: Path, review_id: str, *, source_review_id: str,
             new_sha = item.proposed_action.details.get("draft_sha256")
             if old_sha != new_sha:
                 reason = "draft bytes changed"
+            elif old.proposed_action.details.get("publication_sha256") != item.proposed_action.details.get("publication_sha256"):
+                reason = "reviewed publication inputs changed"
             elif (
                 old.proposed_action.details.get("dependency_sha256") != item.proposed_action.details.get("dependency_sha256")
                 and not (

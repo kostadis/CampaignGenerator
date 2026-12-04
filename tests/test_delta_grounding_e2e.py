@@ -60,9 +60,9 @@ def fake_model(monkeypatch, target, line, after_text, support=SUPPORT):
         monkeypatch.setattr(module, "delta_client", lambda *a, **k: object())
 
 
-def prepare(capsys, root, source, monkeypatch, after_text, support=SUPPORT, products=("grounding",)):
+def prepare(capsys, root, source, monkeypatch, after_text, support=SUPPORT, products=("grounding",), plan_flags=()):
     plan = run(capsys, root, "plan", "--source", str(source),
-               *[a for p in products for a in ("--product", p)], "--stop", "apply")
+               *[a for p in products for a in ("--product", p)], "--stop", "apply", *plan_flags)
     pid = plan["plan_id"]
     target, line = anchor(root)
     fake_model(monkeypatch, target, line, after_text.format(line=line), support)
@@ -234,7 +234,8 @@ def _record_approval(root, pid):
         rb.BoundDecision(id="doc", level="document", decision="approve", reviewer="fixture-gm")]))
 
 
-def publish_delta(capsys, root, source, monkeypatch, chapter, review_id, after_text, support=SUPPORT):
+def publish_delta(capsys, root, source, monkeypatch, chapter, review_id, after_text, support=SUPPORT,
+                  *, plan_flags=(), since=None):
     """Plan, decide, check, stage, run the real claims chain and sign-offs, and apply for real."""
     from datetime import datetime, timezone
 
@@ -247,15 +248,16 @@ def publish_delta(capsys, root, source, monkeypatch, chapter, review_id, after_t
     from pipelines.summary_native.review.models import canonical_bytes
     from pipelines.summary_native.review.store import load_campaign_identity, read_snapshot
 
-    pid, _ = prepare(capsys, root, source, monkeypatch, after_text, support)
+    pid, _ = prepare(capsys, root, source, monkeypatch, after_text, support, plan_flags=plan_flags)
     assert run(capsys, root, "grounding", "check", "--plan", pid)["passed"] is True
     staged = run(capsys, root, "grounding", "preview", "--plan", pid)["staged"]
-    assert staged["range"] == f"ch{chapter:03d}-{chapter:03d}"  # the delta's own range, not a full corpus
+    since = chapter if since is None else since
+    assert staged["range"] == f"ch{since:03d}-{chapter:03d}"
     config = root / "config/config.yaml"
     settings = load_settings(str(config))
     rules = promotion_config_from_summary_native(settings.summary_native).rule_versions
     campaign_id = str(load_campaign_identity(root).campaign_id)
-    bundle = build_bundle_selection(root, out_root=staged["request"]["out_root"], since=chapter, until=chapter,
+    bundle = build_bundle_selection(root, out_root=staged["request"]["out_root"], since=since, until=chapter,
                                     campaign_id=campaign_id, review_id="claims-selection", rule_versions=rules,
                                     config_path=root / "config/grounding.yaml")
     selection = mandatory_source_closure(root, bundle, effective_horizon=f"through-chapter-{chapter}",
@@ -370,9 +372,9 @@ def test_second_delta_resolves_chapter_one_through_the_chain_and_coverage_stays_
     first = bl.bind(root)
     assert first.generation_id != "legacy-fixture"
     coverage = {m.name: m for m in first.members}
-    assert coverage["timeline"].coverage_through == 4
-    # the legacy baseline recorded no range, so coverage before chapter 4 is NOT claimed
-    assert any("before chapter 4" in g for g in coverage["timeline"].gaps)
+    assert coverage["timeline"].coverage_through == 3
+    # The delta inherited the generation through chapter 3, even with a newer prose range.
+    assert any("carried forward" in g for g in coverage["timeline"].gaps)
 
     # delta 2: a new chapter 5 on top of the delta-published generation
     source5 = root / "docs/summaries/005-the-far-marker.md"
@@ -388,7 +390,7 @@ def test_second_delta_resolves_chapter_one_through_the_chain_and_coverage_stays_
     second = bl.bind(root)
     assert second.generation_id not in (first.generation_id, "legacy-fixture")
     timeline = next(m for m in second.members if m.name == "timeline")
-    assert timeline.coverage_through == 5            # the chain's range, not the highest chapter cited anywhere
+    assert timeline.coverage_through == 3
     live = (root / "docs/world_state.md").read_text(encoding="utf-8")
     assert OLD_LINE_1 in live and NEW_LINE_5 in live and NEW_LINE in live
     lineage = json.loads((gp.grounding_dir(root, pid) / "lineage.json").read_text())
@@ -538,3 +540,145 @@ def test_legacy_lineage_requires_verified_delta_parent(tmp_path, monkeypatch):
     monkeypatch.setattr(bl, "_delta_parent", stale)
     with pytest.raises(DeltaRefusal):
         oc._has_legacy_lineage(tmp_path, manifest)
+
+
+def _commit_summaries(root):
+    import subprocess
+
+    for args in (("init", "-q"), ("add", "docs/summaries"),
+                 ("-c", "user.email=fixture@example.com", "-c", "user.name=Fixture",
+                  "commit", "-qm", "Reviewed summaries")):
+        subprocess.run(["git", "-C", str(root), *args], check=True)
+
+
+def test_managed_preflight_reports_separate_numbered_custody_and_branch_gaps(campaign, capsys):
+    root, _ = campaign
+    base = root / "docs/summary_native/ch001-003/manifest.json"
+    range_manifest = json.loads(base.read_text())
+    for chapter in range(4, 73):
+        path = next((root / "docs/summaries").glob(f"{chapter:03d}-*.md"), None)
+        if path is None:
+            path = add_new_chapter(root, chapter)
+        range_manifest["files"].append({
+            "chapter": chapter, "path": path.relative_to(root).as_posix(),
+            "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
+    base.write_text(json.dumps(range_manifest))
+    for chapter in (73, 75, 78):
+        add_new_chapter(root, chapter)
+    live = root / "docs/world_state.md"
+    live.write_text(live.read_text() + "\nLocal prose reaches chapter 78. [ch 078 / 078.01]\n")
+    requested = add_new_chapter(root, 79)
+    _commit_summaries(root)
+    requested.write_text(requested.read_text() + "\nUncommitted review correction.\n")
+    plan = run(capsys, root, "plan", "--source", str(requested), "--product", "grounding",
+               "--managed-through", "79", "--target-ref", "HEAD")
+    report = run(capsys, root, "grounding", "preflight", "--plan", plan["plan_id"], expect=1)
+    assert report["missing_numbered_sources"] == [74, 76, 77]
+    assert report["missing_source_custody"] == [73, 75, 78]
+    assert report["target_blob_mismatches"] == [79]
+    assert report["members"]["timeline"]["current_through"] == 72
+    assert report["members"]["timeline"]["requested_through"] == 79
+    assert report["members"]["world_state"]["live_cited_through"] == 78
+    assert report["members"]["timeline"]["action"] == "carry-forward"
+    assert report["call_counts"] == {"model": 0}
+    assert cli.main(["delta", "grounding", "preflight", "--plan", plan["plan_id"],
+                     "--campaign-dir", str(root)]) == 1
+    output = capsys.readouterr().out
+    assert "timeline: 72 -> 79 (carry-forward)" in output
+    assert "target blob mismatches: [79]" in output
+    blocked = run(capsys, root, "grounding", "propose", "--plan", plan["plan_id"], expect=1)
+    assert blocked["call_counts"] == {"model": 0}
+
+
+def _checked_range(root, since, until):
+    from pipelines.summary_native import freshness, notes, resolve
+
+    range_dir = root / f"docs/summary_native/ch{since:03d}-{until:03d}"
+    nd = freshness.notes_dir(range_dir)
+    nd.mkdir(parents=True, exist_ok=True)
+    manifest = range_dir / "manifest.json"
+    if not manifest.is_file():
+        files = []
+        for chapter in range(since, until + 1):
+            path = next((root / "docs/summaries").glob(f"{chapter:03d}-*.md"))
+            files.append({"chapter": chapter, "path": path.relative_to(root).as_posix(),
+                          "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
+        manifest.write_text(json.dumps({
+            "kind": "summary_native", "complete": True, "schema": 1,
+            "range": {"since": since, "until": until, "gaps": []}, "files": files}))
+    numbers = list(range(since, until + 1))
+    label = f"{since:03d}-{until:03d}" if since != until else f"{since:03d}"
+    snippets = [
+        notes.Note("event", f"- {'The marker holds' if chapter == 4 else 'The brass gate is sealed'} "
+                            f"[ch {chapter:03d} / {chapter:03d}.01]", chapter, label)
+        for chapter in numbers if chapter in (1, 4)
+    ]
+    if 4 in numbers:
+        snippets.append(notes.Note("world", "- [LOCATION] **Eastern Marker** — The Lantern Road is open. "
+                                            "[ch 004 / 004.01]", 4, label, tag="LOCATION", subject="Eastern Marker"))
+    facts = freshness.notes_manifest_facts(range_dir, resolve.resolve_registry_path(root, None, {}),
+                                          root / "config/players.yaml")
+    chunk = notes.CheckedChunk(label, snippets)
+    (nd / f"{notes.chunk_stem(1, label)}.checked.json").write_text(json.dumps({
+        **chunk.to_dict(), "cache_key": label}))
+    (nd / "manifest.json").write_text(json.dumps({
+        **facts, "complete": True, "kind": "state_notes", "system_sha256": "fixture",
+        "chunks": [{"index": 1, "chapters": label, "cache_key": label, "numbers": numbers, "status": "checked"}]}))
+    return range_dir.relative_to(root).as_posix()
+
+
+@pytest.mark.parametrize("combined_range", [False, True])
+def test_managed_delta_publishes_timeline_references_and_source_custody(campaign, capsys, monkeypatch, combined_range):
+    root, source = campaign
+    (root / "config/players.yaml").write_text("players: []\n")
+    checked = ([_checked_range(root, 1, 4)] if combined_range else
+               [_checked_range(root, 1, 3), _checked_range(root, 4, 4)])
+    prior_checked = {path: digest_tree(root / path) for path in checked}
+    _commit_summaries(root)
+    old = history_digests(root)
+    sent = []
+    original_fake = fake_model
+
+    def capture_model(*args):
+        original_fake(*args)
+        model = grounding_edits.stream_api
+
+        def capture(client, system, user, name, **kwargs):
+            sent.append(user)
+            return model(client, system, user, name, **kwargs)
+
+        monkeypatch.setattr(grounding_edits, "stream_api", capture)
+        monkeypatch.setattr(grounding_check, "stream_api", capture)
+
+    monkeypatch.setitem(globals(), "fake_model", capture_model)
+    flags = ("--managed-through", "4", "--target-ref", "HEAD",
+             *(argument for path in checked for argument in ("--checked-range", path)))
+    publish_delta(capsys, root, source, monkeypatch, 4, "managed-delta-review",
+                  "{line}\n" + NEW_LINE, since=1, plan_flags=flags)
+    assert "The marker holds [ch 004 / 004.01]" in (root / "docs/canon_events_timeline.md").read_text()
+    assert "The brass gate is sealed [ch 001 / 001.01]" in (root / "docs/canon_events_timeline.md").read_text()
+    assert "[ch 004 / 004.01]" in (root / "docs/reference/locations.md").read_text()
+    assert "long-range memory of the campaign (ch 001-004)" in (root / "docs/world_state.md").read_text()
+    assert len(sent) == 2 and all("The brass gate is sealed" not in payload for payload in sent)
+    baseline = bl.bind(root)
+    assert baseline.coverage["timeline"] == baseline.coverage["reference_tree"] == 4
+    assert bl.custody_resolver(baseline, root)(4, "004.01").path == "docs/summaries/004-the-eastern-marker.md"
+    assert all(history_digests(root)[path] == sha for path, sha in old.items())
+    assert prior_checked == {path: digest_tree(root / path) for path in checked}
+
+
+def test_managed_review_refuses_when_target_ref_moves_after_check(campaign, capsys, monkeypatch):
+    import subprocess
+
+    root, source = campaign
+    (root / "config/players.yaml").write_text("players: []\n")
+    checked = _checked_range(root, 1, 4)
+    _commit_summaries(root)
+    pid, _ = prepare(capsys, root, source, monkeypatch, "{line}\n" + NEW_LINE,
+                     plan_flags=("--managed-through", "4", "--target-ref", "HEAD", "--checked-range", checked))
+    run(capsys, root, "grounding", "check", "--plan", pid)
+    run(capsys, root, "grounding", "preview", "--plan", pid)
+    subprocess.run(["git", "-C", str(root), "-c", "user.email=fixture@example.com", "-c",
+                    "user.name=Fixture", "commit", "--allow-empty", "-qm", "Move target ref"], check=True)
+    refused = run(capsys, root, "grounding", "preview", "--plan", pid, expect=3, envelope=True)
+    assert "managed grounding inputs changed after the check" in refused["message"]

@@ -30,9 +30,9 @@ DECISIONS = ("approve", "reject", "discuss", "hold")
 LEAVES: tuple[str, ...] = (
     "plan", "sources", "baseline status", "baseline adopt", "census",
     "associate propose", "associate decide",
-    "npc draft", "npc verify", "npc attest", "npc publish",
+    "npc draft", "npc verify", "npc attest", "npc publish", "npc preflight",
     "npc destination", "npc status", "npc retry",
-    "grounding propose", "grounding decide", "grounding check", "grounding preview", "grounding apply",
+    "grounding preflight", "grounding propose", "grounding decide", "grounding check", "grounding preview", "grounding apply",
     "run status", "run resume", "receipt",
     "review show", "review handoff", "transfer verify", "transfer bind",
     # spec 040. ``rebind`` is a top-level leaf, not ``plan rebind``: ``plan`` is itself a leaf and argparse
@@ -87,6 +87,10 @@ def _extras(leaf: str, p: argparse.ArgumentParser) -> None:
         # `plan` makes no model call (it only records the choice), so it takes no endpoint/effort flags.
         p.add_argument("--backend", choices=BACKENDS, default=None)
         p.add_argument("--model", default=None)
+        p.add_argument("--managed-through", type=int, default=None, metavar="CHAPTER")
+        p.add_argument("--target-ref", default=None, metavar="GIT_REF")
+        p.add_argument("--checked-range", action="append", default=None, metavar="DIR",
+                       help="an explicit campaign-relative corpus range with complete checked notes")
     elif leaf.startswith("rebase ") or leaf == "rebind":
         _rebase_extras(leaf, p)
     elif leaf == "baseline adopt":
@@ -116,11 +120,12 @@ def _extras(leaf: str, p: argparse.ArgumentParser) -> None:
         p.add_argument("subject", metavar="SUBJECT")
         p.add_argument("--reason", required=True)
         p.add_argument("--publication", required=True, metavar="SHA")
-    elif leaf == "npc publish":
+    elif leaf in ("npc publish", "npc preflight"):
         _plan_id(p)
         p.add_argument("--member", action="append", default=None, metavar="SUBJECT",
                        help="a member to publish; repeatable and explicit (there is no 'all')")
-        p.add_argument("--preview-sha", default=None, metavar="SHA")
+        if leaf == "npc publish":
+            p.add_argument("--preview-sha", default=None, metavar="SHA")
     elif leaf == "npc destination":
         p.add_argument("--remote", default=None, metavar="ALIAS")
         p.add_argument("--branch-ref", default=None, metavar="REFS/HEADS/BRANCH")

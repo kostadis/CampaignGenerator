@@ -216,7 +216,11 @@ class QuoteRef:
         return re.sub(r"^[—–-]+\s*", "", a).strip()
 
 
-def quotes_in(lines: list[str], first_line: int = 0) -> list[QuoteRef]:
+def is_quote_attribution_line(line: str) -> bool:
+    return bool(_DASH_RE.match(line.strip()))
+
+
+def quotes_in(lines: list[str], first_line: int = 0, *, orphans: list[tuple[int, str]] | None = None) -> list[QuoteRef]:
     """Blockquote quotes with their attributions.
 
     An attribution is split off in three placements: as the last line inside the blockquote,
@@ -226,6 +230,10 @@ def quotes_in(lines: list[str], first_line: int = 0) -> list[QuoteRef]:
     i = 0
     while i < len(lines):
         if not lines[i].lstrip().startswith(">"):
+            attribution = lines[i].strip()
+            if (orphans is not None and not attribution.startswith("- ")
+                    and is_quote_attribution_line(attribution)):
+                orphans.append((first_line + i, attribution))
             i += 1
             continue
         blk: list[tuple[int, str]] = []
@@ -244,7 +252,9 @@ def quotes_in(lines: list[str], first_line: int = 0) -> list[QuoteRef]:
             if not ln:
                 flush()
                 continue
-            if _DASH_RE.match(ln):
+            if is_quote_attribution_line(ln):
+                if not q and orphans is not None:
+                    orphans.append((n, ln))
                 flush(ln)
                 continue
             pairs = list(_PAIR_RE.finditer(ln))
@@ -261,7 +271,7 @@ def quotes_in(lines: list[str], first_line: int = 0) -> list[QuoteRef]:
             j = i
             while j < len(lines) and not lines[j].strip():
                 j += 1
-            if j < len(lines) and _DASH_RE.match(lines[j].strip()):
+            if j < len(lines) and is_quote_attribution_line(lines[j]):
                 flush(lines[j].strip())
                 i = j + 1
             else:
