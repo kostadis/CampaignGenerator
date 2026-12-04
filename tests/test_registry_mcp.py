@@ -187,6 +187,23 @@ def test_project_writes_projection_files(tmp_path):
     assert (tmp_path / "docs" / "entity_inventory.md").is_file()
 
 
+def test_check_and_project_share_transcription_policy(tmp_path):
+    rm.registry_init(tmp_path)
+    rm.registry_add(tmp_path, "Klarg", "npc")
+    glossary = tmp_path / "notes/vtt_transcription_corrections.md"
+    glossary.parent.mkdir(exist_ok=True)
+    glossary.write_text("| Clarg | **Klarg** |\n", encoding="utf-8")
+    ensemble = tmp_path / "docs/ensemble"
+    ensemble.mkdir(exist_ok=True)
+    content = '{"Klarg":["Clarg"]}'
+    (ensemble / "aliases.json").write_text(content, encoding="utf-8")
+    assert "Skipped identity sources" in rm.registry_check(tmp_path)
+    target = tmp_path / "docs/aliases.json"
+    target.write_text(content, encoding="utf-8")
+    assert "cannot refresh identity projection" in rm.registry_project(tmp_path)
+    assert target.read_text() == content
+
+
 # ── build_server (requires the `mcp` package) ───────────────────────────────
 
 def test_build_server_registers_every_subcommand_as_a_tool(tmp_path):

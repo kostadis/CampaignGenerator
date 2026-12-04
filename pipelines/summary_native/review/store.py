@@ -15,10 +15,13 @@ from pipelines.summary_native import noise, npc_check, npc_verify, schema
 from pipelines.summary_native.authority import AuthorityError, load_ledger, sha256_bytes
 from pipelines.summary_native.authority_apply import (
     TransactionTarget,
+    _load_journal,
     _prepare_transaction_locked,
     authority_lock,
     recover_transaction,
+    pending_transaction,
     require_no_pending_transaction,
+    transaction_recovery_error,
     validate_ledger_tip,
     ledger_tip_path,
     _json_bytes,
@@ -593,6 +596,182 @@ def _refuse_stale_custody(root: Path, manifest, custody, items, item_ids, *, ope
         )
 
 
+def _decision_request(root: Path, review_id: str, request: dict, generation: int) -> tuple[Path, str]:
+    required = {"version", "request_id", "review_generation", "reviewer", "decisions"}
+    if set(request) != required or request.get("version") != 1 or not isinstance(request.get("decisions"), list) or not request["decisions"]:
+        raise ReviewStoreError("REVIEW_INVALID_BATCH: malformed decision batch")
+    request_id = request.get("request_id")
+    if not isinstance(request_id, str) or not request_id or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-" for c in request_id):
+        raise ReviewStoreError("REVIEW_INVALID_BATCH: invalid request id")
+    if request["review_generation"] != generation:
+        raise ReviewStoreError("REVIEW_STALE_GENERATION: review generation changed", "REVIEW_STALE_GENERATION")
+    request_digest = sha256_bytes(canonical_bytes(request))
+    receipt_path = _review_dir(root, review_id) / "requests" / f"{request['request_id']}.json"
+    return receipt_path, request_digest
+
+
+def _receipt_result(receipt_path: Path, request_digest: str) -> dict:
+    receipt = parse_json_strict(receipt_path.read_bytes())
+    if receipt.get("request_sha256") != request_digest:
+        raise ReviewStoreError("REVIEW_REQUEST_ID_CONFLICT: request id was reused", "REVIEW_REQUEST_ID_CONFLICT")
+    return receipt["result"]
+
+
+def _decision_authority_targets(
+    root: Path, manifest: ReviewManifest, item_by_id: dict[str, ReviewItem],
+    existing_by_id: dict[str, dict], new_events: list[DecisionEvent], *, reviewer: str, now: datetime,
+) -> list[TransactionTarget]:
+    review_id = manifest.review_id
+    ledger = load_ledger(root)
+    validate_ledger_tip(root)
+    additions = []
+    superseded_authority_ids: set[str] = set()
+    for event in new_events:
+        prior_authority_id = None
+        if event.supersedes_event:
+            prior = existing_by_id.get(event.supersedes_event)
+            if prior is not None:
+                prior_authority_id = prior.get("authority_record_id")
+                if prior_authority_id:
+                    superseded_authority_ids.add(prior_authority_id)
+        if event.authority_record_id is None:
+            continue
+        item = item_by_id[event.item_id]
+        proposal_ref = None
+        if event.proposal_id is not None:
+            proposal_path = _reject_symlinks(root, _review_dir(root, review_id) / "proposals" / f"{event.proposal_id}.json")
+            if not proposal_path.is_file():
+                raise ReviewStoreError("REVIEW_INVALID_PROPOSAL: approved proposal is missing", "REVIEW_INVALID_PROPOSAL")
+            proposal_payload = parse_json_strict(proposal_path.read_bytes())
+            if proposal_payload.get("proposal_digest") != event.proposal_digest:
+                raise ReviewStoreError("REVIEW_INVALID_PROPOSAL: approved proposal digest differs", "REVIEW_INVALID_PROPOSAL")
+            proposal_ref = ReviewArtifactRef(kind=proposal_payload.get("kind"), id=event.proposal_id, digest=event.proposal_digest)
+        additions.append(ReviewDecisionRecord(
+            id=event.authority_record_id, revision=1, kind="review_decision", status="accepted", classification="RULED",
+            subject={"kind":"entity" if item.subject_ref.kind == "entity" else "topic", "id":str(item.subject_ref.subject_id)}, effective={"horizon":"open"},
+            audience={"grants":["gm"]}, projections=["planning"], recorded_at=event.recorded_at,
+            recorded_by=event.reviewer, campaign_id=manifest.campaign_id, review_id=review_id,
+            supersedes=prior_authority_id,
+            item_id=item.item_id, item_revision=item.revision, event_id=event.event_id,
+            decision_revision=event.decision_revision, event_digest=sha256_bytes(canonical_bytes(event)),
+            review_digest=item.review_digest, domain=item.domain.value, disposition=event.disposition.value,
+            proposal=proposal_ref,
+        ))
+    retained_records = [
+        record.model_copy(update={"revision": record.revision + 1, "status": "superseded"})
+        if isinstance(record, ReviewDecisionRecord) and record.id in superseded_authority_ids
+        else record
+        for record in ledger.records
+    ]
+    after_ledger = AuthorityLedger(version=ledger.version, campaign=ledger.campaign, revision=ledger.revision + 1, records=[*retained_records, *additions], conflicts=ledger.conflicts)
+    before_ledger = ledger_path(root).read_bytes()
+    after_bytes = ledger_bytes(after_ledger)
+    audit_id = f"event-review-{uuid.uuid4().hex}"
+    audit = {
+        "id": audit_id, "reason": "review-decision", "actor": reviewer,
+        "recorded_at": now.isoformat().replace("+00:00", "Z"),
+        "before_sha256": sha256_bytes(before_ledger), "after_sha256": sha256_bytes(after_bytes),
+    }
+    return [
+        TransactionTarget.replace(ledger_path(root), before_ledger, after_bytes),
+        TransactionTarget.create(authority_dir(root) / "events" / f"{audit_id}.json", _json_bytes(audit)),
+        TransactionTarget.replace(
+            ledger_tip_path(root), ledger_tip_path(root).read_bytes(), _tip_bytes(audit_id, after_bytes),
+        ),
+    ]
+
+
+def _prepare_decision_groups_locked(
+    root: Path, snapshot: tuple[ReviewManifest, SourceCustodyGeneration, tuple[ReviewItem, ...], list[dict]],
+    requests: list[tuple[dict, Path, str]],
+) -> tuple[list[dict], list[TransactionTarget]]:
+    """Validate and build all targets in memory from the locked review state."""
+    manifest, custody, items, existing = snapshot
+    review_id = manifest.review_id
+    directory = _review_dir(root, review_id)
+    item_by_id = {item.item_id: item for item in items}
+    submitted = [
+        d["item_id"] for request, _, _ in requests for d in request["decisions"]
+        if isinstance(d, dict) and isinstance(d.get("item_id"), str) and d["item_id"] in item_by_id
+    ]
+    _refuse_stale_custody(root, manifest, custody, items, submitted, operation="decide")
+    active = {}
+    prior_events = {}
+    existing_by_id = {}
+    for event in existing:
+        existing_by_id[event["event_id"]] = event
+        if "decision_revision" in event:
+            active[event["item_id"]] = event["decision_revision"]
+        if event.get("item_id") and event.get("kind") != "withdrawal":
+            prior_events[event["item_id"]] = event["event_id"]
+
+    now = datetime.now(timezone.utc)
+    all_events: list[DecisionEvent] = []
+    receipts = []
+    receipt_targets = []
+    seen_items: set[str] = set()
+    receipt_paths: set[Path] = set()
+    reviewer = requests[0][0]["reviewer"]
+    for request, receipt_path, request_digest in requests:
+        if receipt_path in receipt_paths:
+            raise ReviewStoreError("REVIEW_INVALID_BATCH: duplicate request id")
+        receipt_paths.add(receipt_path)
+        if request["reviewer"] != reviewer:
+            raise ReviewStoreError("REVIEW_INVALID_BATCH: decision groups must have the same reviewer")
+        events: list[DecisionEvent] = []
+        for index, supplied in enumerate(request["decisions"]):
+            item_id = supplied.get("item_id") if isinstance(supplied, dict) else None
+            if not isinstance(item_id, str) or item_id in seen_items:
+                raise ReviewStoreError("REVIEW_INVALID_BATCH: duplicate or malformed decision")
+            seen_items.add(item_id)
+            item = item_by_id.get(item_id)
+            if item is None or supplied.get("item_revision") != item.revision or supplied.get("review_digest") != item.review_digest:
+                raise ReviewStoreError("REVIEW_STALE_DECISION: item revision changed", "REVIEW_STALE_DECISION")
+            expected = supplied.get("expected_decision_revision")
+            if expected != active.get(item.item_id, 0):
+                raise ReviewStoreError("REVIEW_STALE_DECISION: decision revision changed", "REVIEW_STALE_DECISION")
+            namespace = f"{manifest.campaign_id}:{review_id}:{request['request_id']}"
+            event_id = f"decision-{sha256_bytes(namespace.encode())[:16]}-{index:04d}"
+            approved = supplied.get("verdict") == "approve"
+            disposition = supplied.get("disposition")
+            verdict = supplied.get("verdict")
+            _validate_action_decision(item, verdict=verdict, disposition=disposition)
+            authority_id = f"review-decision-{sha256_bytes(event_id.encode())[:16]}" if approved else None
+            event = DecisionEvent(
+                event_id=event_id, request_id=request["request_id"], campaign_id=manifest.campaign_id,
+                review_id=review_id, item_id=item.item_id, item_revision=item.revision,
+                review_digest=item.review_digest, expected_decision_revision=expected,
+                decision_revision=expected + 1, verdict=supplied.get("verdict"), disposition=supplied.get("disposition"),
+                note=supplied.get("note", ""), reviewer=request["reviewer"], recorded_at=now,
+                supersedes_event=prior_events.get(item_id),
+                authority_record_id=authority_id, proposal_id=supplied.get("proposal_id"), proposal_digest=supplied.get("proposal_digest"),
+            )
+            events.append(event)
+        result = {
+            "request_id": request["request_id"],
+            "events": [
+                {"event_id": event.event_id, "item_id": event.item_id,
+                 "decision_revision": event.decision_revision}
+                for event in events
+            ],
+        }
+        receipts.append(result)
+        receipt_targets.append(TransactionTarget.create(
+            receipt_path, canonical_bytes({"request_sha256": request_digest, "result": result}),
+        ))
+        all_events.extend(events)
+
+    targets = [
+        TransactionTarget.create(directory / "events" / f"{event.event_id}.json", canonical_bytes(event))
+        for event in all_events
+    ]
+    targets.extend(_decision_authority_targets(
+        root, manifest, item_by_id, existing_by_id, all_events, reviewer=reviewer, now=now,
+    ))
+    targets.extend(receipt_targets)
+    return receipts, targets
+
+
 def save_decisions(
     campaign_dir: Path,
     review_id: str,
@@ -603,17 +782,7 @@ def save_decisions(
     """Atomically append a batch and its accepted audit authority records."""
     root = Path(campaign_dir).resolve()
     manifest, custody, items = read_snapshot(root, review_id)
-    item_by_id = {item.item_id: item for item in items}
-    required = {"version", "request_id", "review_generation", "reviewer", "decisions"}
-    if set(request) != required or request.get("version") != 1 or not isinstance(request.get("decisions"), list) or not request["decisions"]:
-        raise ReviewStoreError("REVIEW_INVALID_BATCH: malformed decision batch")
-    request_id = request.get("request_id")
-    if not isinstance(request_id, str) or not request_id or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-" for c in request_id):
-        raise ReviewStoreError("REVIEW_INVALID_BATCH: invalid request id")
-    if request["review_generation"] != manifest.generation:
-        raise ReviewStoreError("REVIEW_STALE_GENERATION: review generation changed", "REVIEW_STALE_GENERATION")
-    request_digest = sha256_bytes(canonical_bytes(request))
-    receipt_path = _review_dir(root, review_id) / "requests" / f"{request['request_id']}.json"
+    receipt_path, request_digest = _decision_request(root, review_id, request, manifest.generation)
     with authority_lock(root, exclusive=True):
         require_no_pending_transaction(root)
         if grant_check is not None:
@@ -625,108 +794,58 @@ def save_decisions(
         if manifest_path.read_bytes() != canonical_bytes(manifest):
             raise ReviewStoreError("REVIEW_STALE_GENERATION: manifest changed before save", "REVIEW_STALE_GENERATION")
         if receipt_path.exists():
-            receipt = parse_json_strict(receipt_path.read_bytes())
-            if receipt.get("request_sha256") != request_digest:
-                raise ReviewStoreError("REVIEW_REQUEST_ID_CONFLICT: request id was reused", "REVIEW_REQUEST_ID_CONFLICT")
-            return receipt["result"]
-        # Per-item custody (spec 042): an item is stale iff a file IT rests on changed. The check
-        # stays inside the exclusive lock, before anything is written, and one stale item refuses
-        # the whole batch. Unknown ids fall through to REVIEW_STALE_DECISION below.
-        submitted = [
-            d["item_id"] for d in request["decisions"]
-            if isinstance(d, dict) and isinstance(d.get("item_id"), str) and d["item_id"] in item_by_id
-        ]
-        _refuse_stale_custody(root, manifest, custody, items, submitted, operation="decide")
-        existing = _events(root, review_id)
-        active = {}
-        for event in existing:
-            if event.get("kind") == "withdrawal":
-                active[event["item_id"]] = event["decision_revision"]
-            elif "decision_revision" in event:
-                active[event["item_id"]] = event["decision_revision"]
-        now = datetime.now(timezone.utc)
-        new_events: list[DecisionEvent] = []
-        seen = set()
-        for index, supplied in enumerate(request["decisions"]):
-            if not isinstance(supplied, dict) or supplied.get("item_id") in seen:
-                raise ReviewStoreError("REVIEW_INVALID_BATCH: duplicate or malformed decision")
-            seen.add(supplied["item_id"])
-            item = item_by_id.get(supplied["item_id"])
-            if item is None or supplied.get("item_revision") != item.revision or supplied.get("review_digest") != item.review_digest:
-                raise ReviewStoreError("REVIEW_STALE_DECISION: item revision changed", "REVIEW_STALE_DECISION")
-            expected = supplied.get("expected_decision_revision")
-            if expected != active.get(item.item_id, 0):
-                raise ReviewStoreError("REVIEW_STALE_DECISION: decision revision changed", "REVIEW_STALE_DECISION")
-            namespace = f"{manifest.campaign_id}:{review_id}:{request['request_id']}"
-            event_id = f"decision-{sha256_bytes(namespace.encode())[:16]}-{index:04d}"
-            approved = supplied.get("verdict") == "approve"
-            action = item.proposed_action.action
-            disposition = supplied.get("disposition")
-            verdict = supplied.get("verdict")
-            _validate_action_decision(item, verdict=verdict, disposition=disposition)
-            authority_id = f"review-decision-{sha256_bytes(event_id.encode())[:16]}" if approved else None
-            event = DecisionEvent(
-                event_id=event_id, request_id=request["request_id"], campaign_id=manifest.campaign_id,
-                review_id=review_id, item_id=item.item_id, item_revision=item.revision,
-                review_digest=item.review_digest, expected_decision_revision=expected,
-                decision_revision=expected + 1, verdict=supplied.get("verdict"), disposition=supplied.get("disposition"),
-                note=supplied.get("note", ""), reviewer=request["reviewer"], recorded_at=now,
-                supersedes_event=next((e["event_id"] for e in reversed(existing) if e.get("item_id") == item.item_id and e.get("kind") != "withdrawal"), None),
-                authority_record_id=authority_id, proposal_id=supplied.get("proposal_id"), proposal_digest=supplied.get("proposal_digest"),
-            )
-            new_events.append(event)
-        ledger = load_ledger(root)
-        validate_ledger_tip(root)
-        additions = []
-        superseded_authority_ids: set[str] = set()
-        for event in new_events:
-            prior_authority_id = None
-            if event.supersedes_event:
-                prior = next((entry for entry in existing if entry.get("event_id") == event.supersedes_event), None)
-                if prior is not None:
-                    prior_authority_id = prior.get("authority_record_id")
-                    if prior_authority_id:
-                        superseded_authority_ids.add(prior_authority_id)
-            if event.authority_record_id is None:
-                continue
-            item = item_by_id[event.item_id]
-            proposal_ref = None
-            if event.proposal_id is not None:
-                proposal_path = _reject_symlinks(root, _review_dir(root, review_id) / "proposals" / f"{event.proposal_id}.json")
-                if not proposal_path.is_file():
-                    raise ReviewStoreError("REVIEW_INVALID_PROPOSAL: approved proposal is missing", "REVIEW_INVALID_PROPOSAL")
-                proposal_payload = parse_json_strict(proposal_path.read_bytes())
-                if proposal_payload.get("proposal_digest") != event.proposal_digest:
-                    raise ReviewStoreError("REVIEW_INVALID_PROPOSAL: approved proposal digest differs", "REVIEW_INVALID_PROPOSAL")
-                proposal_ref = ReviewArtifactRef(kind=proposal_payload.get("kind"), id=event.proposal_id, digest=event.proposal_digest)
-            additions.append(ReviewDecisionRecord(
-                id=event.authority_record_id, revision=1, kind="review_decision", status="accepted", classification="RULED",
-                subject={"kind":"entity" if item.subject_ref.kind == "entity" else "topic", "id":str(item.subject_ref.subject_id)}, effective={"horizon":"open"},
-                audience={"grants":["gm"]}, projections=["planning"], recorded_at=event.recorded_at,
-                recorded_by=event.reviewer, campaign_id=manifest.campaign_id, review_id=review_id,
-                supersedes=prior_authority_id,
-                item_id=item.item_id, item_revision=item.revision, event_id=event.event_id,
-                decision_revision=event.decision_revision, event_digest=sha256_bytes(canonical_bytes(event)),
-                review_digest=item.review_digest, domain=item.domain.value, disposition=event.disposition.value,
-                proposal=proposal_ref,
-            ))
-        retained_records = [
-            record.model_copy(update={"revision": record.revision + 1, "status": "superseded"})
-            if isinstance(record, ReviewDecisionRecord) and record.id in superseded_authority_ids
-            else record
-            for record in ledger.records
-        ]
-        after_ledger = AuthorityLedger(version=ledger.version, campaign=ledger.campaign, revision=ledger.revision + 1, records=[*retained_records, *additions], conflicts=ledger.conflicts)
-        before_ledger = ledger_path(root).read_bytes()
-        after_bytes = ledger_bytes(after_ledger)
-        audit_id = f"event-review-{uuid.uuid4().hex}"
-        audit = {"id":audit_id,"reason":"review-decision","actor":request["reviewer"],"recorded_at":now.isoformat().replace("+00:00","Z"),"before_sha256":sha256_bytes(before_ledger),"after_sha256":sha256_bytes(after_bytes)}
-        result = {"request_id": request["request_id"], "events":[{"event_id":event.event_id,"item_id":event.item_id,"decision_revision":event.decision_revision} for event in new_events]}
-        targets = [TransactionTarget.create(_review_dir(root, review_id)/"events"/f"{event.event_id}.json", canonical_bytes(event)) for event in new_events]
-        targets += [TransactionTarget.replace(ledger_path(root), before_ledger, after_bytes), TransactionTarget.create(authority_dir(root)/"events"/f"{audit_id}.json", _json_bytes(audit)), TransactionTarget.replace(ledger_tip_path(root), ledger_tip_path(root).read_bytes(), _tip_bytes(audit_id, after_bytes)), TransactionTarget.create(receipt_path, canonical_bytes({"request_sha256":request_digest,"result":result}))]
-        journal = _prepare_transaction_locked(root, proposal_id=f"review-request-{request['request_id']}", proposal_sha256=request_digest, targets=targets)
+            return _receipt_result(receipt_path, request_digest)
+        receipts, targets = _prepare_decision_groups_locked(
+            root, (manifest, custody, items, _events(root, review_id)),
+            [(request, receipt_path, request_digest)],
+        )
+        journal = _prepare_transaction_locked(
+            root, proposal_id=f"review-request-{request['request_id']}",
+            proposal_sha256=request_digest, targets=targets,
+        )
         recover_transaction(root, journal["id"], _already_locked=True)
-        return result
+        return receipts[0]
+
+
+def save_decision_groups_locked(
+    root: Path,
+    review_id: str,
+    requests: list[dict],
+    *,
+    snapshot: tuple[ReviewManifest, SourceCustodyGeneration, tuple[ReviewItem, ...], list[dict]],
+    plan_digest: str,
+) -> list[dict]:
+    """Commit one confirmed card plan under its caller's exclusive lock."""
+    if not requests:
+        return []
+    manifest = snapshot[0]
+    groups = []
+    for request in requests:
+        path, digest = _decision_request(root, review_id, request, manifest.generation)
+        _reject_symlinks(root, path)
+        if path.exists():
+            _receipt_result(path, digest)
+            raise ReviewStoreError("REVIEW_STALE_DECISION: request is already recorded")
+        groups.append((request, path, digest))
+    receipts, targets = _prepare_decision_groups_locked(root, snapshot, groups)
+    journal = None
+    try:
+        journal = _prepare_transaction_locked(
+            root, proposal_id=f"review-cards-{plan_digest}", proposal_sha256=plan_digest, targets=targets,
+        )
+        recover_transaction(root, journal["id"], _already_locked=True)
+    except (Exception, KeyboardInterrupt) as exc:
+        if isinstance(exc, AuthorityError) and exc.code == "AUTH_RECOVERY" and exc.detail:
+            raise
+        # A journal may already be on disk if preparation failed during its final fsync.
+        try:
+            recovery = pending_transaction(root) if journal is None else _load_journal(root, journal["id"])
+        except (AuthorityError, OSError):
+            recovery = journal
+        if recovery is None:
+            raise
+        raise transaction_recovery_error(root, recovery, cause=exc) from exc
+    return receipts
 
 
 def retract_decision(campaign_dir: Path, review_id: str, *, event_id: str, expected_revision: int, reason: str, reviewer: str) -> dict:

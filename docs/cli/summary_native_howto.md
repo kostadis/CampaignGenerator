@@ -7,6 +7,8 @@
 > (`spec.md`, `research.md` R2 and R7, `contracts/cli.md`, `contracts/http.md`);
 > this page is the operator's manual and documents what the code does.
 
+For a GM-confirmed card plan, one confirmation saves all eligible decisions together. The review guide covers stale previews, grouped receipts and recovery after an interrupted save. [Review card decisions](summary_native_review.md#card-packets-review-cards-export-and-review-cards-decide)
+
 ## The things that confuse everyone first
 
 **1. This is a fourth rendering path, not a replacement for the other three.**

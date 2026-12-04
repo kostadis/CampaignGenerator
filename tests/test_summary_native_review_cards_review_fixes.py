@@ -30,8 +30,12 @@ def test_finding_reject_means_does_not_promise_to_block_signoff(tmp_path):
 
 def test_signoff_approved_with_the_rejected_finding_in_the_same_file(tmp_path):
     fx = custody_fx.build(tmp_path)
+    (fx.root / "config").mkdir(exist_ok=True)
+    (fx.root / "config" / "review.yaml").write_text("max_batch_decisions: 1\n", encoding="utf-8")
     packet = _fx_packet(fx)
     finding, signoff = fx.findings("a")[0], fx.signoff("a")
+    assert fx.decide([finding], reviewer="First GM")[0] == 0
+    (prior,) = _events(fx.root, fx.review_id)
     path = _decisions(fx.root, packet, {finding.item_id: ("reject", "the quote is wrong"),
                                          signoff.item_id: ("approve", "otherwise fine")})
     rc, plan = _decide_cmd(fx.root, fx.review_id, path)
@@ -50,7 +54,17 @@ def test_signoff_approved_with_the_rejected_finding_in_the_same_file(tmp_path):
     assert rc == 0, saved
     events = {e["item_id"]: e for e in _events(fx.root, fx.review_id)}
     assert events[signoff.item_id]["note"] == expected and events[signoff.item_id]["disposition"] == "document_signoff"
-    assert events[finding.item_id]["verdict"] == "reject"
+    rejected = next(e for e in _events(fx.root, fx.review_id) if e.get("supersedes_event") == prior["event_id"])
+    assert rejected["verdict"] == "reject" and rejected["reviewer"] == "GM"
+    assert rejected["note"] == cards.card_note(finding.item_id, "the quote is wrong")
+    assert events[signoff.item_id]["reviewer"] == "GM"
+    assert len(saved["data"]["saved"]) == 2
+    assert rejected["request_id"] != events[signoff.item_id]["request_id"]
+    ledger = {record.id: record for record in store.load_ledger(fx.root).records}
+    assert ledger[prior["authority_record_id"]].status == "superseded"
+    signoff_authority = ledger[events[signoff.item_id]["authority_record_id"]]
+    assert signoff_authority.recorded_by == "GM"
+    assert signoff_authority.event_id == events[signoff.item_id]["event_id"]
 
 
 def test_signoff_carries_a_reject_already_in_the_store_but_not_another_drafts(tmp_path):
@@ -175,6 +189,28 @@ def test_write_with_a_different_reviewer_than_planned_is_plan_changed(tmp_path):
 
 
 # ------------------------------------------------------------ 5. one snapshot, one stale report
+
+def test_changed_signoff_prerequisite_requires_fresh_confirmation(tmp_path):
+    fx = custody_fx.build(tmp_path)
+    packet = _fx_packet(fx)
+    signoff, finding = fx.signoff("a"), fx.findings("a")[0]
+    path = _decisions(fx.root, packet, {signoff.item_id: ("approve", "otherwise fine")})
+    rc, preview = _decide_cmd(fx.root, fx.review_id, path)
+    assert rc == 0, preview
+    assert "withRejectedFindings" not in _by_card(preview)[signoff.item_id]
+    assert fx.decide([finding], "reject", disposition="reject_action", note="wrong quote")[0] == 0
+    before = fx.review_tree_sha()
+    rc, changed = _decide_cmd(
+        fx.root, fx.review_id, path, "--write", "--plan-sha256", preview["data"]["planSha256"])
+    assert rc == 5 and changed["code"] == "REVIEW_CARDS_PLAN_CHANGED", changed
+    assert fx.review_tree_sha() == before
+    assert _by_card(changed)[signoff.item_id]["withRejectedFindings"] == [
+        {"itemId": finding.item_id, "line": 16, "note": "wrong quote"}
+    ]
+    rc, saved = _decide_cmd(
+        fx.root, fx.review_id, path, "--write", "--plan-sha256", changed["data"]["planSha256"])
+    assert rc == 0, saved
+
 
 def test_plan_decide_reads_one_snapshot_and_computes_stale_report_once(tmp_path, monkeypatch):
     fx = custody_fx.build(tmp_path)

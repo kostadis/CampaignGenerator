@@ -356,6 +356,23 @@ def plan_noise_class(root: Path, review_id: str, *, noise_class: str, verdict: s
     }
 
 
+def decision_requests(batches: list[list[dict]], *, generation: int, reviewer: str, prefix: str) -> list[dict]:
+    """Build the deterministic request for each ordered group of decisions."""
+    requests = []
+    for batch in batches:
+        digest = hashlib.sha256(
+            json.dumps([reviewer, batch], sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()[:20]
+        requests.append({
+            "version": 1,
+            "request_id": f"{prefix}-{digest}",
+            "review_generation": generation,
+            "reviewer": reviewer,
+            "decisions": batch,
+        })
+    return requests
+
+
 def submit_decisions(root: Path, review_id: str, *, generation: int, reviewer: str, decisions: list[dict], prefix: str,
                      batches: list[list[dict]] | None = None) -> list[dict]:
     """Save ``decisions`` in configured-size batches through ``save_decisions``.
@@ -385,17 +402,8 @@ def submit_decisions(root: Path, review_id: str, *, generation: int, reviewer: s
                  if isinstance(d, dict) and isinstance(d.get("item_id"), str) and d["item_id"] in known]
     _refuse_stale_custody(root, manifest, cust, snapshot_items, submitted, operation="decide")
     results = []
-    for index, batch in enumerate(batches):
-        digest = hashlib.sha256(
-            json.dumps([reviewer, batch], sort_keys=True, separators=(",", ":")).encode("utf-8")
-        ).hexdigest()[:20]
-        request = {
-            "version": 1,
-            "request_id": f"{prefix}-{digest}",
-            "review_generation": generation,
-            "reviewer": reviewer,
-            "decisions": batch,
-        }
+    requests = decision_requests(batches, generation=generation, reviewer=reviewer, prefix=prefix)
+    for index, request in enumerate(requests):
         try:
             results.append(save_decisions(root, review_id, request))
         except ReviewStoreError as exc:

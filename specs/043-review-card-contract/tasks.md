@@ -123,7 +123,7 @@ description: "Task list for 043 review card contract (#643 slice 1, #655)"
     2. For an Approve on a sign-off it refuses the card with the blocker code if `npc_signoff_blocker` fails.
     3. Otherwise it calls `expand`, with `noop` for `identical`, `supersede` for `differs` and `record` for `new`.
   - It runs `custody.stale_report` over all record and supersede members. A card with any stale member is refused with `REVIEW_STALE_CUSTODY` and `custody.refusal_detail` as data (spec 042).
-  - It computes `planSha256` over the canonical `cards` list.
+  - It computes `planSha256` over the canonical `{campaignId, reviewId, packetId, generation, reviewer, cards}` (updated in spec 051).
 - [X] T017 [US1] In `cards.py`, implement `apply_decide(root, review_id, decisions, *, reviewer, plan_sha256) -> dict`.
   - It rebuilds the plan. A hash that differs from `plan_sha256` raises `REVIEW_CARDS_PLAN_CHANGED`, with the new plan as detail.
   - It packs the record and supersede decisions into card-aligned batches (T018) and calls `delegated.submit_decisions(..., prefix=f"cards-{packet_id}", batches=…)`.

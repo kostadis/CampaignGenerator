@@ -32,9 +32,10 @@ DOCUMENT_ANCHOR = "__document__"
 class AuthorityError(ValueError):
     """A deliberate refusal with a stable authority error code."""
 
-    def __init__(self, message: str, code: str = "AUTH_VALIDATION"):
+    def __init__(self, message: str, code: str = "AUTH_VALIDATION", *, detail: dict | None = None):
         super().__init__(message)
         self.code = code
+        self.detail = detail
 
 
 class StrictModel(BaseModel):

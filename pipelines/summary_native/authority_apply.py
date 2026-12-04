@@ -6,6 +6,7 @@ import difflib
 import fcntl
 import json
 import os
+import shlex
 import threading
 import uuid
 from dataclasses import dataclass
@@ -313,11 +314,31 @@ def campaign_lock_if_enabled(campaign_dir: Path, *, exclusive: bool) -> Iterator
         yield
 
 
+def transaction_recovery_error(
+    campaign_dir: Path, journal: dict, *, cause: BaseException | None = None,
+) -> AuthorityError:
+    """Describe the durable transaction and how to inspect or resume it."""
+    identifier = journal["id"]
+    command = f"summary_native authority recover {identifier} --campaign-dir {shlex.quote(str(campaign_dir))}"
+    state = journal["state"]
+    if state == "attention_required":
+        problem = journal.get("error") or "AUTH_RECOVERY: transaction requires attention"
+        message = f"{problem}. Resolve the unexpected bytes before running `{command}`."
+    elif state == "committed":
+        message = f"AUTH_RECOVERY: transaction committed. Retrieve its status with `{command}`."
+    else:
+        problem = f" ({cause})" if cause is not None and str(cause) else ""
+        message = f"AUTH_PENDING_TRANSACTION: transaction requires recovery{problem}. Run `{command}`."
+    return AuthorityError(
+        message, "AUTH_RECOVERY",
+        detail={"transaction_id": identifier, "recovery_command": command, "state": state},
+    )
+
+
 def require_no_pending_transaction(campaign_dir: Path) -> None:
     pending = pending_transaction(campaign_dir)
     if pending:
-        identifier = pending.get("id", "unknown")
-        raise AuthorityError(f"AUTH_PENDING_TRANSACTION: recover with `summary_native authority recover {identifier}`", "AUTH_RECOVERY")
+        raise transaction_recovery_error(campaign_dir, pending)
 
 
 @dataclass(frozen=True)
@@ -445,60 +466,71 @@ def recover_transaction(campaign_dir: Path, transaction_id: str, *, _already_loc
         journal = _load_journal(root, transaction_id)
         if journal.get("state") == "committed":
             return journal
-        statuses = []
-        for target in journal["targets"]:
+        try:
+            return _recover_transaction_locked(root, journal.copy())
+        except OSError as exc:
+            try:
+                persisted = _load_journal(root, transaction_id)
+            except (AuthorityError, OSError):
+                persisted = journal
+            raise transaction_recovery_error(root, persisted, cause=exc) from exc
+
+
+def _recover_transaction_locked(root: Path, journal: dict) -> dict:
+    statuses = []
+    for target in journal["targets"]:
+        target_path = _inside(Path(target["path"]), root)
+        # Missing and empty are materially different for recovery.  A
+        # journal only permits a missing target when its approved before
+        # snapshot is itself empty and has the matching digest.
+        if not target_path.exists():
+            current = None
+        else:
+            current = target_path.read_bytes()
+        digest = None if current is None else sha256_bytes(current)
+        before_snapshot = _inside(root / target["before_snapshot"], root).read_bytes()
+        after_snapshot = _inside(root / target["after_snapshot"], root).read_bytes()
+        if sha256_bytes(before_snapshot) != target["before_sha256"] or sha256_bytes(after_snapshot) != target["after_sha256"]:
+            raise AuthorityError("AUTH_RECOVERY: immutable snapshot digest does not match approved journal", "AUTH_RECOVERY")
+        if target["after_exists"] and digest == target["after_sha256"]:
+            statuses.append("after")
+        elif not target["after_exists"] and current is None and after_snapshot == b"":
+            statuses.append("after")
+        elif target["before_exists"] and digest == target["before_sha256"]:
+            statuses.append("before")
+        elif not target["before_exists"] and current is None and before_snapshot == b"":
+            statuses.append("before")
+        else:
+            journal["state"] = "attention_required"
+            observed = "MISSING" if digest is None else digest
+            journal["error"] = f"AUTH_UNEXPECTED_RECOVERY_BYTES: {target_path} expected {target['before_sha256']} or {target['after_sha256']}, got {observed}"
+            _save_journal(root, journal)
+            raise transaction_recovery_error(root, journal)
+    journal["state"] = "writing"
+    _save_journal(root, journal)
+    for target, state in zip(journal["targets"], statuses):
+        if state == "before":
             target_path = _inside(Path(target["path"]), root)
-            # Missing and empty are materially different for recovery.  A
-            # journal only permits a missing target when its approved before
-            # snapshot is itself empty and has the matching digest.
-            if not target_path.exists():
-                current = None
+            if target["after_exists"]:
+                approved = _inside(root / target["after_snapshot"], root).read_bytes()
+                atomic_write_bytes(target_path, approved)
             else:
-                current = target_path.read_bytes()
-            digest = None if current is None else sha256_bytes(current)
-            before_snapshot = _inside(root / target["before_snapshot"], root).read_bytes()
-            after_snapshot = _inside(root / target["after_snapshot"], root).read_bytes()
-            if sha256_bytes(before_snapshot) != target["before_sha256"] or sha256_bytes(after_snapshot) != target["after_sha256"]:
-                raise AuthorityError("AUTH_RECOVERY: immutable snapshot digest does not match approved journal", "AUTH_RECOVERY")
-            if target["after_exists"] and digest == target["after_sha256"]:
-                statuses.append("after")
-            elif not target["after_exists"] and current is None and after_snapshot == b"":
-                statuses.append("after")
-            elif target["before_exists"] and digest == target["before_sha256"]:
-                statuses.append("before")
-            elif not target["before_exists"] and current is None and before_snapshot == b"":
-                statuses.append("before")
-            else:
-                journal["state"] = "attention_required"
-                observed = "MISSING" if digest is None else digest
-                journal["error"] = f"AUTH_UNEXPECTED_RECOVERY_BYTES: {target_path} expected {target['before_sha256']} or {target['after_sha256']}, got {observed}"
-                _save_journal(root, journal)
-                raise AuthorityError(journal["error"], "AUTH_RECOVERY")
-        journal["state"] = "writing"
-        _save_journal(root, journal)
-        for target, state in zip(journal["targets"], statuses):
-            if state == "before":
-                target_path = _inside(Path(target["path"]), root)
-                if target["after_exists"]:
-                    approved = _inside(root / target["after_snapshot"], root).read_bytes()
-                    atomic_write_bytes(target_path, approved)
-                else:
-                    target_path.unlink()
-                    directory_fd = os.open(target_path.parent, os.O_RDONLY)
-                    try:
-                        os.fsync(directory_fd)
-                    finally:
-                        os.close(directory_fd)
-        for target in journal["targets"]:
-            written = _inside(Path(target["path"]), root)
-            actual = sha256_bytes(written.read_bytes()) if written.exists() else None
-            if target["after_exists"] and actual != target["after_sha256"]:
-                raise AuthorityError("AUTH_RECOVERY: target write did not produce approved digest", "AUTH_RECOVERY")
-            if not target["after_exists"] and written.exists():
-                raise AuthorityError("AUTH_RECOVERY: target write did not produce approved digest", "AUTH_RECOVERY")
-        journal["state"] = "committed"
-        _save_journal(root, journal)
-        return journal
+                target_path.unlink()
+                directory_fd = os.open(target_path.parent, os.O_RDONLY)
+                try:
+                    os.fsync(directory_fd)
+                finally:
+                    os.close(directory_fd)
+    for target in journal["targets"]:
+        written = _inside(Path(target["path"]), root)
+        actual = sha256_bytes(written.read_bytes()) if written.exists() else None
+        if target["after_exists"] and actual != target["after_sha256"]:
+            raise AuthorityError("AUTH_RECOVERY: target write did not produce approved digest", "AUTH_RECOVERY")
+        if not target["after_exists"] and written.exists():
+            raise AuthorityError("AUTH_RECOVERY: target write did not produce approved digest", "AUTH_RECOVERY")
+    journal["state"] = "committed"
+    _save_journal(root, journal)
+    return journal
 
 
 def append_authority_event(campaign_dir: Path, *, reason: str, actor: str, before: bytes, after: bytes, transaction_id: str | None = None) -> Path:
