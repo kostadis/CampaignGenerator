@@ -246,6 +246,39 @@ def cmd_add(args: argparse.Namespace) -> int:
 
 # ── project ──────────────────────────────────────────────────────────────────
 
+def _check_alias_projection_destination(campaign_dir: Path, destination: Path,
+                                        projection: dict[str, list[str]]) -> None:
+    """Refuse to replace known transcription data or an unreadable destination."""
+    from entity_registry.resolve import GLOSSARY_REL, parse_glossary
+
+    try:
+        destination.lstat()
+    except FileNotFoundError:
+        return
+    glossary = campaign_dir / GLOSSARY_REL
+    for transcription_source in (campaign_dir / "docs/ensemble/aliases.json", glossary):
+        if transcription_source.exists() and destination.samefile(transcription_source):
+            raise ValueError(f"shares a file with transcription source {transcription_source}")
+
+    existing = json.loads(destination.read_text(encoding="utf-8"))
+    if not isinstance(existing, dict) or any(
+        not isinstance(variants, list) or any(not isinstance(value, str) for value in variants)
+        for variants in existing.values()
+    ):
+        raise ValueError("expected an alias projection mapping names to lists of strings")
+
+    def pairs(mapping):
+        return {(norm_subject(name), norm_subject(alias))
+                for name, aliases in mapping.items() for alias in aliases}
+
+    glossary_pairs = {(norm_subject(row["canonical"]), norm_subject(wrong))
+                      for row in parse_glossary(glossary) for wrong in row["wrong"]}
+    conflicts = (pairs(existing) & glossary_pairs) - pairs(projection)
+    if conflicts:
+        corrected, wrong = min(conflicts)
+        raise ValueError(f"contains transcription correction {wrong!r} → {corrected!r} from {glossary}")
+
+
 def cmd_project(args: argparse.Namespace) -> int:
     campaign_dir = Path(args.campaign_dir)
     path = find_registry(campaign_dir)
@@ -257,8 +290,15 @@ def cmd_project(args: argparse.Namespace) -> int:
     docs_dir = path.parent
 
     aliases_path = docs_dir / "aliases.json"
+    projection = reg.canonical_to_aliases()
+    try:
+        _check_alias_projection_destination(campaign_dir, aliases_path, projection)
+    except (OSError, ValueError, RecursionError) as exc:
+        print(f"Error: cannot refresh identity projection {aliases_path}: {exc}", file=sys.stderr)
+        return 1
+
     aliases_path.write_text(
-        json.dumps(reg.canonical_to_aliases(), indent=2, ensure_ascii=False),
+        json.dumps(projection, indent=2, ensure_ascii=False),
         encoding="utf-8",
     )
 
@@ -1138,25 +1178,17 @@ def collect_check_findings(campaign_dir: Path, reg: Registry) -> dict:
                     f"them to {sorted(resolved)}"
                 )
 
-    # (a5) aliases.json grouping drift ------------------------------------------
-    aliases_json_path = campaign_dir / "docs" / "ensemble" / "aliases.json"
-    if not summary_native and aliases_json_path.is_file():
-        try:
-            aliases_data = json.loads(aliases_json_path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError as exc:
-            print(f"WARNING: could not parse {aliases_json_path}: {exc}", file=sys.stderr)
-            aliases_data = {}
-        for canonical, variants in aliases_data.items():
-            group = [canonical, *variants]
-            if len(group) < 2:
-                continue
-            legacy_display_names.extend(group)
-            resolved = _resolved_entity_names(reg, group)
-            if len(resolved) > 1 or "MISSING" in resolved:
-                grouping_findings.append(
-                    f"aliases.json groups {group!r} but registry resolves them "
-                    f"to {sorted(resolved)}"
-                )
+    # Neither the untyped ensemble map nor the registry's own projection is
+    # independent identity evidence. Presence accounting uses the same sources.
+    source_notices = [
+        {"path": relative, "reason": reason}
+        for relative, reason in (
+            ("docs/ensemble/aliases.json", "Untyped alias map may contain transcription repairs. "
+                                           "Excluded from identity comparisons."),
+            ("docs/aliases.json", "Registry projection is derived output. Excluded from identity comparisons."),
+        )
+        if (campaign_dir / relative).exists() or (campaign_dir / relative).is_symlink()
+    ]
 
     # (b) fuzzy near-duplicates — suppress settled GM rulings ------------------
     suppressed = _suppressed_pairs(reg)
@@ -1205,6 +1237,7 @@ def collect_check_findings(campaign_dir: Path, reg: Registry) -> dict:
 
     return {
         "grouping": grouping_findings,
+        "source_notices": source_notices,
         "module_divergence": module_divergence,
         "fuzzy": fuzzy_findings,
         "missing_from_registry": missing_from_registry,
@@ -1256,6 +1289,11 @@ def cmd_check(args: argparse.Namespace) -> int:
         print("\n=== Departures from module inventories (informational) ===")
         for finding in findings["module_divergence"]:
             print(f"  {finding}")
+
+    if findings["source_notices"]:
+        print("\n=== Skipped identity sources (informational) ===")
+        for notice in findings["source_notices"]:
+            print(f"  {notice['path']} — {notice['reason']}")
 
     print("\n=== Presence drift (informational) ===")
     print(f"  in scanned source(s) but not in registry ({len(missing_from_registry)}):")

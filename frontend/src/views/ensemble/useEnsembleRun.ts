@@ -229,6 +229,7 @@ export interface RegistryCheck {
   fuzzy: string[]
   missing_from_registry: string[]
   missing_from_legacy: string[]
+  source_notices?: { path: string; reason: string }[]
   clean: boolean
 }
 

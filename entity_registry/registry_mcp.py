@@ -444,7 +444,8 @@ def build_server(campaign_dir: Path):
     @mcp.tool()
     def registry_project_tool() -> str:
         """Regenerate docs/aliases.json and docs/entity_inventory.md from the
-        current registry. Safe, idempotent, read-derived — call this after any
+        current registry. Refuses a known transcription file at the identity
+        output path. Call this after any
         registry_add/alias/merge/mark_* call so the projected files consumed by
         the ensemble pipeline stay in sync.
         """
@@ -454,10 +455,11 @@ def build_server(campaign_dir: Path):
     def registry_check_tool() -> str:
         """Read-only. Surface drift between the registry and the legacy scattered
         stores it's meant to replace (.dedup_state.json, inventory markdown,
-        .alias_decisions.json, dossier frontmatter, aliases.json): grouping
+        .alias_decisions.json and dossier frontmatter): grouping
         drift (primary, high-confidence), fuzzy near-duplicates (secondary,
         review — do not assume), and presence drift (informational). Never
-        writes anything. Run this before deciding whether any alias/merge/
+        writes anything. Untyped alias maps appear only as skipped sources.
+        Run this before deciding whether any alias/merge/
         mark_* call is warranted.
         """
         return registry_check(campaign_dir)
