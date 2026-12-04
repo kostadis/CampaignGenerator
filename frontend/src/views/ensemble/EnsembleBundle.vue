@@ -113,8 +113,16 @@ function runThreads() {
           <ul v-if="registry.check.grouping.length" class="findings">
             <li v-for="(f, i) in registry.check.grouping" :key="i">{{ f }}</li>
           </ul>
-          <p v-if="registry.check.clean" class="hint ok-note">✓ No drift against legacy stores.</p>
+          <p v-if="registry.check.clean" class="hint ok-note">✓ No drift in the identity sources checked.</p>
 
+          <details v-if="registry.check.source_notices?.length">
+            <summary>Skipped identity sources ({{ registry.check.source_notices.length }})</summary>
+            <ul class="findings">
+              <li v-for="notice in registry.check.source_notices" :key="notice.path">
+                <code>{{ notice.path }}</code> — {{ notice.reason }}
+              </li>
+            </ul>
+          </details>
           <details v-if="registry.check.fuzzy.length">
             <summary>Fuzzy near-dups ({{ registry.check.fuzzy.length }}) — review material, not errors</summary>
             <ul class="findings"><li v-for="(f, i) in registry.check.fuzzy" :key="i">{{ f }}</li></ul>

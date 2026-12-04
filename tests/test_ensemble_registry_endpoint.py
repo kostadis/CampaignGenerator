@@ -61,11 +61,7 @@ entities:
     assert body["check"]["clean"] is True
 
 
-def test_drift_against_legacy_store_surfaces_grouping_finding(tmp_path, monkeypatch):
-    """docs/ensemble/aliases.json (the legacy store cmd_check's grouping detector (a5)
-    reads, per entity_registry/registry.py) grouping two names the registry
-    resolves to two DIFFERENT entities — that's grouping drift, and it must
-    flip `clean` to False."""
+def test_reviewed_drift_and_skipped_map_surface_separately(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     _write(tmp_path / "docs" / "entity_registry.yaml", """\
 version: 1
@@ -75,16 +71,19 @@ entities:
   - name: Kazryn Nyantani
     type: npc
 """)
-    _write(tmp_path / "docs" / "ensemble" / "aliases.json",
-           '{"Grundar": ["Kazryn Nyantani"]}')
+    _write(tmp_path / "docs/ensemble/aliases.json", '{"Grundar": ["Unregistered Garble"]}')
+    url = "/api/ensemble/registry"
+    check = client.get(url).json()["check"]
+    assert check["grouping"] == [] and check["clean"] is True
+    assert check["missing_from_registry"] == []
+    assert [notice["path"] for notice in check["source_notices"]] == ["docs/ensemble/aliases.json"]
 
-    r = client.get("/api/ensemble/registry")
-    assert r.status_code == 200
-    body = r.json()
-    assert body["found"] is True
-    assert body["error"] is None
-    assert body["check"]["grouping"], "expected a grouping-drift finding"
-    assert body["check"]["clean"] is False
+    _write(tmp_path / "docs/ensemble/.alias_decisions.json",
+           '{"decisions":[{"status":"approved","canonical":"Grundar","candidates":["Grundar","Kazryn Nyantani"]}]}')
+    changed = client.get(url).json()["check"]
+    assert len(changed["grouping"]) == 1 and "alias-decisions" in changed["grouping"][0]
+    assert changed["clean"] is False
+    assert changed["source_notices"] == check["source_notices"]
 
 
 def test_invalid_registry_reports_error_with_no_counts(tmp_path, monkeypatch):

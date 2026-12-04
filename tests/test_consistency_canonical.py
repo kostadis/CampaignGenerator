@@ -16,6 +16,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from session_doc import check_consistency, sd_consistency  # noqa: E402
+from entity_registry import registry  # noqa: E402
 
 _REGISTRY_YAML = """\
 version: 1
@@ -52,6 +53,14 @@ def _make_campaign(tmp_path: Path) -> Path:
 
 def test_check_consistency_auto_loads_registry_as_canon(tmp_path, monkeypatch):
     campaign_dir = _make_campaign(tmp_path)
+    alias_map = campaign_dir / "docs/ensemble/aliases.json"
+    alias_map.parent.mkdir()
+    alias_map.write_text('{"Kalan Strongbranch": ["Kallen Strongbrunch"]}', encoding="utf-8")
+    registry_path = campaign_dir / "docs/entity_registry.yaml"
+    original = registry_path.read_bytes()
+    assert registry.main(["check", str(campaign_dir)]) in (0, 1)
+    assert registry_path.read_bytes() == original
+
     doc_path = campaign_dir / "session-doc.md"
     doc_path.write_text("Kalan Stormbranch showed up.", encoding="utf-8")
 
@@ -74,6 +83,7 @@ def test_check_consistency_auto_loads_registry_as_canon(tmp_path, monkeypatch):
     user_prompt = _content_text(calls[0]["user"])
     assert "AUTHORITATIVE CANON" in user_prompt
     assert "Kalan Strongbranch" in user_prompt
+    assert "Stormbranch" in user_prompt and "Kallen Strongbrunch" not in user_prompt
     assert "Ilvara" in user_prompt and "Sylvira" in user_prompt  # distinct pair rendered
     assert "## Rejected aliases (settled negatives; do not re-propose)" in user_prompt
     assert (

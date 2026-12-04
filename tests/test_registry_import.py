@@ -794,46 +794,107 @@ def test_check_frontmatter_grouping_no_drift_when_registry_agrees(tmp_path, caps
     assert "0 grouping-drift" in out
 
 
-# ── check: (a5) aliases.json grouping drift ─────────────────────────────────
+# ── check: untyped alias maps ───────────────────────────────────────────────
 
-def test_check_aliases_json_grouping_drift_detected(tmp_path, capsys):
+@pytest.mark.parametrize("map_text", [
+    '{"Klarg": ["Clarg", "Captain Klarg"], "Glasstaff": ["Glastaff"]}',
+    "[malformed",
+])
+def test_check_excludes_untyped_alias_map_from_grouping_and_presence(tmp_path, capsys, map_text):
     campaign_dir = _init(tmp_path)
-    # Registry has canonical and alias as SEPARATE entities...
-    assert registry.main(["add", str(campaign_dir), "--name", "Ilvara Mizzrym", "--type", "npc", "--yes"]) == 0
-    assert registry.main(["add", str(campaign_dir), "--name", "Ilvara", "--type", "npc", "--yes"]) == 0
+    assert registry.main(["add", str(campaign_dir), "--name", "Klarg", "--type", "npc", "--yes"]) == 0
+    assert registry.main(["add", str(campaign_dir), "--name", "Glasstaff", "--type", "npc", "--yes"]) == 0
+    ensemble_dir = campaign_dir / "docs/ensemble"
+    ensemble_dir.mkdir()
+    alias_map = ensemble_dir / "aliases.json"
+    alias_map.write_text(map_text, encoding="utf-8")
+    glossary = campaign_dir / "notes/vtt_transcription_corrections.md"
+    glossary.parent.mkdir(exist_ok=True)
+    glossary.write_text("| Clarg | **Klarg** |\n| Glastaff | **Glasstaff** |\n", encoding="utf-8")
+    registry_path = campaign_dir / "docs/entity_registry.yaml"
+    before = {path: path.read_bytes() for path in (alias_map, glossary, registry_path)}
+    capsys.readouterr()
 
-    ensemble_dir = campaign_dir / "docs" / "ensemble"
-    ensemble_dir.mkdir(parents=True)
-    (ensemble_dir / "aliases.json").write_text(
-        json.dumps({"Ilvara Mizzrym": ["Ilvara"]}), encoding="utf-8",
-    )
-
-    rc = registry.main(["check", str(campaign_dir)])
-    assert rc == 1
+    assert registry.main(["check", str(campaign_dir)]) == 0
     out = capsys.readouterr().out
-    assert "aliases.json groups" in out
-    assert "Ilvara Mizzrym" in out
-    assert "Ilvara" in out
+    assert "Skipped identity sources" in out and "docs/ensemble/aliases.json" in out
+    assert "0 grouping-drift" in out and "0 missing-from-registry" in out and "0 missing-from-legacy" in out
+    assert "Clarg" not in out and "Glastaff" not in out
+    assert all(path.read_bytes() == raw for path, raw in before.items())
 
 
-def test_check_aliases_json_grouping_no_drift_when_registry_agrees(tmp_path, capsys):
+def test_untyped_map_cannot_change_reviewed_merge_and_split_findings(tmp_path):
     campaign_dir = _init(tmp_path)
-    assert registry.main([
-        "add", str(campaign_dir), "--name", "Ilvara Mizzrym", "--type", "npc",
-        "--aliases", "Ilvara", "--yes",
-    ]) == 0
+    reg = Registry(version=1, campaign="fixture", entities=[
+        Entity(name="Mira Vale", type="npc"), Entity(name="Captain Mira", type="npc"),
+        Entity(name="Klarg", type="npc", aliases=["Watcher"]),
+    ])
+    ensemble_dir = campaign_dir / "docs/ensemble"
+    ensemble_dir.mkdir()
+    (ensemble_dir / ".alias_decisions.json").write_text(json.dumps({"decisions": [
+        {"status": "approved", "canonical": "Mira Vale", "candidates": ["Mira Vale", "Captain Mira"]},
+        {"status": "rejected", "canonical": None, "candidates": ["Klarg", "Watcher"]},
+    ]}), encoding="utf-8")
+    before = registry.collect_check_findings(campaign_dir, reg)
+    (ensemble_dir / "aliases.json").write_text('{"Klarg":["Clarg"]}', encoding="utf-8")
+    after = registry.collect_check_findings(campaign_dir, reg)
+    assert len(after["grouping"]) == 2
+    assert any("approved group" in item and "Captain Mira" in item for item in after["grouping"])
+    assert any("rejected group" in item and "Watcher" in item for item in after["grouping"])
+    assert after.pop("source_notices")[0]["path"] == "docs/ensemble/aliases.json"
+    before.pop("source_notices")
+    assert after == before
 
-    ensemble_dir = campaign_dir / "docs" / "ensemble"
-    ensemble_dir.mkdir(parents=True)
-    (ensemble_dir / "aliases.json").write_text(
-        json.dumps({"Ilvara Mizzrym": ["Ilvara"]}), encoding="utf-8",
-    )
 
-    rc = registry.main(["check", str(campaign_dir)])
-    assert rc == 0
-    out = capsys.readouterr().out
-    assert "aliases.json groups" not in out
-    assert "0 grouping-drift" in out
+@pytest.mark.parametrize("existing, success", [
+    ('{"Old Identity":["Old Nickname"]}', True),
+    ('{"Klarg":["Clarg"]}', False),
+    ('{"Klarg":"Clarg"}', False),
+    ('{broken', False),
+])
+def test_project_preserves_transcription_and_checks_destination_first(tmp_path, capsys, existing, success):
+    campaign_dir = _init(tmp_path)
+    assert registry.main(["add", str(campaign_dir), "--name", "Klarg", "--type", "npc",
+                          "--aliases", "Captain Klarg", "--yes"]) == 0
+    docs = campaign_dir / "docs"
+    ensemble = docs / "ensemble"
+    ensemble.mkdir()
+    repairs = ensemble / "aliases.json"
+    repairs.write_text('{"Klarg":["Clarg"]}', encoding="utf-8")
+    glossary = campaign_dir / "notes/vtt_transcription_corrections.md"
+    glossary.parent.mkdir(exist_ok=True)
+    glossary.write_text("| Clarg | **Klarg** |\n", encoding="utf-8")
+    projection = docs / "aliases.json"
+    projection.write_text(existing, encoding="utf-8")
+    inventory = docs / "entity_inventory.md"
+    inventory.write_text("old inventory", encoding="utf-8")
+    before = {path: path.read_bytes() for path in (repairs, glossary, projection, inventory)}
+
+    assert registry.main(["project", str(campaign_dir)]) == (0 if success else 1)
+    assert repairs.read_bytes() == before[repairs] and glossary.read_bytes() == before[glossary]
+    if success:
+        assert json.loads(projection.read_text()) == {"Klarg": ["Captain Klarg"]}
+        assert "GENERATED" in inventory.read_text()
+    else:
+        assert str(projection) in capsys.readouterr().err
+        assert all(path.read_bytes() == raw for path, raw in before.items())
+
+
+def test_project_refuses_destination_linked_to_transcription_map(tmp_path, capsys):
+    campaign_dir = _init(tmp_path)
+    docs = campaign_dir / "docs"
+    ensemble = docs / "ensemble"
+    ensemble.mkdir()
+    repairs = ensemble / "aliases.json"
+    repairs.write_text('{"Klarg":["Clarg"]}', encoding="utf-8")
+    projection = docs / "aliases.json"
+    projection.symlink_to(repairs)
+    before = repairs.read_bytes()
+
+    assert registry.main(["project", str(campaign_dir)]) == 1
+    assert "shares a file with transcription source" in capsys.readouterr().err
+    assert projection.is_symlink() and repairs.read_bytes() == before
+    assert not (docs / "entity_inventory.md").exists()
 
 
 def test_check_ignores_projected_aliases_when_ensemble_absent(tmp_path, capsys):
