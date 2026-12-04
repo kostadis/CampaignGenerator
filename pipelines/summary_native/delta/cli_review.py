@@ -77,10 +77,12 @@ def _chapter(path: Path) -> int | None:
 
 
 def _handoff_npc(root: Path, plan: DeltaPlan) -> dict:
+    from pipelines.summary_native import npc_authored, npc_compose
     from pipelines.summary_native.review.cli import _create_combined_dossier_handoff
     from pipelines.summary_native.review.store import ReviewStoreError
 
-    from . import npc_update
+    from . import npc_baseline, npc_update, publication_service
+    from .publication_remote import DESTINATION_REL
     from .records_io import write_json
 
     state = npc_update.load_state(root, plan.plan_id)
@@ -92,8 +94,39 @@ def _handoff_npc(root: Path, plan: DeltaPlan) -> dict:
         stems[slug] for slug, hashes in previous.member_hashes.items()
         if slug in stems and "dependencies" not in hashes and not graph.item_stale(stems[slug], old_digests)
     } if previous is not None else set()
-    refreshed = npc_update.refresh_review_dependencies(graph, stems.values(), old_digests)
     dossiers, slugs, reads = _dossiers(root, plan, state)
+    verified_drafts = set()
+    if (root / DESTINATION_REL).is_file():
+        reports = npc_update.verify(root, plan)
+        failed = sorted(subject for subject, report in reports.items() if report["verdict"] != "pass")
+        if failed:
+            raise DeltaRefusal("final NPC draft verification failed: " + ", ".join(failed)
+                               + ". Repair the draft and run delta npc verify.", EXIT_REFUSAL)
+        directory = npc_baseline.npc_root_for(root) / state["range"]
+        for dossier in dossiers:
+            subject, stem = dossier["npc"], dossier["id"]
+            draft = root / dossier["draft_path"]
+            authored = npc_compose.authored_path_for(root, subject)
+            composition = directory / "gm" / f"{stem}.md"
+            try:
+                if not composition.is_file() or composition.read_bytes() != npc_compose.compose_text(
+                    subject, draft.read_bytes().decode("utf-8"), npc_authored.load_secrets(authored, subject),
+                    authored.read_bytes() if authored.is_file() else None,
+                ).encode():
+                    npc_compose.compose_gm(draft, authored, composition, subject, stem)
+            except npc_authored.AuthoredError as exc:
+                raise DeltaRefusal(str(exc)) from exc
+            dossier["composition_path"] = composition.relative_to(root).as_posix()
+            dossier["composition_sha256"] = hashlib.sha256(composition.read_bytes()).hexdigest()
+            verified_drafts.add(stem)
+        preflight = publication_service.preflight(root, plan, [dossier["npc"] for dossier in dossiers])
+        if not preflight["eligible"]:
+            details = "; ".join(f"{path}: {reason}" for path, reason in preflight["issues"].items())
+            raise DeltaRefusal(f"NPC publication preflight found mismatches: {details}", EXIT_REFUSAL)
+        for dossier, slug in zip(dossiers, slugs):
+            dossier["publication_sha256"] = preflight["reviewed"][slug]
+    digests = npc_update.current_digests(root, plan.plan_id, graph) if verified_drafts else old_digests
+    refreshed = npc_update.refresh_review_dependencies(graph, stems.values(), digests, verified_drafts=verified_drafts)
     for dossier in dossiers:
         dossier["dependency_sha256"] = npc_update.review_dependencies_digest(graph, dossier["id"])
     try:

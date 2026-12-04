@@ -665,3 +665,53 @@ def test_publish_and_recover_across_two_sparse_campaign_checkouts(tmp_path, caps
         assert receipt.startswith("docs/")
         expected = result["members"][0]["receipt"]
         assert json.loads(git_bytes(remote, "show", f"{result['remote_revision']}:{relative}/{receipt}")) == expected
+
+
+def test_preflight_reports_missing_destination_summary_and_stale_composition(publication_campaign, capsys):
+    campaign = publication_campaign
+    root, plan = campaign.original, campaign.plan
+    source = "docs/summaries/003-the-new-fire.md"
+    _advance(campaign, {source: None})
+    gm_rel = "docs/npcs/summary_native/ch001-003/gm/npc_brannoc_ironvein.md"
+    gm = root / gm_rel
+    gm.write_bytes(gm.read_bytes() + b"\nStale composition.\n")
+    args = _publish_args(root, plan, SELECTED[:1])
+    args[2] = "preflight"
+
+    code, report = invoke(capsys, *args)
+
+    assert code == 3, report
+    assert set(report["affected_inputs"]) == {source, gm_rel}
+    assert not npc_update.preview_record_path(root, plan.plan_id).exists()
+
+
+def test_separate_quote_attribution_survives_assembly_and_preview(publication_campaign, capsys):
+    from pipelines.summary_native import npc_check
+    from pipelines.summary_native.delta.cli_review import _handoff_npc
+
+    root, plan = publication_campaign.original, publication_campaign.plan
+    approved = handoff_and_sign(root, capsys, {
+        "npc_brannoc_ironvein": "Brannoc Ironvein", "npc_tobin_fenwick": "Tobin Fenwick",
+    }, plan)
+    draft = root / "docs/npcs/summary_native/ch001-003/draft/npc_brannoc_ironvein.md"
+    text = draft.read_text()
+    before, _, rest = text.partition("## Notable Quotes")
+    old_section, _, after = rest.partition("## Arc-Score Candidates")
+    quote = '> "Let it burn, then. Let it burn."\n\n— Brannoc Ironvein [ch 003 / moment]'
+    prior = "## Notable Quotes" + old_section.replace(quote.replace("\n\n", "\n"), "")
+    assembled, drops = npc_update.assemble(
+        prior, f"## Notable Quotes\n\n{quote}\n", 2, ["## Notable Quotes"]
+    )
+    assert quote in assembled and not drops
+    assert len(npc_check.quotes_in(assembled.splitlines())) == 2
+    repaired = before + assembled + "\n## Arc-Score Candidates" + after
+    draft.write_bytes(repaired.replace("\n", "\r\n").encode())
+    assert draft.read_text() != text
+
+    refreshed = _handoff_npc(root, plan)
+    assert approved["npc_brannoc_ironvein"]["item"] in refreshed["needs_review"]
+    assert approved["npc_tobin_fenwick"]["item"] in refreshed["carried"]
+    preview = _preview(root, plan, capsys, SELECTED[:1])
+    assert preview["members"][0]["composition_sha256"]
+    gm = draft.parent.parent / "gm" / draft.name
+    assert quote in gm.read_text()

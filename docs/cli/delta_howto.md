@@ -69,7 +69,7 @@ Everything is a file under the campaign (nothing is held only in a page or a pro
 | `docs/summaries/delta/<plan>/npc/` | `members.json`, per-NPC `*.spans.json` and `*.verify.json`, `freshness.json`, `receipts/`. |
 | `docs/summaries/delta/<plan>/review/` | `review.md`, and one binding per product (`npc.publication.json`, `grounding.publication.json`). |
 | `docs/summaries/delta/<plan>/run.json`, `receipt.json` | Run state and the completion receipt. |
-| `docs/summaries/delta/grounding/<plan>/` | `proposals-rN.json`, `decisions-rN.json`, `check-rN.json`, `candidates/<doc>.md`, `lineage.json`, `publish_request.json`, `preview.json`. |
+| `docs/summaries/delta/grounding/<plan>/` | `proposals-rN.json`, `decisions-rN.json`, `check-rN.json`, `candidates/<doc>.md`, `lineage.json`, `publish_request.json`, `preview.json`. Managed coverage also records `preflight.json` and the checked files under `generated/`. |
 | `docs/npcs/summary_native/delta/attestations/` | Unchanged-NPC attestations. |
 | `docs/summaries/delta/transfer/binding-N.json` | A worktree's transfer binding. |
 
@@ -202,6 +202,7 @@ A readable original checkout missing its identity file reports a setup problem.
 ```bash
 summary_native delta npc draft   --plan PLAN
 summary_native delta npc verify  --plan PLAN
+summary_native delta npc preflight --plan PLAN --member "Brannoc Ironvein" --json
 summary_native delta review handoff --plan PLAN      # then review and sign off (below)
 summary_native delta npc publish --plan PLAN --member "Brannoc Ironvein" --json
 summary_native delta npc publish --plan PLAN --member "Brannoc Ironvein" --preview-sha SHA
@@ -214,9 +215,13 @@ summary_native delta npc publish --plan PLAN --member "Brannoc Ironvein" --previ
 - **`npc verify`** re-runs the native verifier on **sparse evidence**: only the spans the delta read.
   Exit 0 only if every member passes; otherwise exit 1. Sparse evidence is never presented as a full
   corpus: a check that needs the full corpus refuses rather than pass on partial input.
-- **`review handoff`** creates one combined review for the plan's changed and new NPC drafts, reusing
-  exact-draft sign-offs whose bytes are unchanged, and records a publication-scope binding. It does not
-  approve anything. Sign off in the review (`summary_native review ...` or the review page); see
+- **`npc preflight`** reports required source and composition mismatches for the
+  selected members without writing campaign files or creating a preview. Resolve
+  branch source mismatches before handing off for sign-off.
+- **`review handoff`** verifies the repaired drafts, refreshes their compositions,
+  and opens a combined GM review. Each approval covers the exact draft, composition,
+  sources and destination target. Approvals for unchanged members carry forward.
+  Sign off in the review (`summary_native review ...` or the review page); see
   [summary_native_review.md](summary_native_review.md). `review show --plan PLAN` renders the
   single review document (`review/review.md`) with the delta against the published dossier.
 - **`npc publish`** with no `--preview-sha` records a preview and shows its digest, destination,
@@ -323,6 +328,40 @@ association never creates an identity.
 | `no association A in plan P` | 2 |
 | `association A is <state>, not approved; only an approved association can be drafting evidence` | 1 |
 
+## Advance managed grounding coverage
+
+Use an explicit managed horizon when the batch needs the prose, timeline and references to advance together.
+
+```bash
+summary_native delta plan --campaign-dir CAMPAIGN --product grounding --stop apply \
+  --source CAMPAIGN/docs/summaries/079-reviewed.md --managed-through 79 \
+  --target-ref refs/remotes/origin/main \
+  --checked-range docs/summary_native/ch001-078 \
+  --checked-range docs/summary_native/ch079-079
+summary_native delta grounding preflight --campaign-dir CAMPAIGN --plan PLAN --json
+```
+
+Use a locally available target ref and list every new source the prior managed
+generation does not hold. A numbered summary without a custody pin must be
+selected explicitly. Preflight checks the exact source blobs at the target ref,
+reports each member's current and requested coverage, and records model, effort
+and data scope in the plan's `preflight.json`. Existing live drift requires an
+explicit disposition. Changed source bytes already pinned by a managed generation
+go through the source-custody rebase workflow before they become reusable inputs.
+
+Supply complete checked-note corpus directories with the same extraction grammar
+and source identities. Repeat `--checked-range` for the historical and new ranges.
+If a source correction affects a shared checked chunk, supply checked notes for
+the affected chunk. Historical notes are reused locally. The two model stages
+receive the selected summaries and either baseline prose or changed prose.
+
+After preflight succeeds, use the grounding propose, decide and check commands
+below. The check rebuilds the timeline and reference tree from the checked notes.
+The preview stages the complete requested range under a plan-specific output root
+and reports that root and range for claims selection and review. Complete the
+claims review and four document sign-offs for that staged bundle. The final
+preview and apply publish all members together and retain the earlier generation.
+
 ## One reviewed session: the grounding path
 
 ### 5. Baseline
@@ -402,7 +441,7 @@ digest-bound preview; it writes `preview.json` and changes no live document. `--
 four-document review whose sign-offs authorise publication and `--claims-report` is the persisted claims
 report the promotion gate requires (see [grounding_bundle_promotion.md](grounding_bundle_promotion.md));
 both are remembered in `publish_request.json`. The preview digest covers the candidates, the lineage, the
-request **and the staged promotion tree** (the staged drafts, the copied `reference/**` and the manifest),
+request **and the staged promotion tree** (the staged drafts, timeline, `reference/**` and the manifest),
 so a staged file edited after the preview is a stale preview. `apply` first needs the review recorded by
 `delta review handoff` (sign the four documents, hand off, then apply), then activates the whole
 generation through that same path. A new generation, not a patch: the documents are replaced together or

@@ -75,6 +75,13 @@ class PlanModels(BaseModel):
     consistency: ModelChoice
 
 
+class ManagedCoverageRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    through: int = Field(ge=0)
+    target_ref: str = Field(min_length=1)
+    checked_ranges: tuple[str, ...] = ()
+
+
 class DeltaPlan(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     schema_version: int = SCHEMA_VERSION
@@ -95,6 +102,7 @@ class DeltaPlan(BaseModel):
     #: before spec 040 keeps its exact digest (research R10; pinned by tests/test_rebase_digest_stability.py).
     kind: Literal["delta", "rebase"] = "delta"
     rebase_id: str | None = None
+    managed_coverage: ManagedCoverageRequest | None = None
     #: In-memory only (never serialised): the campaign root the source paths were resolved against.
     #: On disk a plan stores campaign-root-relative paths, so a moved campaign copy still resolves.
     campaign_root: str | None = Field(default=None, exclude=True)
@@ -106,6 +114,8 @@ class DeltaPlan(BaseModel):
             data.pop("kind")
         if data.get("rebase_id") is None:
             data.pop("rebase_id", None)
+        if data.get("managed_coverage") is None:
+            data.pop("managed_coverage", None)
         return data
 
     @field_validator("products")
@@ -180,6 +190,7 @@ def create_plan(*, campaign_identity: str, products, stopping_point, source_path
                 grounding_baseline_ref: str | None = None,
                 npc_baselines: dict[str, str] | None = None,
                 census: dict[str, Any] | None = None,
+                managed_coverage: ManagedCoverageRequest | None = None,
                 created_at: str | None = None,
                 campaign_root: Path | str | None = None) -> DeltaPlan:
     """Build a plan from explicit source paths, hashing each file's exact bytes.
@@ -204,8 +215,15 @@ def create_plan(*, campaign_identity: str, products, stopping_point, source_path
     sources.sort(key=lambda s: (s.chapter, s.path))
     stop = StoppingPoint(stopping_point)
     prods = tuple(products)
+    plan_id = _derive_plan_id(campaign_identity, prods, stop.value, sources, str(root) if root else None)
+    if managed_coverage is not None:
+        model_values = models if isinstance(models, dict) else models.model_dump(mode="json")
+        binding = {"coverage": managed_coverage.model_dump(mode="json"),
+                   "models": model_values, "baseline": grounding_baseline_ref}
+        digest = _sha256_bytes(_canonical(binding).encode("utf-8"))
+        plan_id = f"{plan_id}-{digest[:12]}"
     return DeltaPlan(
-        plan_id=_derive_plan_id(campaign_identity, prods, stop.value, sources, str(root) if root else None),
+        plan_id=plan_id, managed_coverage=managed_coverage,
         campaign_identity=campaign_identity, products=prods, stopping_point=stop,
         sources=tuple(sources),
         models=models if isinstance(models, PlanModels) else PlanModels(**models),

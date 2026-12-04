@@ -89,6 +89,11 @@ def parse_manual(raw: bytes | None, path: Path, subject: str) -> list[str]:
     return list(_parse(raw, path, subject).get("manual") or []) if raw is not None else []
 
 
+def parse_secrets(raw: bytes | None, path: Path, subject: str) -> str:
+    """Read Secrets from the exact authored bytes captured for composition."""
+    return (_parse(raw, path, subject).get("secrets") or "") if raw is not None else ""
+
+
 def load_secrets(path: Path, subject: str) -> str:
     """The Secrets text exactly as parsed, or ``""``. For compose only; never for a prompt."""
     data = _load(path, subject)

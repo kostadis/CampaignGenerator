@@ -928,3 +928,73 @@ def test_output_without_usable_support_is_retried_and_never_published(camp, fm, 
     report = (nd / "drops.md").read_text()
     assert "Incomplete chunks (unusable support metadata)" in report
     assert "unsupported-claim [ch 004 / 004.01]" in report
+
+
+def test_verified_carry_keeps_the_producer_and_only_extracts_new_chunks(camp, fm):
+    from tests.conftest_state import common
+
+    assert run_cli(["build", *common(camp), "--until", "4"])[0] == 0
+    rc, _, err = run_cli(extract_args(camp, "--until", "4"))
+    assert rc == 0, err
+    assert len(fm.extract_calls) == 3
+    fm.extract_calls.clear()
+
+    args = extract_args(camp, "--model", "replacement", "--carry-from", "ch002-004")
+    rc, _, err = run_cli(args)
+    assert rc == 0, err
+    assert len(fm.extract_calls) == 1
+    assert "005-005" in fm.extract_calls[0]["user"]
+    entries = json.loads((notes_dir(camp) / "manifest.json").read_text())["chunks"]
+    assert [entry.get("producer", {}).get("model") for entry in entries[:3]] == ["fake-model"] * 3
+
+    fm.extract_calls.clear()
+    assert run_cli(args)[0] == 0
+    assert fm.extract_calls == []
+
+
+def test_carry_rejects_changed_exact_source_bytes_and_keeps_transitive_provenance(camp, fm):
+    from tests.conftest_state import common
+
+    assert run_cli(["build", *common(camp), "--until", "4"])[0] == 0
+    assert run_cli(extract_args(camp, "--until", "4"))[0] == 0
+    original = range_dir(camp).parent / "ch002-004" / "state" / "runs"
+    original_run = next(original.iterdir()).name
+    # A rerun at the same model records cache hits, which must not become the original producer.
+    assert run_cli(extract_args(camp, "--until", "4"))[0] == 0
+    assert run_cli(extract_args(camp, "--model", "replacement", "--carry-from", "ch002-004"))[0] == 0
+    manifest = notes_dir(camp) / "manifest.json"
+    producers = json.loads(manifest.read_bytes())["chunks"]
+    assert producers[0]["producer"]["run_id"] == original_run
+
+    # A line-ending-only edit changes exact source bytes without changing the emitted user prompt.
+    summary = next((camp / "docs/summaries").glob("003*.md"))
+    summary.write_bytes(summary.read_bytes().replace(b"\n", b"\r\n"))
+    assert run_cli(["build", *common(camp), "--force"])[0] == 0
+    fm.extract_calls.clear()
+    rc, _, err = run_cli(extract_args(camp, "--model", "third", "--carry-from", "ch002-005"))
+    assert rc == 0, err
+    assert len(fm.extract_calls) == 1 and "003-003" in fm.extract_calls[0]["user"]
+    updated = json.loads(manifest.read_bytes())["chunks"]
+    assert updated[0]["producer"] == producers[0]["producer"]
+    assert updated[3]["producer"]["model"] == "replacement"
+
+    fm.extract_calls.clear()
+    rc, _, err = run_cli(extract_args(camp, "--model", "strict"))
+    assert rc == 0, err
+    assert len(fm.extract_calls) == 4
+
+
+def test_exact_cache_keeps_carry_provenance(camp, fm):
+    assert run_cli(extract_args(camp))[0] == 0
+    assert run_cli(extract_args(camp, "--model", "second", "--carry-from", "ch002-005"))[0] == 0
+    manifest = notes_dir(camp) / "manifest.json"
+    before = [entry["producer"] for entry in json.loads(manifest.read_bytes())["chunks"]]
+
+    fm.extract_calls.clear()
+    assert run_cli(extract_args(camp))[0] == 0
+    assert fm.extract_calls == []
+    assert [entry["producer"] for entry in json.loads(manifest.read_bytes())["chunks"]] == before
+
+    assert run_cli(extract_args(camp, "--model", "third", "--carry-from", "ch002-005"))[0] == 0
+    assert fm.extract_calls == []
+    assert [entry["producer"] for entry in json.loads(manifest.read_bytes())["chunks"]] == before

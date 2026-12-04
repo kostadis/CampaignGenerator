@@ -59,7 +59,7 @@ MANUAL_CHECK = "manual"
 STATUS_CHECK = "status-word"
 CLAIM_CHECK = "claim-comparison"
 CLAIM_CODES = ("number-inconsistency", "ordinal-inconsistency", "same-citation-inconsistency")
-VERIFIER_REVISION = "claim-comparison-2"
+VERIFIER_REVISION = "quote-attribution-3"
 CHECK_IDS = (
     CITATION_CHECK,
     QUOTE_CHECK,
@@ -375,7 +375,8 @@ def check_quotes(context: VerificationContext) -> ScopedCheckResult:
     quote_lines: set[int] = set()
     n_quotes = 0
     first, qlines = context.sections.get(schema.MAP_SECTIONS[1], (0, []))
-    for q in npc_check.quotes_in(qlines, first):
+    orphans: list[tuple[int, str]] = []
+    for q in npc_check.quotes_in(qlines, first, orphans=orphans):
         n_quotes += 1
         chk = npc_check.check_quote(q.text, q.attribution, evidence)
         loc = q.line + 1
@@ -394,6 +395,8 @@ def check_quotes(context: VerificationContext) -> ScopedCheckResult:
                 advisories.append(Finding(TYPOGRAPHY, loc, q.text, "differs only in quote marks or apostrophes"))
         if npc_check.placeholder_speaker(q):
             failures.append(Finding(PLACEHOLDER, loc, q.text, "attribution is missing or a placeholder"))
+    failures.extend(Finding(PLACEHOLDER, line + 1, text, "attribution has no preceding quote")
+                    for line, text in orphans)
     for off, ln in enumerate(qlines):
         if ln.lstrip().startswith(">"):
             quote_lines.add(first + off)

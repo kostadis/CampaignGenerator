@@ -118,6 +118,90 @@ def _preview(root: Path, plan: DeltaPlan, subjects: Iterable[str], remote: Publi
     )
 
 
+class PublicationPreflightError(DeltaRefusal):
+    def __init__(self, report: dict) -> None:
+        self.report = report
+        super().__init__("NPC publication preflight found mismatches", EXIT_STALE)
+
+
+def preflight(root: Path, plan: DeltaPlan, subjects: Iterable[str]) -> dict:
+    """Check the exact candidate and designated branch before independent GM sign-off."""
+    root = root.resolve()
+    remote = PublicationRemote.load(root)
+    if plan.campaign_identity != remote.destination.campaign_id:
+        raise DeltaRefusal("the plan has a different campaign identity from the publication destination")
+    head = _head(remote)
+    remote.verify_local_baseline(head)
+    _, rows = npc_update._members_for(root, plan, subjects)
+    with verified_npc_review_identity(root, remote, head):
+        return _eligibility(root, plan, rows, remote, head, remote.baseline_at(head))
+
+
+def _eligibility(root: Path, plan: DeltaPlan, rows: list[dict], remote: PublicationRemote, head: str, log: dict) -> dict:
+    state = npc_update.load_state(root, plan.plan_id)
+    rdir = npc_baseline.npc_root_for(root) / state["range"]
+    graph = npc_update.load_graph(root, plan.plan_id)
+    tracked_changes = set(_tracked_inputs(root, plan, graph, rows, remote, head))
+    issues = {path: "authoritative input differs from the publication branch" for path in sorted(tracked_changes)}
+    verdicts, reviewed = {}, {}
+    source_root = Path(plan.campaign_root) if plan.campaign_root is not None else root
+    selected_sources = {Path(source.path).relative_to(source_root).as_posix(): source.sha256 for source in plan.sources}
+    current = npc_update.current_digests(root, plan.plan_id, graph, items=[row["stem"] for row in rows])
+    destination = remote.destination.record()
+    for row in rows:
+        subject, stem, slug = row["subject"], row["stem"], row["slug"]
+        files = {
+            group: rdir / group / f"{stem}.md" for group in ("draft", "evidence", "gm")
+        }
+        files["spans"] = npc_update.delta_dir(root, plan.plan_id) / f"{stem}.spans.json"
+        captured = {group: _local_bytes(root, path.relative_to(root).as_posix()) for group, path in files.items()}
+        for group, data in captured.items():
+            if data is None:
+                issues[files[group].relative_to(root).as_posix()] = f"{subject}: required {group} is missing"
+        if any(data is None for data in captured.values()):
+            continue
+
+        authored = npc_compose.authored_path_for(root, subject)
+        authored_rel = authored.relative_to(root).as_posix()
+        authored_bytes = _local_bytes(root, authored_rel)
+        expected = npc_compose.compose_text(
+            subject, captured["draft"].decode(), npc_authored.parse_secrets(authored_bytes, authored, subject),
+            authored_bytes,
+        ).encode()
+        if captured["gm"] != expected:
+            issues[files["gm"].relative_to(root).as_posix()] = (
+                f"{subject}: composition differs from the final draft or authored bytes"
+            )
+        sparse = npc_update.sparse_from_json(json.loads(captured["spans"]))
+        verification = npc_update.verify_text(
+            files["draft"].parent, stem, subject, list(sparse.spans), list(sparse.missing_scope),
+            captured["evidence"].decode(), npc_authored.parse_manual(authored_bytes, authored, subject),
+            persist=False, draft_text=captured["draft"].decode(),
+        )
+        verdicts[subject] = verification.verdict
+        if verification.verdict != "pass":
+            codes = ", ".join(sorted({finding.code for finding in verification.failures}))
+            issues[files["draft"].relative_to(root).as_posix()] = f"{subject}: final verification failed ({codes})"
+        sources = {**selected_sources, authored_rel: _digest(authored_bytes)}
+        for node, digest in graph.dependencies(stem).items():
+            if node.kind in {"association", "identity_ruling", "rule", "shared_source"}:
+                sources[node.key] = current.get(node)
+            if node.kind in {"shared_source", "evidence", "association"} and current.get(node) != digest:
+                issues[node.key] = f"{subject}: evidence input changed after drafting"
+        target = f"{schema.NPCS_DIR}/{slug}.md"
+        reviewed[slug] = _digest(_json({
+            "destination": destination,
+            "target": target,
+            "target_sha256": _digest(remote.read_at(head, target)),
+            "log_entry_sha256": _digest(_json(log.get(slug))),
+            "sources": sources,
+            "artifacts": {group: _digest(data) for group, data in captured.items()},
+        }))
+    return {"plan_id": plan.plan_id, "destination": remote.destination.to_dict(), "revision": head,
+            "eligible": not issues, "issues": issues, "affected_inputs": sorted(issues), "reviewed": reviewed,
+            "verification": verdicts}
+
+
 def store_preview(root: Path, plan: DeltaPlan, subjects: Iterable[str]) -> dict:
     root = root.resolve()
     remote = PublicationRemote.load(root)
@@ -127,7 +211,11 @@ def store_preview(root: Path, plan: DeltaPlan, subjects: Iterable[str]) -> dict:
     remote.verify_local_baseline(head)
     log = remote.baseline_at(head)
     with verified_npc_review_identity(root, remote, head):
-        preview = _preview(root, plan, subjects, remote, head, log)
+        _, rows = npc_update._members_for(root, plan, subjects)
+        report = _eligibility(root, plan, rows, remote, head, log)
+        if not report["eligible"]:
+            raise PublicationPreflightError(report)
+        preview = _preview(root, plan, [row["subject"] for row in rows], remote, head, log)
     preview.update(destination=remote.destination.to_dict(),
                    baseline={"revision": head, "log_sha256": _digest(remote.read_at(head, PUBLISH_LOG_REL))})
     if npc_update.load_stored_preview(root, plan.plan_id) != preview:
@@ -349,11 +437,10 @@ def _prepare(root: Path, plan: DeltaPlan, request: PublicationRequest, preview: 
                        affected_inputs=affected or ["plan or publication destination"],
                        intervening_receipt=_intervening_receipt(remote, head, log, request.members))
     graph = npc_update.load_graph(root, plan.plan_id)
-    tracked_changes = _tracked_inputs(root, plan, graph, rows, remote, head)
-    if tracked_changes:
-        return _result("stale", request, destination,
-                       reason="reviewed authoritative inputs differ from the publication branch",
-                       affected_inputs=tracked_changes)
+    eligibility = _eligibility(root, plan, rows, remote, head, log)
+    if not eligibility["eligible"]:
+        return _result("stale", request, destination, reason="NPC publication preflight found mismatches",
+                       affected_inputs=eligibility["affected_inputs"])
     slugs = {row["slug"] for row in rows}
     evidence = _snapshot_evidence(root, plan, state, rows)
     verification, bodies = _verified_snapshot(root, plan, state, rows, evidence, preview, remote, head)
@@ -361,6 +448,14 @@ def _prepare(root: Path, plan: DeltaPlan, request: PublicationRequest, preview: 
         root, plan, "npc", members=slugs, required=True, enforce_decisions=False, persist=False,
     )
     holds = review_binding.member_holds(binding, slugs)
+    _, review_items, _, _ = read_review_state(root, binding.review_id)
+    for review_item in review_items:
+        action = review_item.proposed_action
+        if action.action != "signoff_npc_draft":
+            continue
+        slug = npc_slug.slug_for(action.details["npc"])
+        if slug in slugs and action.details.get("publication_sha256") != eligibility["reviewed"][slug]:
+            holds[slug] = "the destination or exact reviewed publication inputs changed; run delta review handoff"
     items = npc_publish.plan_publish(
         root, npc_baseline.npc_root_for(root) / state["range"], names=request.members,
         source=npc_publish.SOURCE_SN,

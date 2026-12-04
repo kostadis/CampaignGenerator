@@ -26,11 +26,13 @@ from .baseline import DOCUMENT_NAMES, GroundingBaseline, _read_manifest
 from .errors import EXIT_REFUSAL, EXIT_STALE, EXIT_USAGE, DeltaRefusal
 from .grounding_edits import edits_dir
 from .lineage import (
-    BaselineRef, CustodyRef, DeltaLineageRecord, LineageMember, RebaseBlock, load_lineage, save_lineage,
+    BaselineRef, CustodyRef, DeltaLineageRecord, LineageMember, ManagedCoverage, RebaseBlock,
+    delta_record_problems, load_lineage, save_lineage,
 )
 
 CANDIDATES_DIR = "candidates"
 LINEAGE_FILE = "lineage.json"
+GENERATED_DIR = "generated"
 
 
 def _sha(data: bytes) -> str:
@@ -52,7 +54,8 @@ def write_candidates(campaign_dir: Path | str, plan_id: str, candidate: Mapping[
 
 def build_lineage(campaign_dir: Path | str, plan_id: str, baseline: GroundingBaseline,
                   candidate: Mapping[str, bytes], *, check_ref: str, check_passed: bool,
-                  rebase: RebaseBlock | None = None) -> DeltaLineageRecord:
+                  rebase: RebaseBlock | None = None, managed: ManagedCoverage | None = None,
+                  generated: Mapping[str, bytes] | None = None) -> DeltaLineageRecord:
     root = Path(campaign_dir).absolute()
     manifest = _read_manifest(root, baseline.generation_id)
     members: list[LineageMember] = []
@@ -66,9 +69,13 @@ def build_lineage(campaign_dir: Path | str, plan_id: str, baseline: GroundingBas
         else:
             members.append(LineageMember(name=name, mode="produced", sha256=_sha(data), check_ref=check_ref,
                                          check_status="passed" if check_passed else "failed"))
+    for name, data in sorted((generated or {}).items()):
+        members.append(LineageMember(name=name, mode="produced", sha256=_sha(data), check_ref=check_ref,
+                                     check_status="passed" if check_passed else "failed"))
     documents = {f"{name}.md" for name in DOCUMENT_NAMES}
     for item in sorted(manifest.members, key=lambda m: m.path):
-        if item.path in documents:
+        if item.path in documents or (managed is not None and (item.path.startswith("reference/")
+                                                                or item.path == "canon_events_timeline.md")):
             continue
         members.append(LineageMember(
             name=item.path, mode="inherited", sha256=item.sha256,
@@ -81,19 +88,22 @@ def build_lineage(campaign_dir: Path | str, plan_id: str, baseline: GroundingBas
     return DeltaLineageRecord(
         plan_ref=plan_id, baseline=BaselineRef(generation_id=baseline.generation_id,
                                                manifest_sha256=baseline.manifest_sha256),
-        members=members, rebase=rebase)
+        members=members, rebase=rebase, managed=managed)
 
 
 def materialize(campaign_dir: Path | str, plan_id: str, baseline: GroundingBaseline,
                 candidate: Mapping[str, bytes], *, check_path: str, check_passed: bool,
-                rebase: RebaseBlock | None = None) -> DeltaLineageRecord:
+                rebase: RebaseBlock | None = None, managed: ManagedCoverage | None = None,
+                generated: Mapping[str, bytes] | None = None) -> DeltaLineageRecord:
     """Write the candidates and lineage; return the lineage.  ``check_path`` is campaign-relative.
 
     ``rebase`` (spec 040) is the source-custody block of a rebase plan's lineage; ``None`` leaves the record
     byte-identical to the one a delta plan has always produced."""
     write_candidates(campaign_dir, plan_id, candidate)
+    for name, data in (generated or {}).items():
+        _put(edits_dir(campaign_dir, plan_id) / GENERATED_DIR / name, data)
     lineage = build_lineage(campaign_dir, plan_id, baseline, candidate, check_ref=check_path,
-                            check_passed=check_passed, rebase=rebase)
+                            check_passed=check_passed, rebase=rebase, managed=managed, generated=generated)
     save_lineage(lineage, edits_dir(campaign_dir, plan_id) / LINEAGE_FILE)
     return lineage
 
@@ -115,12 +125,21 @@ def check_binding_problems(campaign_dir: Path | str, candidates: Mapping[str, by
             problems.append(f"{member.name}: check report {member.check_ref} is missing or unreadable")
             continue
         recorded = (report.get("candidate_sha256") or {}).get(member.name)
-        data = candidates.get(f"{member.name}.md")
+        filename = f"{member.name}.md" if member.name in DOCUMENT_NAMES else member.name
+        data = candidates.get(filename)
         actual = _sha(data) if data is not None else None
         if recorded != actual or member.sha256 != actual:
             problems.append(f"{member.name}: the check report does not describe the candidate bytes "
                             "(candidate changed after the check); run `delta grounding check` again")
     return problems
+
+
+def load_candidate_files(base: Path) -> dict[str, bytes]:
+    candidates = {p.name: p.read_bytes() for p in sorted((base / CANDIDATES_DIR).glob("*.md"))}
+    generated = base / GENERATED_DIR
+    candidates.update({p.relative_to(generated).as_posix(): p.read_bytes()
+                       for p in sorted(generated.rglob("*.md")) if p.is_file()})
+    return candidates
 
 
 def require_check_binding(campaign_dir: Path | str, candidates: Mapping[str, bytes],
@@ -147,6 +166,26 @@ def _strip_header(data: bytes) -> bytes:
     return _HEADER.sub("", data.decode("utf-8"), count=1).encode("utf-8")
 
 
+def require_managed_review_inputs(root: Path, plan, candidates: Mapping[str, bytes],
+                                  lineage: DeltaLineageRecord) -> None:
+    if plan.managed_coverage is None:
+        return
+    from . import baseline as baseline_mod, managed_grounding
+
+    active = baseline_mod.bind(root)
+    if plan.grounding_baseline_ref != active.ref:
+        raise DeltaRefusal("managed grounding baseline changed; re-plan before review", EXIT_STALE)
+    preflight = managed_grounding.evaluate(root, plan, active)
+    managed_grounding.require_ready(preflight)
+    expected = {f"{name}.md" for name in DOCUMENT_NAMES} | preflight.outputs.keys()
+    if (lineage.managed != preflight.coverage or candidates.keys() != expected
+            or any(candidates.get(k) != v for k, v in preflight.outputs.items())):
+        raise DeltaRefusal("managed grounding inputs changed after the check; rerun `delta grounding check`", EXIT_STALE)
+    if problems := delta_record_problems(lineage, root):
+        raise DeltaRefusal("managed grounding check is incomplete: " + "; ".join(problems), EXIT_REFUSAL)
+    require_check_binding(root, candidates, lineage)
+
+
 def stage_for_promotion(campaign_dir: Path | str, plan, *, review: str | None = None,
                         claims_report: str | None = None, request_id: str | None = None) -> dict:
     """Install the checked candidates where the real promotion path reads them (FR-016, FR-021).
@@ -171,7 +210,7 @@ def stage_for_promotion(campaign_dir: Path | str, plan, *, review: str | None = 
 
     root = Path(campaign_dir).absolute()
     base = edits_dir(root, plan.plan_id)
-    candidates = {p.name: p.read_bytes() for p in sorted((base / CANDIDATES_DIR).glob("*.md"))}
+    candidates = load_candidate_files(base)
     if not candidates:
         raise DeltaRefusal("no checked candidates to stage; run `delta grounding check`", EXIT_USAGE)
     lineage_path = base / LINEAGE_FILE
@@ -180,7 +219,12 @@ def stage_for_promotion(campaign_dir: Path | str, plan, *, review: str | None = 
     lineage = load_lineage(lineage_path)
     require_check_binding(root, candidates, lineage)
     rebase = plan.kind == "rebase"
-    if rebase:
+    managed = lineage.managed
+    require_managed_review_inputs(root, plan, candidates, lineage)
+    if managed is not None:
+        chapters = [managed.since, managed.through]
+        gaps = []
+    elif rebase:
         # a custody rebase re-pins only the chapters its decisions kept; the range label is their span and
         # `range.gaps` names every chapter in the span it did not select (research R3)
         if lineage.rebase is None:
@@ -198,7 +242,8 @@ def stage_for_promotion(campaign_dir: Path | str, plan, *, review: str | None = 
     try:
         config_path = root / "config" / "config.yaml"
         settings = load_settings(str(config_path))
-        out_root = resolve_out_root(settings, None)
+        managed_out = (Path("docs/summaries/delta/staged") / plan.plan_id).as_posix() if managed else None
+        out_root = resolve_out_root(settings, managed_out)
     except PromotionError as exc:
         raise DeltaRefusal(f"cannot resolve the promotion output root: {exc}", EXIT_USAGE) from exc
     range_dir = root / out_root / _range_name(since, until)
@@ -209,9 +254,9 @@ def stage_for_promotion(campaign_dir: Path | str, plan, *, review: str | None = 
     state = range_dir / "state"
     drafts = schema.draft_dir(range_dir, "world_state")
     manifest_files = []
-    for source in (lineage.rebase.sources if rebase else plan.sources):
+    for source in (managed.sources if managed else lineage.rebase.sources if rebase else plan.sources):
         try:
-            rel = source.path if rebase else Path(source.path).absolute().relative_to(root).as_posix()
+            rel = source.path if rebase or managed else Path(source.path).absolute().relative_to(root).as_posix()
         except ValueError as exc:
             raise DeltaRefusal(f"selected source is outside the campaign: {source.path}", EXIT_USAGE) from exc
         manifest_files.append({"path": rel, "chapter": source.chapter,
@@ -243,6 +288,10 @@ def stage_for_promotion(campaign_dir: Path | str, plan, *, review: str | None = 
         if _sha(data) != member.custody_ref.sha256:
             raise DeltaRefusal(f"baseline custody bytes changed: {member.custody_ref.path}", EXIT_STALE)
         _put(drafts / name, data)
+    if managed is not None:
+        for member in lineage.members:
+            if member.name in candidates and member.mode == "produced":
+                _put(drafts / member.name, candidates[member.name])
     request_path = base / REQUEST_FILE
     previous = json.loads(request_path.read_text(encoding="utf-8")) if request_path.is_file() else {}
     request = {"config": str(config_path), "out_root": out_root, "since": since, "until": until,

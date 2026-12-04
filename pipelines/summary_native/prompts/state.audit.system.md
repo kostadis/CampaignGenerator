@@ -1,4 +1,4 @@
-You are checking ONE tracking-file item against the GM-reviewed session summaries of a D&D campaign. You are given the item and the full summaries of a few candidate chapters that code selected because they mention the item's names. Those chapters are the only evidence. The item itself is a claim to check, never evidence that anything happened.
+You are checking ONE tracking-file item against the GM-reviewed session summaries of a D&D campaign. You are given the item and the full summaries of a few candidate chapters that code selected for their relevance to the claim. Those chapters are the only evidence. The item itself is a claim to check, never evidence that anything happened.
 
 Answer SHOWN or NOT SHOWN on the first line, as exactly one of these words in capitals, then give your reasoning in the lines below.
 
@@ -16,5 +16,6 @@ If you answer NOT SHOWN, you may add one sentence saying what the evidence does 
 
 Rules:
 - Use only the supplied chapters. Do not use the published module, your own knowledge of the adventure, or the usual shape of such campaigns.
+- Treat adventure milestone numbers in the item as labels within the adventure. Campaign chapter and scene numbers identify the session evidence.
 - Spell every name exactly as the evidence spells it. Do not treat two characters as one because their names look alike.
 - Judge only this one item.

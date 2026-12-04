@@ -33,7 +33,8 @@ def publish(root, plan, capsys, *members):
     for m in members:
         base += ["--member", m]
     rc, out, err = cli(capsys, *base)
-    assert rc == 0, err
+    if rc:
+        return rc, out, err
     return cli(capsys, *base, "--preview-sha", json.loads(out)["data"]["preview_sha256"])
 
 
@@ -164,7 +165,10 @@ def test_t1_a_post_signoff_authored_change_stales_only_selections_including_that
     rc, out, err = publish(root, plan, capsys, "Brannoc Ironvein", "Tobin Fenwick")
     result = json.loads(out)["data"]
     assert rc == EXIT_STALE, (out, err)
-    assert result["affected_inputs"] == ["docs/npcs/authored/brannoc-ironvein.authored.yaml"]
+    assert set(result["affected_inputs"]) == {
+        "docs/npcs/authored/brannoc-ironvein.authored.yaml",
+        f"{RD}/gm/{A}.md",
+    }
     assert not (root / "docs/npcs/tobin-fenwick.md").exists()
     rc, out, err = publish(root, plan, capsys, "Tobin Fenwick")
     assert rc == 0, (out, err)

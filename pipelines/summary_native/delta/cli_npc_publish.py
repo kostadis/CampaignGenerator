@@ -10,7 +10,7 @@ from .client import client_options
 from . import npc_update
 from .cli import DELTA_HANDLERS
 from .cli_result import emit as _emit, guarded as _guard
-from .errors import EXIT_OK, EXIT_REFUSAL, EXIT_USAGE, DeltaRefusal
+from .errors import EXIT_OK, EXIT_REFUSAL, EXIT_STALE, EXIT_USAGE, DeltaRefusal
 from .plan import load_plan, plans_dir
 from .publication_remote import DESTINATION_REL, PublicationRemote, configure_destination
 
@@ -57,6 +57,17 @@ def _npc_verify(args) -> int:
 def _npc_publish(args) -> int:
     root = _campaign(args)
     return _publish_selection(args, root, list(args.member or []))
+
+
+@_guard
+def _npc_preflight(args) -> int:
+    from .publication_service import preflight
+
+    root = _campaign(args)
+    report = preflight(root, _plan(args, root), args.member or [])
+    lines = [f"{path}: {reason}" for path, reason in sorted(report["issues"].items())]
+    return _emit(args, report, "\n".join(lines) or "Selected NPCs are eligible for sign-off.",
+                 exit_code=EXIT_OK if report["eligible"] else EXIT_STALE)
 
 
 def _lineage_publish(args, root: Path) -> int:
@@ -106,7 +117,15 @@ def _publish_selection(args, root: Path, members: list[str], *, selection_flag: 
     if not members:
         raise DeltaRefusal(f"no members selected; name each NPC with {selection_flag} (there is no 'all')", EXIT_USAGE)
     if not args.preview_sha:
-        pv = npc_update.store_preview(root, plan, members)
+        from .publication_service import PublicationPreflightError
+
+        try:
+            pv = npc_update.store_preview(root, plan, members)
+        except PublicationPreflightError as exc:
+            return _emit_publication(args, {
+                **exc.report, "published": False, "publication_status": "stale",
+                "reason": exc.message, "exit_code": exc.exit_code,
+            })
         destination = pv["destination"]
         baseline = pv["baseline"]
         prefix = destination.get("campaign_prefix")
@@ -211,3 +230,5 @@ DELTA_HANDLERS["npc publish"] = _npc_publish
 DELTA_HANDLERS["npc destination"] = _npc_destination
 DELTA_HANDLERS["npc status"] = _npc_status
 DELTA_HANDLERS["npc retry"] = _npc_retry
+
+DELTA_HANDLERS["npc preflight"] = _npc_preflight

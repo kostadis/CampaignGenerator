@@ -130,6 +130,20 @@ def test_named_scene_outranks_repeated_passing_mentions(camp):
     assert sel.candidate_chapters(title, chapters, forms, words, n=1) == [50]
 
 
+def test_explicit_late_arrival_scene_outranks_repeated_location_mentions(camp):
+    _, words = _forms_and_words(camp)
+    place = "Port Llast"
+    forms = {place.casefold(): place}
+    chapters = [
+        _summary(n, f"### {n:03d}.01 News from {place}\n" + f"They heard about {place}. " * 12)
+        for n in (8, 17, 23, 34)
+    ]
+    chapters.append(_summary(50, "### 050.01 Arrival at Port Llast"))
+    index = sel.ChapterIndex(chapters, forms, words)
+    assert index.candidates("Milestone 8 — the party arrives at Port Llast", n=1) == [50]
+    assert index.candidates("Milestone 8 — reach Port Llast", n=1) == [50]
+
+
 # ── The verdict check ───────────────────────────────────────────────────────
 
 
@@ -242,6 +256,15 @@ def test_render_lists_each_verdict_with_its_evidence_or_reason():
     assert "`NOT JUDGED`" in md
 
 
+def test_negative_report_distinguishes_full_range_from_a_range_with_gaps():
+    row = {"id": "A1", "file": "track", "text": "Arrive at Port Llast", "verdict": sel.NOT_FOUND,
+           "reason": sel.NOT_SHOWN, "candidates": [2, 3]}
+    data = {"verdicts": [row], "range": {"since": 2, "until": 3}}
+    assert "Checked chapters (full audit range): 002, 003" in sel.render_audit_md(data)
+    data["range"]["until"] = 4
+    assert "Checked chapters (limited candidate set): 002, 003" in sel.render_audit_md(data)
+
+
 # ── The step ────────────────────────────────────────────────────────────────
 
 A1_SHOWN = (
@@ -276,6 +299,43 @@ def test_each_item_is_judged_alone_against_only_its_candidates(camp, fm):
     assert "CANDIDATE CHAPTERS (the only evidence): 002, 003, 004" in a1
     assert "======== CHAPTER 002" in a1 and "======== CHAPTER 005" not in a1
     assert "SHOWN" in by["A1"]["system"]
+
+
+@pytest.mark.parametrize(("heading", "first_range"), [
+    ("Arrival at Port Llast", []),
+    ("The Bridge", []),
+    ("The Bridge", ["--until", "4"]),
+])
+def test_updated_chapter_reaches_the_judge_for_a_previously_unresolved_claim(camp, fm, heading, first_range):
+    summaries = camp / "docs" / "summaries"
+    track = camp / "docs" / "tracking" / "tracking.txt"
+    track.write_text("- Milestone 2 — arrive at Port Llast\n")
+    for number in (2, 3, 4):
+        path = next(summaries.glob(f"{number:03d}-*.md"))
+        path.write_text(path.read_text() + "\n" + "They heard about Port Llast. " * 12 + "\n")
+    rc, out, err = run_cli(["build", *common(camp), *first_range, "--force"])
+    assert rc == 0, (out, err)
+    assert _audit(camp, *first_range, "--candidates", "1")[0] == 0
+    first_report = audit_dir(camp)
+    if first_range:
+        first_report = freshness.audit_dir(range_dir(camp).with_name("ch002-004"))
+    assert "Checked chapters (limited candidate set): 002" in (first_report / "audit.md").read_text()
+
+    path = next(summaries.glob("005-*.md"))
+    span = "The company arrived at Port Llast at dawn"
+    path.write_text(path.read_text() + f"\n### 005.09 {heading}\n\n{span}.\n")
+    rc, out, err = run_cli(["build", *common(camp), "--force"])
+    assert rc == 0, (out, err)
+    fm.audit_calls.clear()
+    fm.audit_answers["A1"] = f'SHOWN\nCITE: [ch 005 / 005.09] "{span}"'
+    rc, out, err = _audit(camp, "--candidates", "1")
+    assert rc == 0, err
+    assert "1 SUPPORTED" in out
+    assert len(fm.audit_calls) == 1
+    assert "CANDIDATE CHAPTERS (the only evidence): 005" in fm.audit_calls[0]["user"]
+    fm.audit_calls.clear()
+    assert _audit(camp, "--candidates", "1")[0] == 0
+    assert not fm.audit_calls
 
 
 def test_a_supported_verdict_outside_the_candidates_is_downgraded_and_counted_not_found(camp, fm):

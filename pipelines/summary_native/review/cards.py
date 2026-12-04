@@ -381,10 +381,24 @@ def _signoff_card(root: Path, item, events, stale=frozenset(), index=None) -> Ca
     draft_sha = hashlib.sha256(data).hexdigest()
     if draft_sha != details.get("draft_sha256"):
         raise _SignoffSkipped("REVIEW_NPC_SIGNOFF_STALE", "draft bytes changed")
+    subject_kind = "draft"
+    approval_scope = f"these exact bytes (sha256 {draft_sha[:16]}...)"
+    if "composition_path" in details:
+        from pipelines.summary_native.npc_publish import reviewed_gm_body
+        try:
+            composition = _reject_symlinks(Path(root), Path(root) / details["composition_path"]).read_bytes()
+            signed_sha = hashlib.sha256(composition).hexdigest()
+            text = reviewed_gm_body(composition)
+        except (ReviewStoreError, OSError, ValueError) as exc:
+            raise _SignoffSkipped("REVIEW_PATH", f"composition cannot be read: {exc}") from exc
+        if text is None or signed_sha != details.get("composition_sha256"):
+            raise _SignoffSkipped("REVIEW_NPC_SIGNOFF_STALE", "composition bytes changed")
+        subject_kind = "dossier"
+        approval_scope = f"this dossier (sha256 {signed_sha[:16]}...)"
     who = _who(item)
     return Card(
-        id=item.item_id, kind="signoff", npc=who, title=f"Sign off {who}'s draft for publication", body=text,
-        approve_means=f"Record a GM sign-off for these exact bytes (sha256 {draft_sha[:16]}...); publish can then "
+        id=item.item_id, kind="signoff", npc=who, title=f"Sign off {who}'s {subject_kind} for publication", body=text,
+        approve_means=f"Record a GM sign-off for {approval_scope}; publish can then "
                       f"proceed. Mechanical verdict: {details.get('mechanical_verdict', '?')}.",
         reject_means="Keep the draft as it is, unsigned and unpublished. Say what to change in a note; "
                      "the fix goes in the draft and comes back for a new sign-off.",

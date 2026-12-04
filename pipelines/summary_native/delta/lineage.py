@@ -72,6 +72,21 @@ class RebaseBlock(BaseModel):
     unchanged_members: list[str] = Field(default_factory=list)
 
 
+class ManagedSource(CustodyRef):
+    chapter: int
+    targets: list[str]
+
+
+class ManagedCoverage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    since: int
+    through: int
+    target_ref: str
+    target_commit: str
+    sources: list[ManagedSource]
+    inputs: list[CustodyRef]
+
+
 class DeltaLineageRecord(BaseModel):
     model_config = ConfigDict(extra="forbid")
     schema_version: int = SCHEMA_VERSION
@@ -81,12 +96,15 @@ class DeltaLineageRecord(BaseModel):
     members: list[LineageMember] = Field(default_factory=list)
     #: Omitted from serialisation and digest when None (research R10), so pre-spec-040 records are byte-stable.
     rebase: RebaseBlock | None = None
+    managed: ManagedCoverage | None = None
 
     @model_serializer(mode="wrap")
     def _omit_absent_rebase(self, handler):
         data = handler(self)
         if data.get("rebase") is None:
             data.pop("rebase", None)
+        if data.get("managed") is None:
+            data.pop("managed", None)
         return data
 
 
@@ -163,4 +181,7 @@ def load_lineage(path: Path | str) -> DeltaLineageRecord:
 def custody_dependencies(record: dict[str, Any]) -> list[tuple[str, str]]:
     """``(campaign-relative path, sha256)`` the manifest must bind for a delta record."""
     model = DeltaLineageRecord.model_validate(record)
-    return [(m.custody_ref.path, m.custody_ref.sha256) for m in model.members if m.mode == "inherited" and m.custody_ref]
+    held = [(m.custody_ref.path, m.custody_ref.sha256) for m in model.members if m.mode == "inherited" and m.custody_ref]
+    if model.managed is not None:
+        held += [(item.path, item.sha256) for item in (*model.managed.sources, *model.managed.inputs)]
+    return held

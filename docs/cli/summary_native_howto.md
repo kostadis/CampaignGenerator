@@ -776,6 +776,20 @@ response into the new range, and runs the current checker again. `--force` ignor
 both local and sibling caches. Older GM cache keys that included authority
 digests are refreshed once.
 
+For a managed rebuild with a different producer, name the verified range to
+carry. This example reuses eligible chunks from ch002-070 and sends remaining
+chunks to the selected model.
+
+```bash
+summary_native extract --since 2 --until 71 --model NEW_MODEL --carry-from ch002-070
+```
+
+Use the same chunk layout to preserve exact prompt boundaries. The checker
+matches saved prompts, source hashes and authority inputs before checking each
+raw response again. The new range records the original producer and artifact
+hashes for every carried chunk. Repeat `--carry-from` to check multiple ranges
+under the same campaign output root.
+
 **Endpoints are checked independently.** Before the first chunk is sent, each
 endpoint is asked for `/models`. A bad peer is quarantined while healthy peers
 continue; the run refuses only when none are healthy. Transport exhaustion
@@ -914,6 +928,11 @@ chapters; code accepts **SUPPORTED** only for a citation inside the candidates
 and a verbatim span of at least 8 characters. An item with no candidate chapter is
 `NOT FOUND (no-candidates)` and costs no call; a `SHOWN` answer that fails a check
 becomes `NOT FOUND (unverified)`, with the failed check named in `audit.md`.
+Exact scene phrases and strong event headings take priority over repeated
+mentions. For unresolved claims, the audit also considers a relevant new or
+edited chapter when it can compare with an earlier report. Adventure milestone
+numbers are adventure labels. Negative results identify the chapters checked
+and whether they cover the full audit range.
 Both `audit` and `synth campaign_state` accept repeatable `--track-file FILE`
 arguments. Pass the same files to both commands. To share defaults, set
 `campaign_state.track_files` in `config/grounding.yaml`, beside

@@ -101,6 +101,8 @@ def build_parser() -> argparse.ArgumentParser:
             # no parser default: precedence is flag > grounding.yaml summary_native.prose > schema
             add_backend_args(p, default_backend=None)
         if name == "extract":
+            p.add_argument("--carry-from", action="append", metavar="chNNN-NNN",
+                           help="reverify checked notes from this range across models (repeatable)")
             p.add_argument("--rechunk", type=_positive_int, metavar="CHAPTER",
                            help="re-extract only the chunk containing this chapter")
             p.add_argument("--chunk-chars", type=int, default=None,

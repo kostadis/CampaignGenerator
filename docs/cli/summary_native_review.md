@@ -299,8 +299,9 @@ the page; the stored copy stays the authority.
 
 Cards are of three kinds. A **finding** card is one verification finding. A **noise-class**
 card is one class of classified noise listing every occurrence (see the noise section above).
-A **signoff** card is an NPC's draft: its `body` is exactly the draft bytes, and it carries the
-draft's `draftSha256`.
+A **signoff** card carries the draft's `draftSha256`. Its body shows the
+exact publishable dossier for a bound publication review, including the GM's
+authored Secrets. For an unbound draft review the body shows the draft bytes.
 
 **Skipped sign-offs.** An NPC whose draft cannot be signed today (a mechanical blocker, a stale
 draft, a symlinked draft path `REVIEW_PATH`, a draft that is not UTF-8 `REVIEW_CARDS_DRAFT_NOT_UTF8`) gets no card. Each is printed after the packet line, one per line, and listed in

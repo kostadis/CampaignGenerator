@@ -27,7 +27,7 @@ _GM_HEADER_RE = re.compile(
     r"\A<!-- summary_native npc gm \| npc: (?P<npc>.*?) \| draft sha256: (?P<draft>\S+) "
     r"\| authored sha256: (?P<authored>\S+) \| composed sha256: (?P<composed>\S+) -->\n"
 )
-_COMMENT_LINE_RE = re.compile(r"\A<!--.*?-->[ \t]*\n", re.DOTALL)
+_COMMENT_LINE_RE = re.compile(r"\A<!--.*?-->[ \t]*\r?\n", re.DOTALL)
 
 
 @dataclass(frozen=True)
@@ -54,7 +54,7 @@ def draft_body(draft_text: str) -> str:
 
 
 def compose_text(subject: str, draft_text: str | None, secrets: str, authored_bytes: bytes | None) -> str:
-    body = draft_body(draft_text).rstrip("\n") if draft_text is not None else NOT_DRAFTED
+    body = draft_body(draft_text).rstrip("\r\n") if draft_text is not None else NOT_DRAFTED
     tail = secrets if secrets.strip() else NO_SECRETS + "\n"
     rest = f"{body}\n\n## Secrets\n{tail}"
     header = (
@@ -75,7 +75,7 @@ def is_hand_edited(existing_text: str) -> bool:
 
 def _write_composed(out_path: Path, text: str) -> bool:
     """Write the composed file; True when it replaced a hand-edited one. This is the only write here."""
-    edited = out_path.is_file() and is_hand_edited(out_path.read_text(encoding="utf-8"))
+    edited = out_path.is_file() and is_hand_edited(out_path.read_bytes().decode("utf-8"))
     out_path.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_text(out_path, text)
     return edited
@@ -94,7 +94,7 @@ def compose_gm(
     """
     draft_text = None
     if draft_path is not None and Path(draft_path).is_file():
-        draft_text = Path(draft_path).read_text(encoding="utf-8")
+        draft_text = Path(draft_path).read_bytes().decode("utf-8")
     secrets = npc_authored.load_secrets(authored_path, subject)  # validates subject/shape too
     authored_bytes = Path(authored_path).read_bytes() if Path(authored_path).is_file() else None
     text = compose_text(subject, draft_text, secrets, authored_bytes)

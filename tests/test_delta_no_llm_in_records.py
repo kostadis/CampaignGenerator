@@ -60,6 +60,7 @@ ALLOWED_MODEL_FUNCTIONS: dict[str, frozenset[str]] = {
     "errors.py": frozenset(),
     "evidence.py": frozenset(),
     "grounding_candidates.py": frozenset(),
+    "managed_grounding.py": frozenset(),
     "records_io.py": frozenset(),
     # spec 040: custody and the rebase CLI surface never call a model (rebase propose's own module will be
     # added with its handler)

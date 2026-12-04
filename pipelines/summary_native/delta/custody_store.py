@@ -83,6 +83,23 @@ def _git(root: Path, *args: str, binary: bool = False) -> bytes | None:
     return proc.stdout if proc.returncode == 0 else None
 
 
+def git_ref_commit(root: Path, target_ref: str) -> str | None:
+    """Resolve a locally available ref to a commit without changing checkout state."""
+    data = _git(root, "rev-parse", "--verify", "--end-of-options", f"{target_ref}^{{commit}}")
+    return data.decode().strip() if data else None
+
+
+def git_root_prefix(root: Path) -> str | None:
+    """Return the campaign root's path prefix within its enclosing repository."""
+    data = _git(root, "rev-parse", "--show-prefix")
+    return data.decode().rstrip("\n") if data is not None else None
+
+
+def git_commit_blob(root: Path, commit: str, repo_relative_path: str) -> bytes | None:
+    """Read the regular blob identity at a repository-relative path in a commit."""
+    return _git(root, "cat-file", "blob", f"{commit}:{repo_relative_path}")
+
+
 def _git_candidates(root: Path, path: str) -> list[str]:
     """Blob ids, path history first, then every other blob reachable in the repository."""
     ordered: list[str] = []

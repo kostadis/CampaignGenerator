@@ -72,13 +72,17 @@ def load_chapters(summaries_dir: Path, since: int, until: int) -> list[Chapter]:
     out = []
     for number, _, p in sorted(found):
         text = p.read_text(encoding="utf-8")
-        targets = set(_SCENE_HEADING_RE.findall(text))
-        for line in text.splitlines():
-            m = schema.H2_RE.match(line)
-            if m and m.group(1) in _H2_TO_KEY:
-                targets.add(_H2_TO_KEY[m.group(1)])
-        out.append(Chapter(number, p, text, targets))
+        out.append(Chapter(number, p, text, targets_of(text)))
     return out
+
+
+def targets_of(text: str) -> set[str]:
+    targets = set(_SCENE_HEADING_RE.findall(text))
+    for line in text.splitlines():
+        m = schema.H2_RE.match(line)
+        if m and m.group(1) in _H2_TO_KEY:
+            targets.add(_H2_TO_KEY[m.group(1)])
+    return targets
 
 
 # ── Citations ───────────────────────────────────────────────────────────────

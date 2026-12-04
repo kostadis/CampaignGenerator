@@ -62,7 +62,8 @@ def publish(root, plan, capsys, *members):
     for m in members:
         base += ["--member", m]
     rc, out, err = run(base, capsys)
-    assert rc == 0, err
+    if rc:
+        return rc, out, err
     return run([*base, "--preview-sha", json.loads(out)["data"]["preview_sha256"]], capsys)
 
 
@@ -178,8 +179,8 @@ def test_npc_publish_refuses_exit_3_when_a_bound_input_moved_after_signoff(draft
     assert rc == 3, (out, err)
     expected = {
         "rules": "docs/entity_registry.yaml",
-        "evidence": "brannoc-ironvein: evidence changed",
-        "draft": "brannoc-ironvein: candidate changed",
+        "evidence": f"{RD}/evidence/npc_brannoc_ironvein.md",
+        "draft": f"{RD}/gm/npc_brannoc_ironvein.md",
     }[what]
     assert expected in out + err
     assert not (root / "docs/npcs/tobin-fenwick.md").exists()
