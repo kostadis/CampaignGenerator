@@ -74,5 +74,14 @@ python experiments/20261107-unnamed-identity/run_models.py --run <dir> \
 python experiments/20261107-unnamed-identity/evaluate.py --run <dir>
 ```
 
+**Known defect:** `run_models.py`'s system prompt hard-codes the Curse of the Hags party
+(Slerdax, Wukong, Gaxim, Marron/Merrin). On another campaign (todq, 2026-12-04) the model
+was told the wrong party. Parameterise the party from `config/party.yaml` before reuse.
+
+**Limit:** the evidence is one chapter. Questions whose answer lives in another chapter
+(todq ch 25's "little girl from the Island" is plausibly Elisande of ch 3) come back
+`ambiguous`. A cross-chapter arm (search the corpus for the surface's cues, pass the hits)
+is the missing piece.
+
 Campaign text, prompts and raw responses stay out of git (`private-runtime/` or a session
 scratchpad). Promoting `prepare.py` to a campaign-agnostic CLI is the obvious next step.
