@@ -668,8 +668,18 @@ def _verify_inputs(root: Path, report, draft_dir: Path, evidence: dict, stems: l
         for stem in stems
     }
     ctx = npc_verify.load_context(root, report)
+    corpus, summaries = ctx
+    summaries_hash = hashlib.sha256(summaries.encode("utf-8")).hexdigest()
+    corpus_targets = sorted(corpus.targets)
     keys = {
-        stem: hashlib.sha256(((draft_dir / f"{stem}.md").read_text(encoding="utf-8") + evidence[stem].sha256 + "\n" + "\n".join(manuals[stem])).encode("utf-8")).hexdigest()
+        stem: hashlib.sha256(json.dumps({
+            "revision": npc_verify.VERIFIER_REVISION,
+            "draft": (draft_dir / f"{stem}.md").read_text(encoding="utf-8"),
+            "evidence": evidence[stem].sha256,
+            "manual": manuals[stem],
+            "corpus_targets": corpus_targets,
+            "summaries": summaries_hash,
+        }, sort_keys=True).encode("utf-8")).hexdigest()
         for stem in stems
     }
     return manuals, ctx, keys

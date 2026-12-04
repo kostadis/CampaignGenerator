@@ -100,7 +100,7 @@ def _adapt(selection: SelectedNpcVerification):
     )
 
 
-def test_complete_aggregator_is_exactly_the_five_scoped_checks():
+def test_complete_aggregator_is_exactly_the_scoped_checks():
     aggregate = npc_verify.verify(DRAFT, EVIDENCE, CORPUS, "", ["Keep the seal count."])
     explicitly_scoped = npc_verify.verify_scoped(
         DRAFT,
@@ -188,24 +188,28 @@ def test_number_and_ordinal_candidates_bind_the_exact_claim_and_cited_occurrence
     assert mismatch.assignment_basis is AssignmentBasis.ADVISORY_CANDIDATE
 
 
-def test_same_citation_inconsistency_requires_matching_claim_shape_and_occurrence():
-    draft = """## History with the Party
+def test_same_citation_inconsistency_merges_with_ordinal_finding():
+    draft = """## Identity
+
+The third simulacrum guarded the vault. [ch 002 / 002.01]
+The first gate remained open. [ch 002 / entry]
+
+## History with the Party
 
 - The second simulacrum guarded the vault. [ch 002 / 002.01]
-- The third simulacrum guarded the vault. [ch 002 / 002.01]
-- The first gate remained open. [ch 002 / entry]
 """
     items = _adapt(_selection(draft))
     by_code = {}
     for item in items:
         by_code.setdefault(item.diagnostics[0].legacy_code, []).append(item)
 
-    assert len(by_code["ordinal-inconsistency"]) == 1
-    assert len(by_code["same-citation-inconsistency"]) == 1
-    same = by_code["same-citation-inconsistency"][0]
-    assert same.locator.display_line == 4
-    assert "line 3" in same.diagnostics[0].message
-    assert all(item.locator.display_line != 5 for values in by_code.values() for item in values)
+    assert set(by_code) == {"ordinal-inconsistency"}
+    merged, = by_code["ordinal-inconsistency"]
+    assert merged.locator.display_line == 3
+    assert "line 8" in merged.diagnostics[0].message
+    assert merged.diagnostics[0].details["comparisons"] == [
+        "ordinal-inconsistency", "same-citation-inconsistency",
+    ]
 
 
 def test_numeric_candidate_is_not_satisfied_by_a_number_in_an_unrelated_occurrence():

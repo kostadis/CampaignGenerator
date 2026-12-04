@@ -648,8 +648,14 @@ DAZ_BODY = 'Daz scouted ahead with Ront. [ch 003 / 003.01]\nHe told Zalthir "no 
 @pytest.fixture
 def acamp(tmp_path, monkeypatch):
     """The party fixture where Ront, a companion, is recorded dead at ch 4 (his last status row was Unknown)."""
-    monkeypatch.setitem(cp.CANNED_PARTY, 4, cp.CANNED_PARTY[4].replace("- Ront | Unknown | — | — [ch 004 / 004.01]", RONT_DEAD))
-    root = cp.party_campaign(tmp_path)
+    raw = cp.CANNED_PARTY[4]
+    old_row = "- Ront | Unknown | — | — [ch 004 / 004.01]"
+    start = raw.index(old_row)
+    end = raw.index("\n\n", start)
+    evidence = ["Ront is dead.", "Ront is at the gate.", "Ront is gone."]
+    replacement = "\n".join([RONT_DEAD, *(cs.attached_support(item, "004.01") for item in evidence)])
+    monkeypatch.setitem(cp.CANNED_PARTY, 4, raw[:start] + replacement + raw[end:])
+    root = cp.party_campaign(tmp_path, extra_scene_evidence={"004.01": evidence})
     fm = cp.fake_party_models(monkeypatch)
     rc, out, err = cs.run_cli(cp.extract_args(root))
     assert rc == 0, out + err

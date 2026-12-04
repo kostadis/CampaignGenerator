@@ -20,7 +20,7 @@ from tests import conftest_state as cs
 from tests.test_summary_native_synth import Models, build
 
 
-TRUTH = "The correct actor broke against the gate."
+TRUTH = "Daz broke against the gate."
 
 
 def _ruling(source: Path) -> RulingRecord:
@@ -41,10 +41,10 @@ def _ruling(source: Path) -> RulingRecord:
             "path": "docs/summaries/004-the-ring.md",
             "anchor": "earthstone-responsible-actor",
             "before_sha256": sha256_bytes(data),
-            "before_span_sha256": sha256_bytes(b"The Carver's march"),
+            "before_span_sha256": sha256_bytes(b"The Carver's march broke against the gate."),
         },
-        "rejected_claim": "The Carver's march",
-        "replacement_fact": "The correct actor",
+        "rejected_claim": "The Carver's march broke against the gate.",
+        "replacement_fact": TRUTH,
     })
 
 
@@ -54,17 +54,13 @@ def _authority_extract(base, client, system, user, model, max_tokens):
     if "CHAPTERS IN THIS CHUNK: 004-004" not in user:
         return result
     assert TRUTH in user
-    return (result
-            .replace("The march breaks against the gate.", TRUTH)
-            .replace("The Carver's march ends at the gate.", "The correct actor's assault ends at the gate.")
-            .replace("**The Carver's march** — The march breaks against the gate.",
-                     "**The correct actor** — " + TRUTH)
-            .replace("**The horde** — It has broken against the gate.",
-                     "**The correct actor** — " + TRUTH)
-            .replace("**Daz** — Is wounded in the fight.",
-                     "**Daz** — The correct actor broke against the gate.")
-            .replace("**Party** — The party holds the gate of Brindol.",
-                     "**Party** — The correct actor broke against the gate."))
+    # Each projection receives a note grounded in the corrected scene.
+    proof = json.dumps(dict(assertion=TRUTH, chapter=4, target="004.01", excerpt=TRUTH))
+    for heading, prefix in (("Concluded", ""), ("Threads", "[ADVANCED] **The gate** — "),
+                            ("World", "[THREAT] **The gate** — "), ("Party", "**Daz** — ")):
+        marker = f"## {heading}\n"
+        result = result.replace(marker, f"{marker}- {prefix}{TRUTH} [ch 004 / 004.01]\n  @support {proof}\n")
+    return result
 
 
 def _authority_prose(models, client, system, user, model, max_tokens):

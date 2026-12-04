@@ -547,3 +547,21 @@ def test_map_explicit_empty_sections_render_none_verified(linked, fake):
     assert [c["kind"] for c in calls] == ["map", "reduce"]
     draft = (linked / OUT / "draft/npc_jimjar.md").read_text()
     assert all(f"{heading}\n{schema.NONE_VERIFIED}" in draft for heading in schema.MAP_SECTIONS)
+
+
+def test_manshoon_reduction_preserves_checked_chronology_and_count_controls():
+    from pathlib import Path
+
+    fixture = Path(__file__).parent / "fixtures/claim_support/manshoon"
+    chapters = npc_check.split_chapters((fixture / "evidence.md").read_text())
+    history = (fixture / "seeded-draft.md").read_text().split(npc_chunked.HISTORY)[1].split("## Last")[0]
+    checked = npc_chunked.check_map(npc_chunked.HISTORY + "\n" + history, npc_check.EvidenceIndex.of(chapters))
+    assert len(checked.history) == 3 and not checked.drops
+    stitched = npc_chunked.render_notes(npc_chunked.stitch([checked]))
+    for correction in (json.loads((fixture / "controls.json").read_text())[key]
+                       for key in ("uncertain", "distinct")):
+        system, user = npc_chunked.reduce_prompt("Manshoon", "", stitched, chapters[-1:], [correction],
+                                                synth.load_outline("npc_dossier"))
+        assert "distinct individual" in system and "leave the total open" in system
+        assert user.index("068.05") < user.index("069.05") < user.index("070.02")
+        assert "[manual 1] " + correction in user

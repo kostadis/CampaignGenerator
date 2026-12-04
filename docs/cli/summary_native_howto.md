@@ -700,6 +700,28 @@ one chunk (`chunk 07/60 ch 009-010 @spark2:8001 214s kept 61 dropped 2`;
 `cached` for a reused chunk), then totals and any **outlier chunks** (a runaway
 call).
 
+**Reviewing claim support.** Newly extracted notes carry short verbatim excerpts
+from their cited targets. Open the chunk's checked JSON to inspect the
+`support` entries. The note text and its stable ID stay separate from these
+excerpts. A note can cite a real scene and still have the wrong actor, count
+or qualification. Look for `unsupported-claim` in `state/notes/drops.md` for
+the disputed assertion, target and reason. A note with an unsupported clause
+is excluded as a whole. Correct the source if necessary and use the existing
+`--rechunk NNN` option to re-extract the affected chapter's chunk.
+
+Existing checked chunks are still readable. A `support_revision` on a checked
+chunk identifies the evidence contract used to check it. In a partially
+regenerated range, inspect the individual chunks. A full regeneration with
+`extract --force` checks every selected chunk under the current contract.
+
+**Reviewing an NPC count.** If two encounters may involve the same individual,
+check Identity and Last Observed State against the cited occurrence and History.
+`npc-verify` reports a disputed number or same-event disagreement at the prose
+sentence. A suggested correction can be recorded as a GM manual edit and
+the dossier drafted and verified again. A meaning advisory leaves publication
+eligibility intact. Existing blocking findings still require correction.
+
+
 | Flag | Meaning |
 |---|---|
 | `--backend --model --endpoint` | As elsewhere. Default: `summary_native.extract.*` in `grounding.yaml`, else `dgx` / `qwen3.8-flash-next`. |

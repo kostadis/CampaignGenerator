@@ -362,17 +362,25 @@ def test_published_files_do_not_count_as_unmigrated_dossiers(w):
 
 # ── Review authority signoff ───────────────────────────────────────────────
 
-def _create_real_review(w, capsys, *, failing=False):
+def _create_real_review(w, capsys, *, failing=False, number_advisory=False, quotation_failure=False):
     draft = w.rd / "draft/npc_jimjar.md"
     body = "---\nsubject: Jimjar\n---\n\n# Jimjar\n\n## Identity\n"
     if failing:
         body += "\nAn unsupported claim. [ch 999 / entry]\n"
+    if number_advisory:
+        body += "\nJimjar guarded 999 gates. [ch 001 / entry]\n"
+    if quotation_failure:
+        body += '\nJimjar said, "The forged line." [ch 001 / entry]\n'
     draft.write_text(draft_text("Jimjar").split("\n", 1)[0] + "\n" + body)
     authored = w.root / "docs/npcs/authored/jimjar.authored.yaml"
     npc_compose.compose_gm(draft, authored, w.rd / "gm/npc_jimjar.md", "Jimjar", "npc_jimjar")
     evidence = w.rd / "evidence/npc_jimjar.md"
     evidence.parent.mkdir(parents=True, exist_ok=True)
-    evidence.write_text("---\nsubject: Jimjar\nglobal: false\n---\n\n# NPC — Jimjar\n", encoding="utf-8")
+    evidence.write_text(
+        "---\nsubject: Jimjar\nglobal: false\n---\n\n# NPC — Jimjar\n"
+        "\n## Chapter 001\n\n### Entry — Jimjar\n\nJimjar guarded 2 gates.\n",
+        encoding="utf-8",
+    )
     summary = w.root / "summaries/001/session-summary.md"
     summary.parent.mkdir(parents=True, exist_ok=True)
     summary.write_text("# Chapter 1\n", encoding="utf-8")
@@ -461,3 +469,23 @@ def test_hard_verification_failure_cannot_be_signed_or_forced(w, capsys):
     capsys.readouterr()
     forced = npc_publish.publish(w.root, w.rd, names=["Jimjar"], force=True)[0]
     assert not forced.published and "NPC_DRAFT_SIGNOFF_REQUIRED" in forced.reason
+
+
+@pytest.mark.parametrize("blocking", [None, "citation", "quotation"])
+def test_number_advisory_preserves_publication_gate(w, capsys, blocking):
+    w.npc("Jimjar")
+    review_id, item, draft = _create_real_review(
+        w, capsys, number_advisory=True, failing=blocking == "citation",
+        quotation_failure=blocking == "quotation",
+    )
+    _manifest, _custody, items = read_snapshot(w.root, review_id)
+    diagnostic_by_code = {d.legacy_code: d for review_item in items for d in review_item.diagnostics}
+    assert not diagnostic_by_code["number-inconsistency"].blocking
+    code, payload = _sign(w, capsys, review_id, item, npc_publish.sha256_text(draft.read_bytes()))
+    if blocking:
+        blocker = "invalid" if blocking == "citation" else "not-found"
+        assert diagnostic_by_code[blocker].blocking
+        assert code == 5 and payload["code"] == "REVIEW_NPC_MECHANICAL_BLOCK"
+    else:
+        assert code == 0 and payload["code"] == "REVIEW_NPC_SIGNED"
+    assert npc_publish.publish(w.root, w.rd, names=["Jimjar"])[0].published is (blocking is None)

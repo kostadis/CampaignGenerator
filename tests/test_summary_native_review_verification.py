@@ -194,3 +194,77 @@ def test_claimed_verbatim_typography_difference_remains_mechanically_blocking():
     assert item.assignment_basis is AssignmentBasis.MECHANICAL
     assert item.diagnostics[0].blocking is True
 
+
+
+def test_scoped_comparison_clears_or_updates_after_history_and_evidence_edits():
+    draft = """## Identity
+
+The third simulacrum guarded the vault. [ch 054 / 054.01]
+
+## History with the Party
+
+- The second simulacrum guarded the vault. [ch 054 / 054.01]
+"""
+    evidence = """## Chapter 054
+
+### Scene 054.01 — The Vault (mentioned)
+
+The second simulacrum guarded the vault.
+"""
+    corpus = npc_verify.CorpusIndex(frozenset({54}), frozenset({"054.01"}))
+
+    def verify_and_adapt(draft, evidence, corpus=corpus):
+        result = npc_verify.verify_scoped(
+            draft, evidence, corpus, "", [], (npc_verify.CLAIM_CHECK,),
+        )
+        items = _adapt(_selection(result, draft_text=draft, evidence_text=evidence))
+        return result, items
+
+    result, items = verify_and_adapt(draft, evidence)
+    item, = items
+    assert result.passed and item.locator.display_line == 3
+    assert item.diagnostics[0].details["checked_bullet"].startswith("- The second")
+    assert item.diagnostics[0].details["section"] == "Identity"
+
+    history_corrected = draft.replace("second simulacrum guarded the vault", "second simulacrum waited nearby")
+    _, items = verify_and_adapt(history_corrected, evidence)
+    item, = items
+    assert not item.diagnostics[0].details["checked_bullet"]
+
+    prose_corrected = draft.replace("third", "second")
+    assert verify_and_adapt(prose_corrected, evidence)[1] == ()
+
+    changed_evidence = evidence.replace("second", "third")
+    _, items = verify_and_adapt(draft, changed_evidence)
+    item, = items
+    assert item.locator.display_line == 7
+    assert "third simulacrum" in item.evidence[0].exact_excerpt
+
+    _, items = verify_and_adapt(draft, evidence, npc_verify.CorpusIndex(frozenset(), frozenset()))
+    assert items == ()
+
+
+def test_scoped_comparison_uses_only_admitted_spans_even_in_the_same_scene():
+    from pipelines.summary_native.delta.evidence import EvidenceSpan, SparseEvidence
+
+    permitted = "The second simulacrum guarded the vault."
+    withheld = "The third simulacrum wore the secret emerald crown."
+    sparse = SparseEvidence((
+        EvidenceSpan(54, "scene", "054.01", permitted, "summary.md", "a" * 64, "new"),
+    ))
+    evidence = f"## Chapter 054\n\n### Scene 054.01\n\n{permitted} {withheld}\n"
+    draft = (
+        "## Identity\n\nThe third simulacrum guarded the vault. [ch 054 / 054.01]\n"
+        "In Chapter 055, the 12th guard arrived. [ch 055 / 055.01]\n"
+    )
+    result = npc_verify.verify_scoped(draft, evidence, sparse, "", [], (npc_verify.CLAIM_CHECK,))
+    assert result.accounting["number"]["examined"] == 1
+    assert result.accounting["number"]["findings"] == 1
+    assert result.noise == ()
+
+    finding, = result.advisories
+    assert finding.excerpt == permitted and finding.targets == ("ch 054 / 054.01",)
+    assert withheld not in npc_verify.render_verify_md(result)
+    item, = _adapt(_selection(result, draft_text=draft, evidence_text=evidence))
+    assert item.evidence[0].exact_excerpt == permitted
+    assert withheld not in item.model_dump_json()

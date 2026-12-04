@@ -92,6 +92,10 @@ class _Plan:
     user: str
     key: str
     stem: str
+    historical_key: str | None = None
+    historical_system_sha256: str | None = None
+    historical_revision: int | None = None
+    aliases: dict[str, str] = field(default_factory=dict)
 
     @property
     def numbers(self) -> list[int]:
@@ -147,7 +151,8 @@ def _range_cache(range_dir: Path) -> dict[str, list[Path]]:
 
 
 def _read_cached(nd: Path, plan: _Plan, shared: dict[str, list[Path]] | None = None,
-                 *, write_dir: Path | None = None) -> notes.CheckedChunk | None:
+                 *, write_dir: Path | None = None,
+                 staged: Path | None = None) -> notes.CheckedChunk | None:
     """Reuse an exact content-key match, re-checking raw output with today's checker.
 
     Prefer this range. A sibling hit is copied into this range's notes so it is self-contained;
@@ -159,31 +164,62 @@ def _read_cached(nd: Path, plan: _Plan, shared: dict[str, list[Path]] | None = N
     """
     local = nd / f"{plan.stem}.checked.json"
     incomplete = None
-    for path in [local, *(shared or {}).get(plan.key, [])]:
+    candidates = [local, *(shared or {}).get(plan.key, [])]
+    if staged is not None:
+        candidates.insert(0, staged / local.name)
+    for path in candidates:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(data, dict) or data.get("cache_key") != plan.key:
+            if (
+                not isinstance(data, dict) or data.get("cache_key") != plan.key
+                or data.get("support_revision") != notes.SUPPORT_REVISION
+            ):
                 continue
             raw_path = path.with_name(path.name.removesuffix(".checked.json") + ".out.md")
             raw = raw_path.read_text(encoding="utf-8")
         except (OSError, ValueError):
             continue
-        cc = notes.check_chunk(raw, plan.chunk, plan.chapters)
-        if cc.citation_failure():
+        cc = notes.check_chunk(raw, plan.chunk, plan.chapters, aliases=plan.aliases)
+        if cc.citation_failure() or cc.support_failure():
             continue
         if cc.missing:
             if path == local:
                 incomplete = cc
             continue
+        if hashlib.sha256(raw.encode("utf-8")).hexdigest() != data.get("raw_sha256"):
+            continue
         destination = write_dir if write_dir is not None else nd
         _write_if_changed(destination / f"{plan.stem}.out.md", raw)
-        _write_checked(destination, plan, cc)
+        _write_checked(destination, plan, cc, raw)
         return cc
     return incomplete
 
 
-def _write_checked(nd: Path, plan: _Plan, cc: notes.CheckedChunk) -> None:
-    _write_if_changed(nd / f"{plan.stem}.checked.json", _dumps({**cc.to_dict(), "cache_key": plan.key}))
+def _write_checked(nd: Path, plan: _Plan, cc: notes.CheckedChunk, raw: str) -> None:
+    data = {**cc.to_dict(), "cache_key": plan.key, "raw_sha256": hashlib.sha256(raw.encode("utf-8")).hexdigest()}
+    _write_if_changed(nd / f"{plan.stem}.checked.json", _dumps(data))
+
+
+def _carry_historical(nd: Path, plan: _Plan, entry: dict) -> notes.CheckedChunk | None:
+    """Carry checked local notes outside an explicit rechunk without upgrading their provenance."""
+    key = plan.historical_key
+    if key is None:
+        return None
+    if entry.get("cache_key") != key or entry.get("status") != "checked":
+        return None
+    try:
+        data = json.loads((nd / f"{plan.stem}.checked.json").read_text(encoding="utf-8"))
+        if data.get("cache_key") != key or data.get("support_revision") != plan.historical_revision:
+            return None
+        checked = notes.CheckedChunk.from_dict(data)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    if checked.missing or checked.chunk != plan.chapters:
+        return None
+    if checked.support_revision is not None and any(not note.support for note in checked.notes):
+        return None
+    plan.key = key
+    return checked
 
 
 def _resume_run_dir(runs_dir: Path, requested: str | None, identity: dict) -> Path | None:
@@ -214,32 +250,37 @@ def _extract_one(client, plan: _Plan, nd: Path, args, endpoint: str) -> _Outcome
     The call is retried once, and an output that lacks an outline section counts as a failed call
     (#515): retried once, then a failed chunk with no ``checked.json``. The raw output stays on disk."""
     user = plan.user
-    citation_failure = None
+    retry_problem = None
     for attempt in (1, 2):
         t0 = time.monotonic()
         try:
             raw = render_part(client, plan.system, user, args.model, args.max_tokens)
         except Exception as exc:
-            if citation_failure:
+            if retry_problem:
                 (nd / f"{plan.stem}.checked.json").unlink(missing_ok=True)
                 return _Outcome("failed", time.monotonic() - t0, endpoint,
-                                error=f"{citation_failure}; retry failed: {exc}", rejected=cc)
+                                error=f"{retry_problem}; retry failed: {exc}", rejected=cc)
             # The scheduler may fail over after a transport failure.
             raise
         secs = time.monotonic() - t0
         atomic_write_text(nd / f"{plan.stem}.out.md", raw)
-        cc = notes.check_chunk(raw, plan.chunk, plan.chapters)
+        cc = notes.check_chunk(raw, plan.chunk, plan.chapters, aliases=plan.aliases)
         citation_failure = cc.citation_failure()
-        if cc.missing or citation_failure:
+        support_failure = cc.support_failure()
+        retry_problem = citation_failure or support_failure
+        if cc.missing or retry_problem:
             if attempt == 2:
                 (nd / f"{plan.stem}.checked.json").unlink(missing_ok=True)
-                error = _missing_error(cc.missing) if cc.missing else citation_failure
+                error = _missing_error(cc.missing) if cc.missing else retry_problem
                 return _Outcome("failed", secs, endpoint, error=error, missing=cc.missing, rejected=cc)
             if citation_failure:
                 user = (plan.user + "\nRetry: the previous output lacked citations on at least half "
                         "of its bullets. Include the required chapter citations on every note.\n")
+            elif support_failure:
+                user = (plan.user + "\nRetry: the previous output supplied no usable support metadata. "
+                        "Add valid indented @support JSON lines immediately after each note.\n")
             continue
-        _write_checked(nd, plan, cc)
+        _write_checked(nd, plan, cc, raw)
         return _Outcome("extracted", secs, endpoint, cc)
     raise AssertionError("unreachable")  # pragma: no cover
 
@@ -357,6 +398,26 @@ def _refuse(msg: str) -> int:
     return EXIT_REFUSED
 
 
+def _reviewed_aliases(root: Path, registry_path: Path | None, audience: str, evidence) -> dict[str, str]:
+    """Use the reviewed registry, or its complete authorized bytes for a restricted audience."""
+    from pipelines.summary_native.authority import DOCUMENT_ANCHOR
+    from pipelines.summary_native.state_sections import load_identity
+
+    if registry_path is None:
+        return {}
+    if audience == "gm":
+        forms, _, _ = load_identity(registry_path, None)
+    else:
+        for _, source, data in evidence.sections:
+            path, _, anchor = source.rpartition("#")
+            if anchor == DOCUMENT_ANCHOR and (root / path).resolve() == registry_path.resolve():
+                forms, _, _ = load_identity(registry_path, None, source_bytes=lambda _: data)
+                break
+        else:
+            return {}
+    return {form: name for form, name in forms.items() if form != name.casefold()}
+
+
 def run_extract(
     args,
     *,
@@ -428,11 +489,30 @@ def run_extract(
     if parallel < 1:
         return _refuse(f"--parallel must be at least 1, got {parallel}")
     chunk_chars, max_tokens = settings.chunk_chars, args.max_tokens
+    rechunk = getattr(args, "rechunk", None)
+    published_nd = freshness.notes_dir(range_dir, audience)
+    previous_manifest: dict = {}
+    if rechunk is not None:
+        try:
+            previous_manifest = json.loads((published_nd / freshness.NOTES_MANIFEST).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            pass
+        if not isinstance(previous_manifest, dict) or previous_manifest.get("audience", "gm") != audience:
+            previous_manifest = {}
+    previous_chunks = {(entry.get("index"), entry.get("chapters")): entry
+                       for entry in previous_manifest.get("chunks", []) if isinstance(entry, dict)}
+    try:
+        aliases = _reviewed_aliases(root, registry_path, audience, evidence)
+    except ValueError as exc:
+        if audience != "gm":
+            return _refuse("cannot load authorized entity aliases")
+        return _refuse(f"cannot load reviewed entity aliases: {exc}")
+    aliases_digest = hashlib.sha256(_dumps(aliases).encode("utf-8")).hexdigest() if aliases else None
     plans: list[_Plan] = []
     for k, chunk in enumerate(npc_chunked.make_chunks(chapters, chunk_chars), 1):
         rng = npc_chunked.chunk_range(chunk)
         user = build_user(chunk, evidence_header=("AUTHORIZED EVIDENCE (verbatim, audience filtered):" if audience != "gm" else None))
-        key = notes.cache_key(
+        key_inputs = dict(
             system=system, user=user, backend=backend, model=args.model, max_tokens=max_tokens, chunk_chars=chunk_chars,
             audience=getattr(args, "audience", "gm"),
             filtered_payload_digest=getattr(args, "authority_filtered_payload_digest", None),
@@ -440,10 +520,26 @@ def run_extract(
             authority_records_digest=getattr(args, "authority_records_digest", None),
             source_digest=getattr(args, "authority_source_digest", None),
             selection_membership_digest=getattr(args, "authority_selection", None),
+            aliases_digest=aliases_digest,
         )
-        plans.append(_Plan(k, chunk, rng, system, user, key, notes.chunk_stem(k, rng)))
+        key = notes.cache_key(**key_inputs, support_revision=notes.SUPPORT_REVISION)
+        previous_entry = previous_chunks.get((k, rng), {})
+        previous_digest = previous_entry.get("system_sha256") or previous_manifest.get("system_sha256")
+        previous_revision = previous_entry.get("support_revision")
+        historical_key = None
+        if isinstance(previous_digest, str) and (
+            previous_revision is None or (type(previous_revision) is int and 0 < previous_revision < notes.SUPPORT_REVISION)
+        ):
+            historical_key = notes.cache_key(
+                **key_inputs, support_revision=previous_revision, system_digest=previous_digest,
+            )
+        plans.append(_Plan(
+            k, chunk, rng, system, user, key, notes.chunk_stem(k, rng), historical_key=historical_key,
+            historical_system_sha256=previous_digest if historical_key else None,
+            historical_revision=previous_revision, aliases=aliases,
+        ))
 
-    rechunk = getattr(args, "rechunk", None)
+
     if rechunk is not None:
         if args.force:
             return _refuse("use --rechunk or --force")
@@ -456,7 +552,6 @@ def run_extract(
     # Non-GM work is staged under its run until the authority manifest is
     # checked again after the final model response.  A source/ledger change
     # must never leave a newly checked chunk in the current audience view.
-    published_nd = freshness.notes_dir(range_dir, audience)
     nd = published_nd
     staging = audience != "gm" and getattr(args, "authority_manifest", None) is not None
     if staging:
@@ -499,7 +594,8 @@ def run_extract(
                           if audience != "gm" else
                           [{"chapter": c.number, "file": c.path.name, "sha256": corpus.sha256_file(c.path)} for c in chapters]),
         },
-        "system_sha256": corpus.sha256_file(context.PROMPT_DIR / SYSTEM_PROMPT),
+        "system_sha256": hashlib.sha256(system.encode("utf-8")).hexdigest(),
+        "support_revision": notes.SUPPORT_REVISION,
         "chunks": [],
         "exit_code": None,
         "started": started.isoformat(timespec="seconds"),
@@ -510,11 +606,15 @@ def run_extract(
             "step": "extract", "range": record["range"], "backend": backend,
             "model": args.model, "max_tokens": max_tokens, "chunk_chars": chunk_chars,
             "audience": audience, "system_sha256": record["system_sha256"],
-            "inputs": record["inputs"],
+            "inputs": record["inputs"], "support_revision": notes.SUPPORT_REVISION,
+            "rechunk": rechunk,
         }
         try:
             resumed = _resume_run_dir(run_dir.parent, args.resume, identity)
         except ValueError as e:
+            if staging:
+                (created_run_dir / "notes").rmdir()
+            created_run_dir.rmdir()
             return _refuse(f"cannot resume: {e}")
         if resumed is None:  # defensive; --resume is always non-None here
             return _refuse("cannot resume without a compatible run")
@@ -528,6 +628,8 @@ def run_extract(
             nd = run_dir / "notes"
             nd.mkdir(parents=True, exist_ok=True)
         print(f"resuming run {run_dir.name}")
+    record["status"] = "running"
+    atomic_write_record(run_dir / "record.json", record)
     for p in plans:
         _write_if_changed(nd / f"{p.stem}.user.md", p.user)
     if resolution is not None:
@@ -547,7 +649,10 @@ def run_extract(
     for p in plans:
         selected = rechunk is None or rechunk in p.numbers
         bypass_cache = args.force or (rechunk is not None and selected)
-        cc = None if bypass_cache else _read_cached(published_nd, p, shared, write_dir=nd)
+        resume_staged = nd if staging and getattr(args, "resume", None) is not None else None
+        cc = None if bypass_cache else _read_cached(published_nd, p, shared, write_dir=nd, staged=resume_staged)
+        if cc is None and not selected:
+            cc = _carry_historical(published_nd, p, previous_chunks.get((p.index, p.chapters), {}))
         if cc is not None and cc.missing:
             # Reported from the raw output with no model call. Its checked file is removed so the next
             # run extracts this chunk alone, as it does a chunk whose call failed.
@@ -746,6 +851,13 @@ def _finish(nd, plans, outcomes, args, backend, settings, absent, facts, since, 
         })
         rec = {"index": p.index, "chapters": p.chapters, "chars": p.chars, "cache_key": p.key,
                "status": o.status, "secs": round(o.secs, 1), "endpoint": o.endpoint, "kept": kept, "dropped": dropped}
+        if cc is not None:
+            if cc.support_revision is not None:
+                entries[-1]["support_revision"] = cc.support_revision
+                rec["support_revision"] = cc.support_revision
+            if cc.support_revision != notes.SUPPORT_REVISION:
+                entries[-1]["system_sha256"] = p.historical_system_sha256
+                rec["system_sha256"] = p.historical_system_sha256
         if o.error:
             rec["error"] = o.error
         if o.missing:
@@ -768,6 +880,8 @@ def _finish(nd, plans, outcomes, args, backend, settings, absent, facts, since, 
         **facts,
         "chunks": entries,
     }
+    if complete and all(entry.get("support_revision") == notes.SUPPORT_REVISION for entry in entries):
+        manifest["support_revision"] = notes.SUPPORT_REVISION
     keep = {f"{p.stem}.{ext}" for p in plans for ext in ("user.md", "out.md", "checked.json")}
     for f in nd.iterdir():
         if _CHUNK_FILE_RE.match(f.name) and f.name not in keep:
@@ -775,6 +889,7 @@ def _finish(nd, plans, outcomes, args, backend, settings, absent, facts, since, 
     incomplete = [(p.chapters, outcomes[p.index].missing) for p in plans if outcomes[p.index].missing]
     gaps: dict[str, list[str]] = {}
     citation_failures: dict[str, str] = {}
+    unusable_support: list[notes.CheckedChunk] = []
     outliers = set(notes.outlier_chunks(results))
     for p in plans:
         o = outcomes[p.index]
@@ -786,8 +901,10 @@ def _finish(nd, plans, outcomes, args, backend, settings, absent, facts, since, 
             gaps[p.chapters] = found
         if o.rejected is not None and o.rejected.citation_failure():
             citation_failures[p.chapters] = o.error
+        if o.rejected is not None and o.rejected.support_failure():
+            unusable_support.append(o.rejected)
     record["gaps"] = gaps
     _write_if_changed(nd / "drops.md", notes.render_drops_md(
-        results, incomplete, gaps=gaps, citation_failures=citation_failures))
+        results, incomplete, gaps=gaps, citation_failures=citation_failures, unusable_support=unusable_support))
     _write_if_changed(nd / freshness.NOTES_MANIFEST, _dumps(manifest))
     return results

@@ -293,3 +293,31 @@ def test_zero_padded_chapter_range_does_not_hide_story_number_ranges():
     chapter_range = tokens("Narrative covering 028–064 begins here.")
     assert all(t.label for t in chapter_range if t.surface in {"028", "064"})
     assert not any(t.label for t in tokens("A patrol of 5–10 soldiers."))
+
+
+def test_number_must_describe_its_counted_referent():
+    from pipelines.summary_native import npc_check
+
+    evidence = npc_check.EvidenceIndex.of(npc_check.split_chapters(_scenes_ev(**{
+        "01": "The second simulacrum hid in the vault. The third guard watched the door.",
+    })))
+    wrong = noise.analyse_numbers("The third simulacrum hid in the vault. [ch 001 / 001.01]", evidence)
+    assert [f.code for f in wrong.findings] == ["ordinal-inconsistency"]
+    assert "simulacrum" in wrong.findings[0].detail
+    right = noise.analyse_numbers("In chapter 001 the 2nd simulacrum hid. [ch 001 / 001.01]", evidence)
+    assert right.findings == ()
+    assert {r.noise_class for r in right.noise} == {"label", "spelled-number"}
+
+
+def test_counted_noun_after_shared_modifier_must_match():
+    from pipelines.summary_native import npc_check
+
+    evidence = npc_check.EvidenceIndex.of(npc_check.split_chapters(_scenes_ev(**{
+        "01": "A second silver dragon waited. The third silver key opened the door.",
+    })))
+    wrong = noise.analyse_numbers("The third silver dragon waited. [ch 001 / 001.01]", evidence)
+    assert [f.code for f in wrong.findings] == ["ordinal-inconsistency"]
+    assert "dragon" in wrong.findings[0].detail
+    right = noise.analyse_numbers("The 2nd silver dragon waited. [ch 001 / 001.01]", evidence)
+    assert right.findings == ()
+    assert [r.noise_class for r in right.noise] == ["spelled-number"]

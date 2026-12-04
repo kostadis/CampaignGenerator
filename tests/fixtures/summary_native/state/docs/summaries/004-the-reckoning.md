@@ -8,6 +8,15 @@ Date: 2026-03-15
 
 The party fought their way back to the gate. Sarith fell in the fight and died at the foot of the stair, and Kalan returned to hold the gate in his place.
 
+Sarith dies at the foot of the stair.
+The fight at the gate ends with Sarith's death and Kalan holding the gate.
+Sarith is dead.
+Sarith is at the foot of the stair.
+Kalan is alive.
+Kalan is at the gate.
+Kalan holds the gate.
+Kalan holds the gate of Velkynvelve.
+
 #### Sarith dies.
 
 - Sarith is killed at the gate.
@@ -15,6 +24,8 @@ The party fought their way back to the gate. Sarith fell in the fight and died a
 ### 004.02 Ilvara's End
 
 Ilvara Mizzrym was struck down in the doorway. Nobody could say what became of the signet ring.
+
+Ilvara Mizzrym is at the doorway.
 
 #### Ilvara dies.
 

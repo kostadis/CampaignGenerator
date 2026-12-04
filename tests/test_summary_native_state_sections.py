@@ -28,7 +28,7 @@ def _chunk(lo, hi):
 
 
 def _check(raw, lo=2, hi=5):
-    return notes.check_chunk(raw, _chunk(lo, hi))
+    return notes.check_chunk(raw, _chunk(lo, hi), require_support=False)
 
 
 def _identity():

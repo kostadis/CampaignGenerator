@@ -183,7 +183,7 @@ def _scenes(**by_scene: str) -> str:
 
 
 EV = _scenes(s07="The fleet of 200 ships gathers. Blasius paid 5 gp. A thousand giants... 1,000 giants wait.",
-             s08="Only 12 remained.", s09="The second giant fell.")
+             s08="Only 12 men remained. Only 12 remained.", s09="The second giant fell.")
 
 
 def _adapt_one(draft: str, evidence: str = EV):
@@ -407,7 +407,43 @@ def test_identical_draft_in_two_selections_reports_noise_once():
     assert len(noise_items) == 1 and len({i.item_id for i in items}) == len(items)
 
 
-def test_same_line_conflicting_sentences_are_a_same_citation_inconsistency():
+def test_two_events_on_same_line_and_target_can_both_be_supported():
     ev = _scenes(s07="He killed two goblins and later killed three goblins.")
     draft = "He killed two goblins [ch 085 / 085.07]. He killed three goblins [ch 085 / 085.07].\n"
-    assert "same-citation-inconsistency" in _by_code(_adapt_one(draft, ev))
+    assert _adapt_one(draft, ev) == ()
+
+
+def test_manshoon_replay_cli_report_and_review_share_the_same_two_findings():
+    from dataclasses import replace
+    from pathlib import Path
+
+    from pipelines.summary_native import npc_verify
+
+    fixture = Path(__file__).parent / "fixtures/claim_support/manshoon"
+    draft = (fixture / "seeded-draft.md").read_text()
+    evidence = (fixture / "evidence.md").read_text()
+    corpus = npc_verify.CorpusIndex(
+        frozenset({68, 69, 70}), frozenset({"068.05", "069.05", "070.02"}),
+    )
+    result = npc_verify.verify(draft, evidence, corpus, "", [])
+    assert result.passed and len(result.advisories) == 2
+    assert [f.section for f in result.advisories] == ["Identity", "Last Observed State"]
+    assert result.counts["ordinal-inconsistency"] == 2
+
+    selection = replace(_noise_selection(draft, evidence), result=result)
+    items = adapt_selected_verifications(campaign_id=CAMPAIGN_ID, review_id="npc-review", selected=[selection])
+    report = npc_verify.render_verify_md(result)
+    assert len(items) == 2 and report.count("ordinal-inconsistency") == 2
+    for item, finding in zip(items, result.advisories):
+        diagnostic, = item.diagnostics
+        assert item.locator.display_line == finding.line
+        assert diagnostic.details["section"] == finding.section
+        assert diagnostic.details["checked_bullet"] == finding.checked_bullet
+        assert diagnostic.details["comparisons"] == ["ordinal-inconsistency", "same-citation-inconsistency"]
+        assert diagnostic.message == finding.detail and not diagnostic.blocking
+        assert item.evidence[0].exact_excerpt == finding.excerpt
+        assert "A *second* simulacrum remains concealed" in finding.excerpt
+        assert f"{finding.section}, line {finding.line}" in report
+
+    corrected = npc_verify.verify(draft.replace("third simulacrum", "2nd simulacrum"), evidence, corpus, "", [])
+    assert corrected.passed and corrected.advisories == []

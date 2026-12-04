@@ -494,7 +494,11 @@ def check_party_grammar(range_dir: Path) -> str | None:
         return None
     if not isinstance(m, dict):
         return None
-    if m.get("system_sha256") == sha_file(context.PROMPT_DIR / extract.SYSTEM_PROMPT):
+    # The support-attachment revision retained the previous party subject grammar.
+    if m.get("system_sha256") in (
+        sha_file(context.PROMPT_DIR / extract.SYSTEM_PROMPT),
+        "88b7df8f652c89943c49971bb721b9e721ec9f46a3fc787ed44518fdc2af217c",
+    ):
         return None
     rng = m.get("range") or {}
     span = f" --since {rng['since']} --until {rng['until']}" if "since" in rng and "until" in rng else ""

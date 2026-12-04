@@ -16,7 +16,7 @@ def test_reference_headings_resolve_aliases_without_rewriting_notes():
     lines = [f'- [NPC] **{name}** — note {i}. [ch 002 / npcs]'
              for i, name in enumerate(['Ilvara', 'Ilvara Mizzrym', 'Ilvarra', 'Stranger'])]
     chunk = notes.check_chunk('## World\n' + '\n'.join(lines),
-                              [notes.Chapter(2, cs.STATE_FIXTURE / 'unused', '', {'npcs'})])
+                              [notes.Chapter(2, cs.STATE_FIXTURE / 'unused', '', {'npcs'})], require_support=False)
     md = state_sections.reference_files([chunk], forms)['npcs']
     assert md.count('## Ilvara Mizzrym\n') == 1
     assert '## Ilvara\n' not in md

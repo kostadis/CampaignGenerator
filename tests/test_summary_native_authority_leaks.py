@@ -409,3 +409,53 @@ def test_a_failed_audience_refresh_cannot_reuse_the_old_success(tmp_path, monkey
     assert cs.run_cli(args)[0] == 0
     assert [call["range"] for call in models.extract_calls] == ["002-002"]
     assert checked.is_file()
+
+
+def test_withheld_claim_support_cannot_change_player_findings_or_draft(tmp_path, monkeypatch):
+    """Changing the private half of a scene cannot supply the public note's missing action."""
+    from pipelines.summary_native import extract, schema
+    from pipelines.summary_native.authority_inputs import resolve_anchor_span
+
+    results = []
+    for index, private_text in enumerate(("The GM_ONLY_MARSHAL watches.", "Mara steals a crown. GM_ONLY_MARSHAL watches.")):
+        root = cs.state_campaign(tmp_path / str(index))
+        chapter = next((root / "docs/summaries").glob("002-*.md"))
+        public = "<!-- anchor: patrol -->\n### 002.01 Patrol\n\nMara opens the gate.\n\n"
+        chapter.write_text("# Chapter 2\n\n## Scenes\n\n" + public + "### 002.02 Treasury\n\n" + private_text + "\n")
+        assert cs.run_cli(["build", *cs.common(root), "--force"])[0] == 0
+        records = [_record("patrol", "patrol", {"players"}, resolve_anchor_span(chapter.read_bytes(), "patrol"),
+                           source=chapter.relative_to(root).as_posix())]
+        (root / "config/projections.yaml").write_text("stores:\n  thread_registry: docs/thread_registry.yaml\n")
+        (root / "docs/thread_registry.yaml").write_text("version: 1\nthreads: []\n")
+        for ident, path in (("registry", "docs/entity_registry.yaml"), ("players", "config/players.yaml"),
+                            ("projections", "config/projections.yaml"), ("threads", "docs/thread_registry.yaml")):
+            records.append(_record(ident, DOCUMENT_ANCHOR, {"players"}, (root / path).read_bytes(), source=path))
+        write_ledger(root, AuthorityLedger(version=2, campaign="state", revision=1, records=records))
+        cs.fake_models(monkeypatch)
+
+        def reply(client, system, user, model, max_tokens):
+            assert "GM_ONLY_MARSHAL" not in user
+            lines = []
+            for claim in ("Mara opens the gate.", "Mara steals a crown."):
+                ref = dict(chapter=2, target="002.01", assertion=claim, excerpt="Mara opens the gate.")
+                lines.extend([f"- {claim} [ch 002 / 002.01]", "  @support " + json.dumps(ref)])
+            return "\n".join(h + "\n" + ("\n".join(lines) if h == "## Concluded" else "- (none)")
+                             for h in schema.STATE_MAP_SECTIONS)
+
+        monkeypatch.setattr(extract, "render_part", reply)
+        for args in ([*cs.extract_args(root), "--audience", "players"],
+                     ["synth", "campaign_state", *cs.common(root), "--audience", "players"]):
+            rc, out, err = cs.run_cli(args)
+            assert rc == 0, (out, err)
+            assert "GM_ONLY_MARSHAL" not in out + err
+        state = audience_state_dir(cs.range_dir(root), "players")
+        draft = (state / "drafts/campaign_state.draft.md").read_text()
+        assert "Mara opens the gate." in draft and "Mara steals a crown." not in draft
+        drops = (state / "notes/drops.md").read_text()
+        assert "unsupported-claim" in drops
+        checked = [json.loads(p.read_text())["notes"] for p in sorted((state / "notes").glob("*.checked.json"))]
+        results.append((drops, checked))
+        for artifact in state.rglob("*"):
+            if artifact.suffix in {".md", ".json"}:
+                assert "GM_ONLY_MARSHAL" not in artifact.read_text()
+    assert results[0] == results[1]

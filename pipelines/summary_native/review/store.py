@@ -11,6 +11,7 @@ from typing import Callable, Iterable
 
 from pydantic import ValidationError
 
+from pipelines.summary_native import noise, npc_check, npc_verify, schema
 from pipelines.summary_native.authority import AuthorityError, load_ledger, sha256_bytes
 from pipelines.summary_native.authority_apply import (
     TransactionTarget,
@@ -123,6 +124,20 @@ def _item_contexts(root: Path, items: Iterable[ReviewItem]) -> dict:
                 excerpts.append(item.claim_text)
             digests = [_occurrence_context(text, excerpt) for excerpt in excerpts]
             if digests and all(digests):
+                if item.locator.source_path == binding.path:
+                    cited_scenes = {
+                        scene for diagnostic in item.diagnostics
+                        if diagnostic.legacy_code in npc_verify.CLAIM_CODES
+                        for scene in diagnostic.details.get("cited_scenes", ())
+                    }
+                    if cited_scenes:
+                        start, lines = npc_check.parse_sections(text).get(schema.MAP_SECTIONS[0], (0, []))
+                        history = [
+                            bullet.text for bullet in npc_check.bullets(lines, start)
+                            if any(noise.scene_name(target) in cited_scenes
+                                   for _, target in npc_check.citation_parts(bullet.text))
+                        ]
+                        digests.append(sha256_bytes(canonical_bytes(history)))
                 per_source[binding.source_id] = sha256_bytes(canonical_bytes(digests))
         contexts[item.item_id] = per_source
     return contexts

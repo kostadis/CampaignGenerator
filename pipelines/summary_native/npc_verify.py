@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 
 from campaignlib.util import atomic_write_text
@@ -56,12 +57,16 @@ QUOTE_CHECK = "quote"
 HISTORY_CHECK = "history"
 MANUAL_CHECK = "manual"
 STATUS_CHECK = "status-word"
+CLAIM_CHECK = "claim-comparison"
+CLAIM_CODES = ("number-inconsistency", "ordinal-inconsistency", "same-citation-inconsistency")
+VERIFIER_REVISION = "claim-comparison-2"
 CHECK_IDS = (
     CITATION_CHECK,
     QUOTE_CHECK,
     HISTORY_CHECK,
     MANUAL_CHECK,
     STATUS_CHECK,
+    CLAIM_CHECK,
 )
 
 # The detailed mechanical codes remain the durable evidence vocabulary.  This
@@ -75,6 +80,7 @@ _VERIFIER_TAXONOMY = {
     NOT_FOUND: "unsupported_or_contradicted",
     MANUAL_DROPPED: "unsupported_or_contradicted",
     STATUS_UNSUPPORTED: "citation_non_entailment",
+    **dict.fromkeys(CLAIM_CODES, "citation_non_entailment"),
     TYPOGRAPHY: "presentation_only",
     PLACEHOLDER: "missing_source",  # a quote with no real speaker: a missing attribution (#634)
     "superseded-claim": "superseded_claim",
@@ -139,6 +145,13 @@ class Finding:
     line: int  # 1-based line of the draft file; 0 when the finding is about the draft as a whole
     text: str
     detail: str = ""
+    section: str = ""
+    position: int = 0  # 0-based sentence index on the draft line
+    targets: tuple[str, ...] = ()
+    excerpt: str = ""
+    tokens: tuple[str, ...] = ()
+    checked_bullet: str = ""
+    comparison_target: str = ""
 
 
 @dataclass(frozen=True)
@@ -158,7 +171,9 @@ class VerificationResult:
     manual: list[ManualUse] = field(default_factory=list)
     noise: tuple = ()  # noise.NoiseRecord, spec 041
     accounting: dict = field(default_factory=dict)  # check id -> CheckAccounting.to_dict()
-    number_findings: tuple = ()  # Finding: reporting only, raised in review (spec 041 FR-013)
+    number_findings: tuple = ()  # legacy journals only
+    check_ids: tuple[str, ...] = ()
+    restricted_evidence: bool = False
 
     @property
     def passed(self) -> bool:
@@ -169,6 +184,8 @@ class VerificationResult:
                  if self.number_findings else {})
         return {
             **extra,
+            **({"check_ids": list(self.check_ids)} if self.check_ids else {}),
+            **({"restricted_evidence": True} if self.restricted_evidence else {}),
             "verdict": self.verdict,
             "counts": dict(sorted(self.counts.items())),
             "totals": self.totals,
@@ -194,6 +211,10 @@ class VerificationResult:
             return Finding(
                 str(raw.get("code", "")), int(raw.get("line", 0)),
                 str(raw.get("text", "")), str(raw.get("detail", "")),
+                section=str(raw.get("section", "")), position=int(raw.get("position", 0)),
+                targets=tuple(raw.get("targets", ())), excerpt=str(raw.get("excerpt", "")),
+                tokens=tuple(raw.get("tokens", ())), checked_bullet=str(raw.get("checked_bullet", "")),
+                comparison_target=str(raw.get("comparison_target", "")),
             )
 
         def manual(raw: dict) -> ManualUse:
@@ -212,6 +233,8 @@ class VerificationResult:
             tuple(NoiseRecord.from_dict(raw) for raw in value.get("noise", []) if isinstance(raw, dict)),
             {str(k): dict(v) for k, v in value.get("accounting", {}).items() if isinstance(v, dict)},
             tuple(finding(raw) for raw in value.get("number_findings", []) if isinstance(raw, dict)),
+            tuple(value.get("check_ids", ())),
+            bool(value.get("restricted_evidence", False)),
         )
 
     def summary_line(self) -> str:
@@ -220,7 +243,7 @@ class VerificationResult:
             bits = []
         else:
             bits = [f"{k} {c[k]}" for k in FAIL_CODES if c.get(k)]
-        adv = [f"{k} {c[k]}" for k in (TYPOGRAPHY, STATUS_UNSUPPORTED) if c.get(k)]
+        adv = [f"{k} {c[k]}" for k in (TYPOGRAPHY, STATUS_UNSUPPORTED, *CLAIM_CODES) if c.get(k)]
         head = f"{self.verdict} ({', '.join(bits)})" if bits else self.verdict
         return head + (f"; advisories: {', '.join(adv)}" if adv else "")
 
@@ -251,6 +274,31 @@ class VerificationContext:
         """
         index = self.corpus_index
         return index if hasattr(index, "kind") else FullEvidence(index)
+
+
+    @cached_property
+    def admitted_evidence(self) -> npc_check.EvidenceIndex:
+        """Use only the evidence selected for this verifier's scope."""
+        corpus = self.corpus_evidence
+        if corpus.kind == "sparse":
+            # Sparse inputs can admit only part of a scene otherwise present in the dossier.
+            by_target = {}
+            for span in corpus.spans:
+                by_target.setdefault(span.target, []).append(span)
+            return npc_check.EvidenceIndex(tuple(
+                npc_check.Item(item.chapter, item.target, item.kind, "\n".join(s.span for s in spans))
+                for item in self.evidence.items
+                if (spans := by_target.get((item.chapter, item.target)))
+            ))
+        targets = corpus.targets
+        return npc_check.EvidenceIndex(tuple(
+            item for item in self.evidence.items if (item.chapter, item.target) in targets
+        ))
+
+
+    @property
+    def restricted_evidence(self) -> bool:
+        return self.corpus_evidence.kind == "sparse" or self.admitted_evidence != self.evidence
 
 
 @dataclass
@@ -319,6 +367,8 @@ def check_citations(context: VerificationContext) -> ScopedCheckResult:
 def check_quotes(context: VerificationContext) -> ScopedCheckResult:
     """Check only notable quotes, inline quoted spans, and attribution placeholders."""
 
+    evidence = context.admitted_evidence
+    summaries = evidence.text if context.restricted_evidence else context.summaries_text
     failures: list[Finding] = []
     advisories: list[Finding] = []
     by_source: dict[str, int] = {}
@@ -327,12 +377,12 @@ def check_quotes(context: VerificationContext) -> ScopedCheckResult:
     first, qlines = context.sections.get(schema.MAP_SECTIONS[1], (0, []))
     for q in npc_check.quotes_in(qlines, first):
         n_quotes += 1
-        chk = npc_check.check_quote(q.text, q.attribution, context.evidence)
+        chk = npc_check.check_quote(q.text, q.attribution, evidence)
         loc = q.line + 1
         if chk.status == NOT_FOUND:
             where = (
                 " (verbatim in the summaries, not in this NPC's evidence)"
-                if _in_summaries(q.text, context.summaries_text)
+                if _in_summaries(q.text, summaries)
                 else ""
             )
             failures.append(Finding(NOT_FOUND, loc, q.text, chk.detail + where))
@@ -353,7 +403,7 @@ def check_quotes(context: VerificationContext) -> ScopedCheckResult:
             continue
         for span in npc_check.SPAN_RE.findall(context.lines[n]):
             n_spans += 1
-            verdict, _ = npc_check.in_evidence(span, context.evidence)
+            verdict, _ = npc_check.in_evidence(span, evidence)
             if verdict is None:
                 failures.append(Finding(NOT_FOUND, n + 1, span, "quoted span not verbatim in this NPC's evidence"))
             elif verdict == TYPOGRAPHY:
@@ -424,11 +474,25 @@ def check_status_words(context: VerificationContext) -> ScopedCheckResult:
     from pipelines.summary_native import noise
 
     findings, records, accounting = noise.classify_status(
-        context.draft_text, context.sections, context.evidence)
+        context.draft_text, context.sections, context.admitted_evidence,
+        admitted_only=context.restricted_evidence,
+    )
     return ScopedCheckResult(
         advisories=findings,
         noise=tuple(records),
         accounting={STATUS_CHECK: accounting.to_dict()},
+    )
+
+
+def check_claim_comparisons(context: VerificationContext) -> ScopedCheckResult:
+    """Check cited number/ordinal assertions and concrete same-event disagreements."""
+    from pipelines.summary_native import noise
+
+    analysis = noise.analyse_claims(context.draft_text, context.admitted_evidence)
+    return ScopedCheckResult(
+        advisories=list(analysis.findings),
+        noise=analysis.noise,
+        accounting={"number": analysis.accounting.to_dict()},
     )
 
 
@@ -441,6 +505,7 @@ def scoped_checkers() -> dict[str, object]:
         HISTORY_CHECK: check_history,
         MANUAL_CHECK: check_manual,
         STATUS_CHECK: check_status_words,
+        CLAIM_CHECK: check_claim_comparisons,
     }
 
 
@@ -474,7 +539,6 @@ def verify_scoped(
     manual_uses: list[ManualUse] = []
     noise_records: list[NoiseRecord] = []
     accounting: dict = {}
-    number_findings: list[Finding] = []
     for check_id in selected:
         result = checkers[check_id](context)
         failures.extend(result.failures)
@@ -485,30 +549,22 @@ def verify_scoped(
         if check_id == MANUAL_CHECK:
             manual_uses = result.manual
 
-    if set(selected) == set(CHECK_IDS):
-        # Reporting only (spec 041 FR-013): number findings are emitted by the review adapter, so
-        # they are deliberately not added to failures/advisories; only noise and accounting are.
-        from pipelines.summary_native import noise
-
-        number_findings, records, number_accounting = noise.classify_numbers(draft_text, context.evidence)
-        noise_records.extend(records)
-        accounting["number"] = number_accounting.to_dict()
-
     counts = {k: 0 for k in FAIL_CODES}
     for f in failures:
         counts[f.code] += 1
-    for k in (TYPOGRAPHY, STATUS_UNSUPPORTED):
+    for k in (TYPOGRAPHY, STATUS_UNSUPPORTED, *CLAIM_CODES):
         counts[k] = sum(1 for a in advisories if a.code == k)
     return VerificationResult(
         verdict=FAIL if failures else PASS,
         failures=sorted(failures, key=lambda f: (f.line, f.code, f.text)),
-        advisories=sorted(advisories, key=lambda f: (f.line, f.code, f.text)),
+        advisories=sorted(advisories, key=lambda f: (f.line, f.position, f.code, f.text)),
         counts=counts,
         totals=totals,
         manual=manual_uses,
         noise=tuple(noise_records),
         accounting=accounting,
-        number_findings=tuple(number_findings),
+        check_ids=selected,
+        restricted_evidence=context.restricted_evidence,
     )
 
 
@@ -570,7 +626,12 @@ def render_verify_md(result: VerificationResult, npc: str = "") -> str:
     out += ["", "## Advisories (do not change the verdict)", ""]
     if result.advisories:
         for a in result.advisories:
-            out.append(f"- {a.code} (line {a.line}): {a.text}" + (f" -- {a.detail}" if a.detail else ""))
+            location = f"{a.section}, line {a.line}" if a.section else f"line {a.line}"
+            out.append(f"- {a.code} ({location}): {a.text}" + (f" -- {a.detail}" if a.detail else ""))
+            if a.excerpt:
+                out.append(f"  - Cited excerpt ({a.comparison_target}): " + " ".join(a.excerpt.splitlines()))
+            if a.checked_bullet:
+                out.append(f"  - Checked History bullet: {a.checked_bullet}")
     else:
         out.append("None.")
     out += _noise_section(result)
