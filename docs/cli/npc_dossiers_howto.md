@@ -629,14 +629,17 @@ warning: docs/npcs/summary_native/ch002-070/gm/npc_jimjar.md had an unrecorded h
 
 ## Step 5 — publish
 
+### Initial / full-build range publish (before designating a remote branch)
+
 ```bash
 summary_native npc-publish --since 2 --until 70                    # refuses: no selection
 summary_native npc-publish --since 2 --until 70 --name Jimjar
 summary_native npc-publish --since 2 --until 70 --all              # every NPC with a GM dossier
 summary_native npc-publish --since 2 --until 70 --authored-all     # hand-built dossiers, verbatim
+summary_native npc-publish --since 2 --until 70 --all --json       # machine-readable summary
 ```
 
-Publishing is always an explicit act: `--name`, `--all` or `--authored-all`.
+Both `--since` and `--until` are required for range publication, and selection is always an explicit act (`--name`, `--all`, or `--authored-all`).
 `npc-publish` writes `docs/npcs/<slug>.md` and
 `docs/npcs/summary_native/publish_log.json`, and nothing else; it never deletes and
 never writes under `authored/`.
@@ -645,7 +648,9 @@ Two sources, one gate:
 
 - **summary_native** — `gm/<stem>.md`. Every `[manual N]` is rewritten to `[GM]`
   (the published file does not carry the numbered list); chapter citations stay;
-  `## Secrets` is included. Needs a passing verification.
+  `## Secrets` is included. Needs **both** a passing verification (`verify: pass`)
+  **and** a current exact-draft GM sign-off in `docs/authority.yaml`
+  (`review create` + `review cards decide --write` or `review npc sign`).
 - **hand-built** — `docs/npcs/authored/<slug>.md` (for example `gm-npc-build`
   output), copied verbatim. No verification applies.
 
@@ -657,17 +662,37 @@ Both sit under a one-line provenance header:
 ```
 
 `published sha256` is the digest of everything below that line; it is how the next
-publish notices you hand-edited the file. `verify: fail(forced)` and
-`verify: unverified(forced)` mark a `--force` over a failed or missing verdict.
+publish notices you hand-edited the file. `--force` overrides only a foreign or
+hand-edited target file; it **never** bypasses verification or GM sign-off.
+
+### Handing publication authority over to the shared Git remote
+
+Once the initial bulk import is committed and pushed to your campaign's shared
+Git remote, designate that branch as the campaign's publication authority:
+
+```bash
+summary_native delta npc destination --remote origin --branch-ref refs/heads/main
+```
+
+Commit and push the resulting `config/summary-native-publication.json`. From
+that point forward, local range publication (`--since`/`--until`/`--all`) is
+locked out so no checkout can drift from the designated branch; incremental NPC
+updates go through the reviewed delta workflow (`delta review handoff`, then
+`npc-publish --plan ID --name NAME`, documented in `docs/cli/delta_howto.md`).
 
 Stdout, one line per NPC; **a refusal for one never stops the others**:
 
 ```text
 Jimjar: published (summary_native)
 Ilvara Mizzrym: refused (verification failed; see docs/npcs/summary_native/ch002-070/draft/npc_ilvara_mizzrym.verify.md)
+Summary: published 1, refused 1 (partial)
 ```
 
-Exit `0` when every selected NPC published; `2` when any refused.
+Exit `0` when every selected NPC published (`complete`); `2` when any refused
+(`partial` when some published and others were held, or `none` when zero
+published). Under `--json`, `publication_status` reports `"complete"`,
+`"partial"`, or `"none"` alongside `published_count`, `refused_count`,
+`all_published`, and `summary`.
 
 When an NPC has both a GM dossier and a hand-built dossier, pass
 `--source summary_native|hand-built`, or it refuses.
