@@ -100,6 +100,13 @@ def direct_publish(args, root: Path) -> int:
         return _lineage_publish(args, root)
     if any((args.all_, args.authored_all, args.source, args.force, args.npc_root, args.out_root,
             args.summaries_dir, args.registry, args.canon, args.since is not None, args.until is not None)):
+        if not args.plan and (args.all_ or args.authored_all):
+            raise DeltaRefusal(
+                "range publication requires both --since and --until (for an initial/local bulk build before "
+                "designating a remote branch); for an incremental update use delta review handoff, then "
+                "npc-publish --plan ID --name NAME.",
+                EXIT_USAGE,
+            )
         raise DeltaRefusal(
             "standalone publication requires a reviewed delta plan and explicit names. "
             "Use delta review handoff, then npc-publish --plan ID --name NAME."
