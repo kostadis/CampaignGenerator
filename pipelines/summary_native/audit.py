@@ -211,10 +211,10 @@ def run_audit(
     if candidates_n < 1:
         return _refuse(f"--candidates must be at least 1, got {candidates_n}")
     try:
-        forms, _, _ = state_sections.load_identity(registry_path, players_path)
+        forms, _, _ = state_sections.load_identity(registry_path, None)
         items = audit_select.load_items(track_files)
     except (ValueError, OSError) as e:
-        return _refuse(f"cannot read the entity registry, players.yaml or a track file: {e}")
+        return _refuse(f"cannot read the entity registry or a track file: {e}")
     if not items:
         return _refuse("the track files hold no items (lines starting with `- `)")
     wordlist, _ = npc_forms.load_wordlist()

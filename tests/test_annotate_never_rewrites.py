@@ -15,7 +15,7 @@ import yaml
 
 from pipelines.summary_native import annotate, schema
 from tests.test_summary_native_annotate import (
-    CHAPTER_TEXT, PARTY_DOC, PLANNING_DOC, PLAYERS, REGISTRY, RESULTS, _chapter, _world, notes,
+    CHAPTER_TEXT, PARTY, PARTY_DOC, PLANNING_DOC, REGISTRY, RESULTS, _chapter, _world, notes,
 )
 
 MODULE = Path(annotate.__file__)
@@ -62,9 +62,9 @@ The full timeline is a separate file.
 @pytest.fixture
 def ev(tmp_path):
     (tmp_path / "registry.yaml").write_text(yaml.safe_dump(REGISTRY), encoding="utf-8")
-    (tmp_path / "players.yaml").write_text(yaml.safe_dump(PLAYERS), encoding="utf-8")
+    (tmp_path / "party.yaml").write_text(yaml.safe_dump(PARTY), encoding="utf-8")
     return annotate.load_evidence(
-        RESULTS, [_chapter(n) for n in CHAPTER_TEXT], tmp_path / "registry.yaml", tmp_path / "players.yaml")
+        RESULTS, [_chapter(n) for n in CHAPTER_TEXT], tmp_path / "registry.yaml", tmp_path / "party.yaml")
 
 
 def without_annotations(text: str) -> list[str]:
@@ -132,10 +132,10 @@ def test_unicode_line_separators_inside_a_line_are_not_split(ev):
 @pytest.fixture
 def ev2(tmp_path):
     (tmp_path / "registry.yaml").write_text(yaml.safe_dump(REGISTRY), encoding="utf-8")
-    (tmp_path / "players.yaml").write_text(yaml.safe_dump(PLAYERS), encoding="utf-8")
+    (tmp_path / "party.yaml").write_text(yaml.safe_dump(PARTY), encoding="utf-8")
     results = [notes.CheckedChunk("026-070", [*RESULTS[0].notes, _world("FACTION", "The Avowed", "They muster at dawn.", 70)])]
     return annotate.load_evidence(
-        results, [_chapter(n) for n in CHAPTER_TEXT], tmp_path / "registry.yaml", tmp_path / "players.yaml")
+        results, [_chapter(n) for n in CHAPTER_TEXT], tmp_path / "registry.yaml", tmp_path / "party.yaml")
 
 
 @pytest.mark.parametrize("doc", [PARTY_DOC, PLANNING_DOC], ids=["party", "planning"])

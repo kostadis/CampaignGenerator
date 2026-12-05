@@ -235,7 +235,8 @@ def test_non_gm_world_synth_uses_complete_snapshot_support(tmp_path: Path, monke
     source = chapter.read_bytes()
     chapter.write_bytes(source.replace(b"## NPCs", b"<!-- anchor: public-npcs -->\n## NPCs", 1))
     for path, anchor in ((root / "docs" / "entity_registry.yaml", "registry"),
-                         (root / "config" / "players.yaml", "players")):
+                         (root / "config" / "players.yaml", "players"),
+                         (root / "config" / "party.yaml", "party")):
         path.write_bytes(f"# anchor: {anchor}\n".encode() + path.read_bytes())
     assert cs.run_cli(["build", *cs.common(root), "--force"])[0] == 0
     data = chapter.read_bytes()
@@ -245,6 +246,7 @@ def test_non_gm_world_synth_uses_complete_snapshot_support(tmp_path: Path, monke
         _record("public-npcs", "public-npcs", grants, public, source="docs/summaries/" + chapter.name),
         _record("registry", "registry", grants, (root / "docs" / "entity_registry.yaml").read_bytes(), source="docs/entity_registry.yaml"),
         _record("players", "players", grants, (root / "config" / "players.yaml").read_bytes(), source="config/players.yaml"),
+        _record("party", "party", grants, (root / "config" / "party.yaml").read_bytes(), source="config/party.yaml"),
     ]
     write_ledger(root, AuthorityLedger(version=2, campaign="state", revision=1, records=records))
     models = cs.fake_models(monkeypatch)
@@ -428,6 +430,7 @@ def test_withheld_claim_support_cannot_change_player_findings_or_draft(tmp_path,
         (root / "config/projections.yaml").write_text("stores:\n  thread_registry: docs/thread_registry.yaml\n")
         (root / "docs/thread_registry.yaml").write_text("version: 1\nthreads: []\n")
         for ident, path in (("registry", "docs/entity_registry.yaml"), ("players", "config/players.yaml"),
+                            ("party", "config/party.yaml"),
                             ("projections", "config/projections.yaml"), ("threads", "docs/thread_registry.yaml")):
             records.append(_record(ident, DOCUMENT_ANCHOR, {"players"}, (root / path).read_bytes(), source=path))
         write_ledger(root, AuthorityLedger(version=2, campaign="state", revision=1, records=records))

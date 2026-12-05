@@ -23,6 +23,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
 from pipelines.summary_native import notes, schema, state_sections
 
@@ -140,6 +141,36 @@ def _attribute_subject(subject: str, lookup: Mapping[str, str], identity: state_
     return COMPANION, (), tuple(companions), ""
 
 
+def active_player_pcs(
+    players_path: Path | None,
+    forms: Mapping[str, str],
+    *,
+    source_bytes=None,
+) -> set[str]:
+    """Canonical names played by *active* players in ``players.yaml`` (for ``party`` attribution).
+
+    Inactive players (``active: false``) are excluded so retired/former PCs removed from
+    ``config/party.yaml`` become NPCs/companions rather than lingering as PCs (#637). Shared by
+    ``synth.py`` (``doc == "party"``) and ``delta/managed_grounding.py`` so both produce
+    byte-identical ``reference/party.md`` output.
+    """
+    if players_path is None or (source_bytes is None and not Path(players_path).is_file()):
+        return set()
+    from campaignlib.players_config import load_players_config
+    if source_bytes is None:
+        cfg = load_players_config(Path(players_path))
+    else:
+        import tempfile
+        with tempfile.NamedTemporaryFile(suffix=".yaml") as handle:
+            handle.write(source_bytes(Path(players_path)))
+            handle.flush()
+            cfg = load_players_config(Path(handle.name))
+    return {
+        forms.get(str(played).strip().casefold(), str(played).strip())
+        for p in cfg.players if p.active for played in p.plays
+    }
+
+
 def attribute(
     results: Sequence[notes.CheckedChunk],
     identity: state_sections.Identity,
@@ -148,9 +179,9 @@ def attribute(
     """One :class:`Attribution` per distinct kept party note, in chapter order.
 
     ``identity`` is ``state_sections.load_identity``'s ``(forms, pcs, ambiguous)``; ``party_names`` are
-    ``party.yaml``'s character names. Player characters are those names plus ``players.yaml``'s ``plays``
-    (already in ``pcs``), each mapped through ``forms``. Exact duplicates (same chapter, kind and text)
-    are one note; the order is by the first citation's chapter, then extraction order.
+    ``party.yaml``'s character names (callers may union :func:`active_player_pcs` into ``pcs`` so
+    ``party_report.md`` flags active players missing a ``party.yaml`` entry). Exact duplicates (same
+    chapter, kind and text) are one note; the order is by the first citation's chapter, then extraction order.
     """
     lookup = _pc_lookup(identity, party_names)
     seen: set[str] = set()

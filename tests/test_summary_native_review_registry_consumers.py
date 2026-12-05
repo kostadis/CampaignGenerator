@@ -157,11 +157,16 @@ def test_summary_native_consumers_use_registry_aliases_and_scope(tmp_path):
 
     # summary_native.state_sections and summary_native.annotate both read the
     # identity files themselves rather than receiving a preflattened test map.
-    forms, pcs, ambiguous = state_sections.load_identity(registry_path, players_path)
+    party_path = root / "config" / "party.yaml"
+    party_path.write_text(
+        yaml.safe_dump({"characters": [{"name": "Thorin", "sheet": "docs/sheets/thorin.pdf"}]}),
+        encoding="utf-8",
+    )
+    forms, pcs, ambiguous = state_sections.load_identity(registry_path, party_path)
     assert forms["eldeth"] == "Eldeth Feldrun"
     assert "Thorin" in pcs
     assert ambiguous == {}
-    annotation_evidence = annotate.load_evidence([], [], registry_path, players_path)
+    annotation_evidence = annotate.load_evidence([], [], registry_path, party_path)
     assert annotation_evidence.canon("Eldeth") == "Eldeth Feldrun"
     assert annotation_evidence.mentioned_in("Eldeth takes the rear") == {"Eldeth Feldrun"}
 

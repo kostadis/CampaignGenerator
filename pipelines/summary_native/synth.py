@@ -794,16 +794,18 @@ def run_state_synth(
         problem = freshness.check_audit_fresh(range_dir, track_paths)
         if problem:
             return _refuse(problem)
+    default_config_dir = Path(config_dir) if config_dir is not None else Path(root) / "config"
     party_path: Path | None = None
     planning_path: Path | None = None
     if doc == "party":
         given = getattr(args, "party_config", None)
-        party_path = schema.resolve_under(root, given) if given else (
-            Path(config_dir) if config_dir is not None else Path(root) / "config") / "party.yaml"
+        party_path = schema.resolve_under(root, given) if given else default_config_dir / "party.yaml"
+    else:
+        candidate_party = default_config_dir / "party.yaml"
+        party_path = candidate_party if candidate_party.is_file() else None
     if doc == "planning":
         given = getattr(args, "planning_config", None)
-        planning_path = schema.resolve_under(root, given) if given else (
-            Path(config_dir) if config_dir is not None else Path(root) / "config") / "planning.yaml"
+        planning_path = schema.resolve_under(root, given) if given else default_config_dir / "planning.yaml"
     if audience != "gm":
         # Capture every known deterministic input before the first support
         # loader.  Dynamic files named by party/planning configs are checked by
@@ -818,9 +820,9 @@ def run_state_synth(
             return _refuse("non-GM synthesis requires reviewed coverage for every supporting source")
     try:
         (forms, pcs, ambiguous), not_entities = state_sections.load_identity_with_npc_exclusions(
-            registry_path, players_path, source_bytes=support.bytes_for if support is not None else None)
+            registry_path, party_path, source_bytes=support.bytes_for if support is not None else None)
     except (ValueError, OSError) as e:
-        return _refuse(f"cannot read the entity registry or players.yaml: {e}")
+        return _refuse(f"cannot read the entity registry or party.yaml: {e}")
     party_chars: list[context.ResolvedCharacter] = []
     if doc == "party":
         try:
@@ -956,13 +958,21 @@ def run_state_synth(
     if doc == "party":
         # party's code-built half: who each note is about, each character's level line, and the one
         # reference file its sections point to. It owns no NPC table, timeline or other reference file.
+        # Include *active* players.yaml plays here ONLY so party_report.md flags active PCs missing
+        # a party.yaml entry (matching managed_grounding.py); inactive players' former PCs removed
+        # from party.yaml become NPCs/companions cleanly (#637).
         names = [c.name for c in party_chars]
-        attributions = party_notes.attribute(results, (forms, pcs, ambiguous), names)
+        try:
+            active_pcs = party_notes.active_player_pcs(
+                players_path, forms, source_bytes=support.bytes_for if support is not None else None)
+        except (ValueError, OSError) as e:
+            return _refuse(f"cannot read players.yaml: {e}")
+        attributions = party_notes.attribute(results, (forms, pcs | active_pcs, ambiguous), names)
         levels = {c.name: party_notes.level_for(c.name, results, attributions, c.sheet_text) for c in party_chars}
         reference = {"party": party_notes.reference_md(results, attributions, names)}
     else:
         table, status_report = state_sections.npc_status_table(
-            results, forms, pcs, ambiguous, not_entities=not_entities)
+            results, forms, pcs, ambiguous, not_entities=not_entities, party_loaded=party_path is not None)
         reference = state_sections.reference_files(results, forms)
     if doc == "planning":
         # planning points at four reference files only (its reading contract lists them), and builds its
@@ -1069,6 +1079,7 @@ def run_state_synth(
             "notes_manifest_sha256": freshness.sha_file(freshness.notes_dir(range_dir, audience) / freshness.NOTES_MANIFEST),
             "registry_sha256": freshness.sha_file(registry_path),
             "players_sha256": freshness.sha_file(players_path),
+            **({"party_sha256": freshness.sha_file(party_path)} if doc != "party" else {}),
             "track_files": [{"path": _rel(p, root), "sha256": corpus.sha256_file(p)} for p in track_paths if p.is_file()],
             **({"authority_manifest": authority_manifest} if authority_manifest is not None else {}),
             # party: the roster file and every sheet, backstory and mechanic file it names, by content
@@ -1403,7 +1414,7 @@ def run_state_synth(
     if summaries_dir is not None and audience == "gm":
         # Later evidence goes under the line it bears on, verbatim; no line's text changes (FR-020).
         # Code only: a model never rewrites a line after the sections are built.
-        ev = annotate.load_evidence(results, notes.load_chapters(Path(summaries_dir), since, until), registry_path, players_path)
+        ev = annotate.load_evidence(results, notes.load_chapters(Path(summaries_dir), since, until), registry_path, party_path)
         annotated = annotate.annotate_text(text, ev)
         text = annotated.text
         annotate.write_report(drafts, doc, annotated)

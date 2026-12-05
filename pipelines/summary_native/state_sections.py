@@ -1,7 +1,7 @@
 """The code-owned sections of world_state and campaign_state (spec 033 T018, FR-007..FR-010). No model call.
 
 The event timeline, the completed-encounters list and the NPC current-status table are built here,
-by code, from the checked notes, the entity registry and ``players.yaml``. A model never decides
+by code, from the checked notes, the entity registry and ``config/party.yaml``. A model never decides
 who an NPC is, which row is the latest, or whether a player character belongs in the table; those
 are identity and ordering decisions (Principle II).
 
@@ -19,7 +19,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from campaignlib.players_config import load_players_config
+from campaignlib.party_config import load_party_config
 from campaignlib.registry import load_registry
 from campaignlib.textproc import norm_subject
 from pipelines.summary_native import audit_select, freshness, notes, schema, thread_attach
@@ -201,7 +201,7 @@ Identity = tuple[dict[str, str], set[str], dict[str, list[str]]]
 
 def build_identity(entities, plays) -> Identity:
     """``(forms, player characters, ambiguous forms)`` from ``entities`` (``(name, aliases)`` pairs)
-    and ``plays`` (the character names ``players.yaml`` lists).
+    and ``plays`` (the character names ``config/party.yaml`` lists, #637).
 
     ``forms`` maps a casefolded name or alias to its entity's canonical name, by exact equality only;
     nothing is matched by similarity. A form that two entities claim is left out of ``forms`` and
@@ -219,18 +219,19 @@ def build_identity(entities, plays) -> Identity:
     return forms, pcs, ambiguous
 
 
-def load_identity(registry_path: Path | None, players_path: Path | None, *, source_bytes=None) -> Identity:
-    """:func:`build_identity` from the entity registry and ``players.yaml`` files."""
-    identity, _ = load_identity_with_npc_exclusions(registry_path, players_path, source_bytes=source_bytes)
+def load_identity(registry_path: Path | None, party_path: Path | None, *, source_bytes=None) -> Identity:
+    """:func:`build_identity` from the entity registry and ``config/party.yaml``."""
+    identity, _ = load_identity_with_npc_exclusions(registry_path, party_path, source_bytes=source_bytes)
     return identity
 
 
-def load_identity_with_npc_exclusions(registry_path: Path | None, players_path: Path | None, *, source_bytes=None
+def load_identity_with_npc_exclusions(registry_path: Path | None, party_path: Path | None, *, source_bytes=None
                                       ) -> tuple[Identity, set[str]]:
     """Load registry/PC identity and explicit GM non-entity rulings together.
 
-    Raises ``ValueError`` for a registry or roster that does not load (``load_registry`` itself
-    refuses a name or alias claimed by two entities). A missing file is an empty one.
+    ``config/party.yaml`` is the sole authority for who is currently a PC (#637); ``players.yaml``
+    is not consulted here (no dual-location fallback probe). Raises ``ValueError`` for a registry
+    or party roster that does not load. A missing file is treated as empty.
     """
     entities = []
     not_entities: set[str] = set()
@@ -244,26 +245,63 @@ def load_identity_with_npc_exclusions(registry_path: Path | None, players_path: 
                 registry = load_registry(handle.name)
         entities = [(e.name, list(e.aliases)) for e in registry.entities]
         not_entities = set(registry.not_entities)
-    plays: list[str] = []
-    if players_path is not None and (source_bytes is not None or Path(players_path).is_file()):
+    party_names: list[str] = []
+    if party_path is not None and (source_bytes is not None or Path(party_path).is_file()):
         if source_bytes is None:
-            players = load_players_config(Path(players_path))
+            party = load_party_config(Path(party_path))
         else:
             with tempfile.NamedTemporaryFile(suffix=".yaml") as handle:
-                handle.write(source_bytes(Path(players_path)))
+                handle.write(source_bytes(Path(party_path)))
                 handle.flush()
-                players = load_players_config(Path(handle.name))
-        plays = [n for p in players.players for n in p.plays]
-    return build_identity(entities, plays), not_entities
+                party = load_party_config(Path(handle.name))
+        party_names = [c.name for c in party.characters]
+    return build_identity(entities, party_names), not_entities
 
 
 # ── The NPC current-status table ────────────────────────────────────────────
 
 _HEADER = ["| NPC | Status | Last Known Location | Disposition toward Party | Established |", "|---|---|---|---|---|"]
+_SCENE_ID_RE = re.compile(r"^(\d{3})\.(\d{2})$")
+_WORLD_TAG_PREFIX_RE = re.compile(r"^\[[A-Z]+\]\s*")
+_LATER_PRIORITY: dict[str, int] = {"event": 0, "world": 1, "concluded": 2}
+
+
+def note_position(note: notes.Note) -> tuple[int, int]:
+    """Latest chronological position ``(max_chapter, max_scene_id)`` cited by ``note`` (#637).
+
+    Within ``max_chapter``, ``NNN.SS`` yields ``int(SS)``, ``end`` (Session-End State) yields ``999``
+    so end-of-chapter state orders after scenes in that chapter, and other section keys (``npcs``,
+    ``moment``, ...) yield ``0``. Falls back to ``(note.first_chapter, 0)`` if no valid citations parse.
+    """
+    valid = [(ch, tgt) for _, ch, tgt in notes.cites(note.text) if ch >= 0]
+    if not valid:
+        return (note.first_chapter, 0)
+    max_ch = max(ch for ch, _ in valid)
+    max_scene = 0
+    for ch, tgt in valid:
+        if ch != max_ch:
+            continue
+        if tgt == "end":
+            scene = 999
+        else:
+            m = _SCENE_ID_RE.fullmatch(tgt)
+            scene = int(m.group(2)) if m else 0
+        if scene > max_scene:
+            max_scene = scene
+    return (max_ch, max_scene)
 
 
 def _cell(s: str | None) -> str:
     return (s or "").replace("|", "/").strip() or "—"
+
+
+def _clean_later_text(note: notes.Note) -> str:
+    """Verbatim later note body with leading bullet and ``[TAG]`` stripped, escaped for a table cell."""
+    s = note.text.strip()
+    if s.startswith("- "):
+        s = s[2:].strip()
+    s = _WORLD_TAG_PREFIX_RE.sub("", s)
+    return _cell(s)
 
 
 def npc_status_table(
@@ -273,16 +311,20 @@ def npc_status_table(
     ambiguous: dict[str, list[str]] | None = None,
     *,
     not_entities: set[str] | None = None,
+    party_loaded: bool = True,
 ) -> tuple[str, str]:
     """``(table markdown, identity report markdown)``.
 
     One row per entity. A row's name resolves to its registry canonical name by exact casefolded
     name or alias; a name that does not resolve keys on itself, is marked ``⚠`` and is listed in the
     report. Unresolved descriptions such as "the vampire" go to the report instead of the table.
-    Rows for player characters and names the GM ruled out are dropped. Of an entity's rows the latest one with a known
-    status is kept: an ``Unknown`` row means the chapter did not say, not that the status changed,
-    so it never replaces a known status. A *later* ``Unknown`` row is shown beside the known one,
-    with its citation, for the GM to read.
+    Rows for player characters and names the GM ruled out are dropped. Of an entity's rows the latest
+    one by ``(max_chapter, max_scene_id)`` with a known status is kept (``Dead`` is never sticky, so
+    resurrections and re-summoned creatures transition ``Dead -> Alive``): an ``Unknown`` row means
+    the chapter did not say, not that the status changed, so it never replaces a known status. A
+    *later* ``Unknown`` row is shown beside the known one, and later ``concluded`` / ``world`` /
+    ``event`` notes mentioning the NPC are surfaced verbatim in ``Established`` (``; ⚠ later: ...``)
+    and listed in full chronological order in the report (#637).
     """
     ambiguous = ambiguous or {}
     pc_keys = {p.casefold() for p in pcs}
@@ -345,19 +387,86 @@ def npc_status_table(
             g["rows"].append(row)
             g["forms"].add(name)
 
+    # Unambiguous whole-word mention matcher (length > 3, never ambiguous, capitalized/canonical)
+    # for cross-section later-evidence surfacing (#637).
+    mention_to_group: dict[str, tuple[str, str]] = {}  # casefolded form -> (group_key, display_canonical)
+    for form_cf, canonical in forms.items():
+        gkey = canonical.casefold()
+        if gkey in groups and len(form_cf) > 3 and form_cf not in ambiguous:
+            mention_to_group[form_cf] = (gkey, canonical)
+    for gkey, g in groups.items():
+        if not g["resolved"] and len(gkey) > 3 and gkey not in ambiguous and gkey not in mention_to_group:
+            mention_to_group[gkey] = (gkey, g["key"])
+    mention_re = (
+        re.compile(
+            r"(?<!\w)(?:"
+            + "|".join(re.escape(f) for f in sorted(mention_to_group, key=lambda s: (-len(s), s)))
+            + r")(?!\w)",
+            re.IGNORECASE,
+        )
+        if mention_to_group else None
+    )
+
+    def _mentioned_groups(text: str) -> set[str]:
+        if mention_re is None:
+            return set()
+        found: set[str] = set()
+        for m in mention_re.finditer(text):
+            matched = m.group(0)
+            gkey, canonical = mention_to_group[matched.casefold()]
+            if matched[0].isupper() or matched == canonical:
+                found.add(gkey)
+        return found
+
+    later_index: dict[str, list[tuple[tuple[int, int], int, str, notes.Note]]] = {}
+    later_seen: dict[str, set[tuple[str, str]]] = {}
+
+    def _add_later(gkey: str, kind: str, note: notes.Note) -> None:
+        if gkey not in groups:
+            return
+        dedup = later_seen.setdefault(gkey, set())
+        if (kind, note.text) in dedup:
+            return
+        dedup.add((kind, note.text))
+        later_index.setdefault(gkey, []).append((note_position(note), _LATER_PRIORITY[kind], kind, note))
+
+    for r in results:
+        for kind in ("concluded", "world", "event"):
+            for note in r.kept(kind):
+                # Strip structural `- [TAG]` prefix before mention matching so uppercase tags
+                # (THREAT, FACTION, LOCATION, ITEM) cannot false-match an NPC of the same name.
+                targets = _mentioned_groups(_clean_later_text(note))
+                if kind == "world" and note.tag == "NPC" and note.subject:
+                    subj = note.subject.strip()
+                    canon_subj = registered_name(subj) or subj
+                    if canon_subj.casefold() in groups:
+                        targets.add(canon_subj.casefold())
+                for gkey in targets:
+                    _add_later(gkey, kind, note)
+
     lines = list(_HEADER)
+    rows_with_later: list[tuple[str, str, str, list[tuple[str, notes.Note]]]] = []
     for k in sorted(groups, key=lambda k: (groups[k]["key"].casefold(), groups[k]["key"])):
         g = groups[k]
-        ordered = sorted(g["rows"], key=lambda n: n.first_chapter)  # stable: extraction order within a chapter
+        ordered = sorted(g["rows"], key=note_position)  # stable: extraction order on ties
         known = [n for n in ordered if n.status != "Unknown"]
         kept = known[-1] if known else ordered[-1]
-        later = [n for n in ordered if n.status == "Unknown" and n.first_chapter > kept.first_chapter]
+        kept_pos = note_position(kept)
+        later_unknown = [n for n in ordered if n.status == "Unknown" and note_position(n) > kept_pos]
         loc = _cell(kept.location)
-        if later:
-            lt = later[-1]
+        if later_unknown:
+            lt = later_unknown[-1]
             loc += f"; later, status not stated: {_cell(lt.location)} ({_cell(lt.disposition)}) {lt.cite}"
+        later_notes = sorted(
+            (item for item in later_index.get(k, ()) if item[0] > kept_pos),
+            key=lambda item: (item[0], item[1]),
+        )
+        est = _cell(kept.cite)
+        if later_notes:
+            est += f"; ⚠ later: {_clean_later_text(later_notes[-1][3])}"
+            rows_with_later.append((g["key"], kept.status, _cell(kept.cite), [(it[2], it[3]) for it in later_notes]))
         mark = "" if g["resolved"] else " ⚠"
-        lines.append(f"| {_cell(g['key'])}{mark} | {kept.status} | {loc} | {_cell(kept.disposition)} | {kept.cite} |")
+        lines.append(f"| {_cell(g['key'])}{mark} | {kept.status} | {loc} | {_cell(kept.disposition)} | {est} |")
 
     merged = {k: g for k, g in groups.items() if len(g["forms"]) > 1}
     rep = [
@@ -372,7 +481,15 @@ def npc_status_table(
         claimed = ambiguous.get(n.casefold())
         rep.append(f"- {n}" + (f" (claimed by more than one entity: {', '.join(claimed)})" if claimed else ""))
     rep += ["", f"## Player-character rows dropped ({len(dropped_pc)})", ""]
+    if not party_loaded:
+        rep.append("_No config/party.yaml loaded — PC exclusion skipped._")
     rep += [f"- {n}" for n in sorted(dropped_pc, key=lambda s: (s.casefold(), s))]
+    if rows_with_later:
+        rep += ["", f"## Rows with later notes ({len(rows_with_later)})", ""]
+        for name, status, cite, trail in rows_with_later:
+            rep.append(f"- **{name}** ({status}, {cite}):")
+            for kind, note in trail:
+                rep.append(f"  - [{kind}] {_clean_later_text(note)}")
     if dropped_descriptors:
         rep += ["", f"## Unresolved descriptor rows omitted ({len(dropped_descriptors)})", ""]
         rep += [f"- {n}" for n in sorted(dropped_descriptors, key=lambda s: (s.casefold(), s))]

@@ -155,13 +155,14 @@ def load_evidence(
     results: Sequence[notes.CheckedChunk],
     chapters: Sequence[notes.Chapter],
     registry_path: Path | None,
-    players_path: Path | None,
+    party_path: Path | None,
 ) -> Evidence:
     """The checked notes, the summaries and the identity files, as the detectors read them.
 
-    Raises ``ValueError`` for a registry or roster that does not load (as ``state_sections.load_identity`` does).
+    ``party_path`` (``config/party.yaml``) is the sole PC authority (#637). Raises ``ValueError``
+    for a registry or party roster that does not load (as ``state_sections.load_identity`` does).
     """
-    forms, pcs, ambiguous = state_sections.load_identity(registry_path, players_path)
+    forms, pcs, ambiguous = state_sections.load_identity(registry_path, party_path)
     ev = Evidence({c.number: c for c in chapters}, forms, pcs)
     seen: set[tuple[str, str]] = set()
     for r in results:
@@ -307,7 +308,7 @@ def detect(entries: Sequence[Entry], ev: Evidence) -> list[Flag]:
         # A line inside a real faction's block that merely names a PC ("recruited **Daz**") is a claim, not a removal.
         if (e.subject in ev.pcs and e.group.casefold() == "companions") or (
                 e.section in NPC_SECTIONS and e.group and ev.canon(e.group) in ev.pcs):
-            flags.append(Flag(e, PC_IN_NPC, f"{e.subject} is a player character (players.yaml)"))
+            flags.append(Flag(e, PC_IN_NPC, f"{e.subject} is a player character (config/party.yaml)"))
         for bracket, c, t in notes.cites(e.text):
             if c < 0 or c not in allowed or t not in allowed[c] or ("." in t and int(t[:3]) != c):
                 flags.append(Flag(e, INVALID_CITATION, f"{bracket} is not a real target", f"citation {bracket} does not resolve"))
@@ -512,6 +513,7 @@ def run_annotate(
     summaries_dir: Path,
     registry_path: Path | None,
     players_path: Path | None,
+    party_path: Path | None = None,
 ) -> int:
     """``summary_native annotate <doc> [--dry-run]``: re-run the detectors over an existing draft.
 
@@ -535,11 +537,11 @@ def run_annotate(
         return _refuse(problem)
     try:
         _, results = notes.load_checked(range_dir)
-        ev = load_evidence(results, notes.load_chapters(Path(summaries_dir), since, until), registry_path, players_path)
+        ev = load_evidence(results, notes.load_chapters(Path(summaries_dir), since, until), registry_path, party_path)
     except notes.NotesIncomplete as e:
         return _refuse(f"{e}; run `{extract_cmd}`")
     except (ValueError, OSError) as e:
-        return _refuse(f"cannot read the entity registry or players.yaml: {e}")
+        return _refuse(f"cannot read the entity registry or party.yaml: {e}")
     result = annotate_text(draft.read_text(encoding="utf-8"), ev)
     if args.dry_run:
         print(dry_run_text(doc, result), end="")

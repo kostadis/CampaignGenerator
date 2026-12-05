@@ -100,11 +100,11 @@ def _render(root: Path, chunks, registry, players, until: int, settings):
     thread_registry = load_registry(thread_path)
     if findings := check_registry(thread_registry):
         raise ValueError("thread registry: " + "; ".join(findings))
-    identity = state_sections.load_identity(registry, players)
-    forms, _pcs, _ambiguous = identity
+    forms, pcs, ambiguous = state_sections.load_identity(registry, party_path)
+    party_identity = (forms, pcs | party_notes.active_player_pcs(players, forms), ambiguous)
     names = [pc.name for pc in load_party_config(party_path).characters]
     references = state_sections.reference_files(chunks, forms)
-    references["party"] = party_notes.reference_md(chunks, party_notes.attribute(chunks, identity, names), names)
+    references["party"] = party_notes.reference_md(chunks, party_notes.attribute(chunks, party_identity, names), names)
     attachment = thread_attach.attach(chunks, thread_registry, until)
     references[state_sections.UNRATIFIED_KIND] = state_sections.unratified_reference_md(attachment)
     timeline = state_sections.timeline_file_md(chunks)

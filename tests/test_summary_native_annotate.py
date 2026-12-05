@@ -29,6 +29,7 @@ REGISTRY = {
     ],
 }
 PLAYERS = {"players": [{"id": "joe", "name": "Joe", "plays": ["Thorin Giantfriend"]}]}
+PARTY = {"characters": [{"name": "Thorin Giantfriend", "sheet": "docs/sheets/thorin.pdf"}]}
 CHAPTER_TEXT = {
     26: 'Jimjar travels with the party. "We go together," said Jimjar.',
     30: "Mantol-Derith is a trading post.",
@@ -71,9 +72,9 @@ RESULTS = [notes.CheckedChunk("026-070", [
 @pytest.fixture
 def ev(tmp_path):
     (tmp_path / "registry.yaml").write_text(yaml.safe_dump(REGISTRY), encoding="utf-8")
-    (tmp_path / "players.yaml").write_text(yaml.safe_dump(PLAYERS), encoding="utf-8")
+    (tmp_path / "party.yaml").write_text(yaml.safe_dump(PARTY), encoding="utf-8")
     return annotate.load_evidence(
-        RESULTS, [_chapter(n) for n in CHAPTER_TEXT], tmp_path / "registry.yaml", tmp_path / "players.yaml")
+        RESULTS, [_chapter(n) for n in CHAPTER_TEXT], tmp_path / "registry.yaml", tmp_path / "party.yaml")
 
 
 def run(ev, *body):
@@ -446,10 +447,10 @@ _Suggestions for the GM, not events._
 def ev2(tmp_path):
     """The scenario above plus a faction note, so a faction block can go stale."""
     (tmp_path / "registry.yaml").write_text(yaml.safe_dump(REGISTRY), encoding="utf-8")
-    (tmp_path / "players.yaml").write_text(yaml.safe_dump(PLAYERS), encoding="utf-8")
+    (tmp_path / "party.yaml").write_text(yaml.safe_dump(PARTY), encoding="utf-8")
     results = [notes.CheckedChunk("026-070", [*RESULTS[0].notes, _world("FACTION", "The Avowed", "They muster at dawn.", 70)])]
     return annotate.load_evidence(
-        results, [_chapter(n) for n in CHAPTER_TEXT], tmp_path / "registry.yaml", tmp_path / "players.yaml")
+        results, [_chapter(n) for n in CHAPTER_TEXT], tmp_path / "registry.yaml", tmp_path / "party.yaml")
 
 
 def entries_of(doc: str, ev):
@@ -526,7 +527,7 @@ def _party_note(text, ch, subject="Party", tag=None):
 @pytest.fixture
 def evp(tmp_path):
     (tmp_path / "registry.yaml").write_text(yaml.safe_dump(REGISTRY), encoding="utf-8")
-    (tmp_path / "players.yaml").write_text(yaml.safe_dump(PLAYERS), encoding="utf-8")
+    (tmp_path / "party.yaml").write_text(yaml.safe_dump(PARTY), encoding="utf-8")
     results = [notes.CheckedChunk("002-005", [
         _party_note("Hold the gate of Brindol.", 2),
         _party_note("Lost the gate of Brindol.", 4),
@@ -534,7 +535,7 @@ def evp(tmp_path):
         _world("NPC", "Thorin", "Holds the gate alone.", 5),
     ])]
     chapters = [notes.Chapter(n, Path(f"{n:03d}-x.md"), t, {f"{n:03d}.01", "end"}) for n, t in PARTY_CHAPTERS.items()]
-    return annotate.load_evidence(results, chapters, tmp_path / "registry.yaml", tmp_path / "players.yaml")
+    return annotate.load_evidence(results, chapters, tmp_path / "registry.yaml", tmp_path / "party.yaml")
 
 
 class TestPartyProseSubject:
@@ -568,10 +569,10 @@ class TestPartyProseSubject:
     def test_a_registry_entity_aliased_party_does_not_capture_the_whole_party(self, tmp_path):
         reg = {**REGISTRY, "entities": [*REGISTRY["entities"], {"name": "The Company", "type": "faction", "aliases": ["party"]}]}
         (tmp_path / "registry.yaml").write_text(yaml.safe_dump(reg), encoding="utf-8")
-        (tmp_path / "players.yaml").write_text(yaml.safe_dump(PLAYERS), encoding="utf-8")
+        (tmp_path / "party.yaml").write_text(yaml.safe_dump(PARTY), encoding="utf-8")
         chapters = [notes.Chapter(n, Path(f"{n:03d}-x.md"), t, {f"{n:03d}.01", "end"}) for n, t in PARTY_CHAPTERS.items()]
         ev = annotate.load_evidence([notes.CheckedChunk("002-005", [_party_note("Lost the gate of Brindol.", 4)])],
-                                    chapters, tmp_path / "registry.yaml", tmp_path / "players.yaml")
+                                    chapters, tmp_path / "registry.yaml", tmp_path / "party.yaml")
         for line in (self.OVERVIEW, "**Party** hold the gate. [ch 002 / 002.01]"):
             r = annotate.annotate_text(f"## Party Overview\n{line}\n", ev)
             assert under(r, line) == [f"{schema.LATER} **Party** — Lost the gate of Brindol. [ch 004 / 004.01]"], line

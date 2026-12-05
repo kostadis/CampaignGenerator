@@ -152,6 +152,13 @@ def _record_and_dependencies(root: Path, draft: Path, state_dir: Path) -> tuple[
     bind(state_dir / "notes/manifest.json", inputs.get("notes_manifest_sha256"), "notes manifest")
     bind(root / "docs/entity_registry.yaml", inputs.get("registry_sha256"), "registry")
     bind(root / "config/players.yaml", inputs.get("players_sha256"), "players")
+    if "party_sha256" in inputs:
+        party_file = root / "config/party.yaml"
+        if inputs.get("party_sha256") is None:
+            if party_file.exists() or party_file.is_symlink():
+                raise PromotionPathError(f"run record party roster dependency is stale: {_identity(root, party_file).path}")
+        else:
+            bind(party_file, inputs.get("party_sha256"), "party roster")
 
     if "thread_registry_sha256" in inputs:
         thread_registry = root / "docs/thread_registry.yaml"

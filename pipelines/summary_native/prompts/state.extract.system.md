@@ -24,6 +24,8 @@ Name the thread first in bold, then what happened: `- [ADVANCED] **Name of threa
 One row per non-player character who appears or is reported on in this chunk, giving their state at the END of this chunk, exactly in this form:
 `- Name | Status | Last known location | Disposition toward party [cite]`
 Status is exactly one of: Alive, Dead, Missing, Imprisoned, Departed, Unknown. Use Unknown unless the evidence says which. Write `—` for an unknown location or disposition. Never write a status from silence. Player characters do not get rows.
+State changes write twice: any NPC who dies, is captured or imprisoned, is dismissed or departs, changes location, or shifts alliance/disposition in `## Events` or `## Concluded` must also receive a `## NPC Status` row reflecting their state at the end of this chunk.
+`Dead` is not permanent when the text shows otherwise: resurrection, re-summoning a dispelled/summoned creature, or returning as a ghost/undead supersedes an earlier death. Report the NPC's state at the end of the chunk, and distinguish dispelling a summoned creature from permanent death when the text does.
 
 ## World
 One bullet per fact about the world, starting with exactly one tag: `[FACTION]` (groups, houses, cults, powers, deities), `[NPC]` (who an NPC is, what they want, what they did or revealed), `[LOCATION]` (what a place is, who holds it, what changed there), `[ITEM]` (what an item is or does, who holds it), `[THREAT]` (an active danger, pursuer, deadline or pressure on the party). Name the subject in bold: `- [LOCATION] **Velkynvelve** — fact [cite]`.
