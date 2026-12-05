@@ -754,6 +754,7 @@ def rejected_custody_resolver(state: RebaseState, resolver, kept: set[int]):
     The new generation keeps the old pin for a rejected chapter, so an inherited citation into it is judged
     against the bytes that pin names (a scene id the correction removed still exists there), not against the
     corrected file on disk.  Every other chapter is answered by ``resolver`` unchanged."""
+    from pipelines.summary_native import notes
     from pipelines.summary_native.promotion.models import ContentIdentity
 
     def resolve(chapter: int, entry: str):
@@ -763,7 +764,7 @@ def rejected_custody_resolver(state: RebaseState, resolver, kept: set[int]):
         data = custody_store.get(state.root, snap.sha256)
         if data is None:
             return None
-        if re.match(r"^\d{3}\.\d{2}$", entry.strip()) and entry.strip().encode("utf-8") not in data:
+        if not notes.chapter_target_exists(data.decode("utf-8", "replace"), chapter, entry):
             return None
         return ContentIdentity(path=snap.path, sha256=snap.sha256, size=len(data))
 

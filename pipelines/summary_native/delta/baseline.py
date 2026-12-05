@@ -476,7 +476,6 @@ def baseline_documents(baseline: GroundingBaseline, campaign_dir: Path | str) ->
 # --------------------------------------------------------------------------- claims custody
 
 _CHAPTER_FILE = re.compile(r"^(\d{3,})-.*\.md$")
-_SCENE_ENTRY = re.compile(r"^\d{3}\.\d{2}$")
 
 
 def _custody_rows(campaign_dir: Path, manifest: GenerationManifest,
@@ -553,6 +552,7 @@ def custody_resolver(baseline: GroundingBaseline, campaign_dir: Path | str):
 def custody_resolver_for_generation(campaign_dir: Path | str, generation_id: str):
     """The same resolver, keyed by the generation a delta lineage record names (used by the claims
     selection, which only has the lineage record)."""
+    from pipelines.summary_native import notes
     from pipelines.summary_native.promotion.models import ContentIdentity
 
     root = Path(campaign_dir).absolute()
@@ -570,7 +570,7 @@ def custody_resolver_for_generation(campaign_dir: Path | str, generation_id: str
             data = (root / rel).read_bytes()
         except OSError:
             return None
-        if _SCENE_ENTRY.match(entry.strip()) and entry.strip().encode("utf-8") not in data:
+        if not notes.chapter_target_exists(data.decode("utf-8", "replace"), chapter, entry):
             return None
         return ContentIdentity(path=rel, sha256=digest, size=len(data))
 

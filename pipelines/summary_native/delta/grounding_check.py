@@ -23,6 +23,7 @@ from typing import Mapping
 from pydantic import BaseModel, ConfigDict, Field
 
 from campaignlib import stream_api
+from pipelines.summary_native import notes
 from pipelines.summary_native.delta.client import delta_client
 
 from .errors import EXIT_REFUSAL, DeltaRefusal
@@ -41,7 +42,6 @@ _FENCE = re.compile(r"^\s*(```|~~~)")
 _CITE_BRACKET = re.compile(r"\[(ch \d{3} / [^\]]*)\]")
 _CITE_PART = re.compile(r"ch (\d{3}) / ([^;\]]+)")
 _PIPE = re.compile(r"(?<!\\)\|")
-_SCENE = re.compile(r"^#{2,4}\s+(\d{3}\.\d{2})\b", re.M)
 
 
 class Finding(BaseModel):
@@ -116,16 +116,17 @@ def citations(data: bytes) -> set[tuple[int, str]]:
     for line in _text_lines(data):
         for bracket in _CITE_BRACKET.finditer(line):
             for m in _CITE_PART.finditer(bracket.group(0)):
-                out.add((int(m.group(1)), m.group(2).strip()))
+                out.add((int(m.group(1)), notes.normalize_target(m.group(2))))
     return out
 
 
 def new_targets_for_sources(sources: Mapping[int, str]) -> frozenset[tuple[int, str]]:
-    """Targets a selected new chapter really offers: its scene ids plus its entry/moment spans."""
+    """Targets a selected new chapter really offers, using full-mode ``notes.targets_of``."""
     out: set[tuple[int, str]] = set()
     for chapter, text in sources.items():
-        out |= {(chapter, "entry"), (chapter, "moment")}
-        out |= {(chapter, s) for s in _SCENE.findall(text)}
+        for target in notes.targets_of(text):
+            if notes.chapter_target_exists(text, chapter, target):
+                out.add((chapter, target))
     return frozenset(out)
 
 
@@ -180,7 +181,7 @@ def check_citations(name: str, inherited: set[tuple[int, str]], candidate: bytes
     for n, line in enumerate(_text_lines(candidate), start=1):
         for bracket in _CITE_BRACKET.finditer(line):
             for m in _CITE_PART.finditer(bracket.group(0)):
-                target = (int(m.group(1)), m.group(2).strip())
+                target = (int(m.group(1)), notes.normalize_target(m.group(2)))
                 if target in inherited or target in new_targets:
                     continue
                 if custody is not None and target[0] not in new_chapters:

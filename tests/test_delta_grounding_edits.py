@@ -217,12 +217,23 @@ def test_table_width_checks_rows_and_baseline():
 
 def test_citations_must_resolve_to_baseline_or_selected_sources():
     base = {"world_state": WORLD}
-    new_targets = gc.new_targets_for_sources({3: "### 003.01 The New Fire\n"})
-    assert (3, "003.01") in new_targets and (3, "entry") in new_targets
-    cand = WORLD + b"\nNew fact. [ch 003 / 003.01]\nInherited. [ch 001 / 001.01]\nBogus. [ch 003 / 003.09]\nFar. [ch 074 / entry]\n"
+    new_targets = gc.new_targets_for_sources({
+        3: "## Scenes\n\n### 003.01 The New Fire\n\n## NPCs\n\n### Ruck\n",
+    })
+    assert (3, "003.01") in new_targets and (3, "npcs") in new_targets
+    assert (3, "spells") not in new_targets and (3, "entry") not in new_targets
+    cand = (
+        WORLD
+        + b"\nNew fact. [ch 003 / 003.01]\n"
+        + b"Section alias. [ch 003 / NPCs]\n"
+        + b"Inherited. [ch 001 / 001.01]\n"
+        + b"Missing section. [ch 003 / spells]\n"
+        + b"Bogus. [ch 003 / 003.09]\n"
+        + b"Far. [ch 074 / entry]\n"
+    )
     report = gc.check_documents(base, {"world_state": cand}, new_targets=new_targets)
     bad = sorted(f.detail.split("]")[0] for f in report.blocking if f.code == gc.CITATION_UNRESOLVED)
-    assert bad == ["[ch 003 / 003.09", "[ch 074 / entry"]
+    assert bad == ["[ch 003 / 003.09", "[ch 003 / spells", "[ch 074 / entry"]
 
 
 def test_consistency_call_returns_findings_and_never_approves(monkeypatch):
