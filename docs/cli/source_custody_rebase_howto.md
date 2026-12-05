@@ -152,7 +152,7 @@ every unknown-impact member needs a member decision (member names are as `show` 
 |---|---|
 | `adopt-unaffected` | The chapter has **zero** affected lines and zero affected annotations. Otherwise `REBASE_SEMANTIC_CHANGE`. |
 | `adopt-with-repairs` | Every affected baseline line of the chapter has an approved repair or a hold. |
-| `reject` | Always; needs `--reason`. Not adopting it leaves its pin stale and blocking. |
+| `reject` | Uncited chapters only (zero citations across baseline documents, timeline, and reference files); needs `--reason`. For chapters cited by the baseline, `decide` refuses with `REBASE_REJECTED_CITED_CHAPTER` because claims selection hashes live summary files on disk — use `adopt-with-repairs` (with `hold`) or revert the summary file on disk to its pinned bytes before rebasing. |
 
 | Member decision | Meaning |
 |---|---|

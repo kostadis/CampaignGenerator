@@ -23,7 +23,10 @@ interface AffectedLine {
   line_id: string; document: string; line_no: number; citation: string; chapter: number
   entry: string; reason: string; origin: string; state?: string
 }
-interface SourceDiff { chapter: number; path: string; diff?: string; old_bytes_provider?: string }
+interface SourceDiff {
+  chapter: number; path: string; diff?: string; old_bytes_provider?: string
+  baseline_citations_count?: number
+}
 interface Show {
   rebase_id?: string; plan_id: string; sources: SourceDiff[]; affected_lines: AffectedLine[]
   unknown_members: { member: string; reason: string; ruling?: unknown }[]
@@ -249,9 +252,25 @@ async function rebind() {
       <label>Reviewer <input v-model="reviewer" data-testid="reviewer" placeholder="who is deciding" /></label>
       <div v-for="s in show?.sources ?? []" :key="s.chapter" class="row" data-testid="source-decision">
         <span>Chapter {{ s.chapter }}</span>
-        <label v-for="d in SOURCE_DECISIONS" :key="d">
-          <input v-model="sourceDecisions[String(s.chapter)]" type="radio" :name="`src-${s.chapter}`" :value="d" :data-testid="`src-${s.chapter}-${d}`" /> {{ d }}
+        <label
+          v-for="d in SOURCE_DECISIONS"
+          :key="d"
+          :title="d === 'reject' && (s.baseline_citations_count ?? 0) > 0
+            ? `Unavailable: ${s.baseline_citations_count} baseline citation(s) reference this chapter. Use adopt-with-repairs (with hold) or revert the summary on disk.`
+            : undefined"
+        >
+          <input
+            v-model="sourceDecisions[String(s.chapter)]"
+            type="radio"
+            :name="`src-${s.chapter}`"
+            :value="d"
+            :disabled="d === 'reject' && (s.baseline_citations_count ?? 0) > 0"
+            :data-testid="`src-${s.chapter}-${d}`"
+          /> {{ d }}
         </label>
+        <small v-if="(s.baseline_citations_count ?? 0) > 0" class="hint" :data-testid="`src-${s.chapter}-reject-hint`">
+          reject unavailable ({{ s.baseline_citations_count }} baseline citation(s); use adopt-with-repairs with hold, or revert on disk)
+        </small>
       </div>
       <div v-for="m in show?.unknown_members ?? []" :key="m.member" class="row" data-testid="member-decision">
         <span>{{ m.member }}</span>
