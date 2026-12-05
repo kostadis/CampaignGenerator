@@ -198,7 +198,10 @@ def cite_problems(
 # ── Quotes and attributions ─────────────────────────────────────────────────
 
 _PAIR_RE = re.compile(
-    r'(?P<q>["“].+?["”])\s*[—–]\s*(?P<a>[^"“\[]*?)\s*(?P<c>\[[^\]]*\])?(?=\s*["“]|\s*$)'
+    # The attribution may itself hold quote marks (a nickname: Janshai "Jansy" Chaucer); only a
+    # quoted span followed by a dash starts the next pair.
+    r'(?P<q>["“].+?["”])\s*[—–]\s*(?P<a>[^\[]*?)\s*(?P<c>\[[^\]]*\])?'
+    r'(?=\s*["“][^"”]*["”]\s*[—–]|\s*$)'
 )
 _DASH_RE = re.compile(r"^[—–-]{1,2}\s")
 SPAN_RE = re.compile(r'“[^“”\n]+”|"[^"\n]+"')
