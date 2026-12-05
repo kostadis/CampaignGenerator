@@ -99,6 +99,18 @@ def normalize_target(raw_target: str) -> str:
     return HEADING_KEYS.get(target.casefold(), target)
 
 
+def chapter_targets_of(text: str, chapter: int) -> set[str]:
+    """All valid full-mode citation targets present in ``chapter``'s text.
+
+    Scene ids (``NNN.SS``) must match ``### NNN.SS`` with ``int(NNN) == chapter``; section keys
+    come from recognized ``##`` headings present in ``text``.
+    """
+    return {
+        t for t in targets_of(text)
+        if not _SCENE_ID_RE.fullmatch(t) or int(t[:3]) == chapter
+    }
+
+
 def chapter_target_exists(text: str, chapter: int, raw_target: str) -> bool:
     """Return True iff ``raw_target`` resolves to a real heading target in ``chapter``'s text.
 
@@ -107,13 +119,7 @@ def chapter_target_exists(text: str, chapter: int, raw_target: str) -> bool:
     ``schema.SECTION_TARGETS`` key whose ``##`` heading is present in ``text``.
     """
     target = normalize_target(raw_target)
-    if not target:
-        return False
-    if _SCENE_ID_RE.fullmatch(target):
-        if int(target[:3]) != chapter:
-            return False
-        return target in targets_of(text)
-    return target in targets_of(text)
+    return bool(target) and target in chapter_targets_of(text, chapter)
 
 
 # ── Citations ───────────────────────────────────────────────────────────────

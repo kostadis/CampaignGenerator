@@ -166,7 +166,7 @@ def evaluate(root: Path, plan, baseline) -> Preflight:
             data = local.read_bytes() if _rel(root, local) == path else b""
             if _sha(data) != digest:
                 raise ValueError("digest mismatch")
-            targets = sorted(notes.targets_of(data.decode("utf-8")))
+            targets = sorted(notes.chapter_targets_of(data.decode("utf-8"), chapter))
             source_rows.append(ManagedSource(chapter=chapter, path=path, sha256=digest, targets=targets))
         except (OSError, ValueError):
             local_problems.append(chapter)

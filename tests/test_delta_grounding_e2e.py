@@ -273,6 +273,63 @@ def test_custody_rejects_scene_substring_in_prose_and_missing_section_while_acce
     assert notes.chapter_target_exists(prose_with_id, 1, "001.01") is True
 
 
+def test_multipart_inherited_citations_resolve_through_claims_custody_and_reject_bad_part(
+    campaign, capsys, monkeypatch,
+):
+    """#597: semicolon-delimited multi-part inherited citations must pass claims selection when valid and fail when any part is bogus."""
+    from campaignlib.grounding_config import promotion_config_from_summary_native
+    from pipelines.summary_native.claims.selection import mandatory_source_closure
+    from pipelines.summary_native.promotion.errors import PromotionError
+    from pipelines.summary_native.promotion.manifest import build_bundle_selection
+    from pipelines.summary_native.promotion.settings import load_settings
+    from pipelines.summary_native.review.store import load_campaign_identity
+
+    root, source = campaign
+    pid, _ = prepare(
+        capsys, root, source, monkeypatch,
+        "{line}\n" + NEW_LINE + "\nCombined inherited beat. [ch 001 / 001.01; ch 002 / npcs]",
+    )
+    checked = run(capsys, root, "grounding", "check", "--plan", pid)
+    assert checked["passed"] is True
+    staged = run(capsys, root, "grounding", "preview", "--plan", pid)["staged"]
+    rules = promotion_config_from_summary_native(
+        load_settings(str(root / "config/config.yaml")).summary_native
+    ).rule_versions
+    bundle = build_bundle_selection(
+        root, out_root=staged["request"]["out_root"], since=4, until=4,
+        campaign_id=str(load_campaign_identity(root).campaign_id),
+        review_id="mp-check", rule_versions=rules,
+        config_path=root / "config/grounding.yaml",
+    )
+    selection = mandatory_source_closure(
+        root, bundle, effective_horizon="through-chapter-4", audience="gm", rule_versions=rules,
+    )
+    cited_paths = {src.path for src in selection.sources}
+    assert "docs/summaries/001-fixture.md" in cited_paths
+    assert "docs/summaries/002-fixture.md" in cited_paths
+
+    # Corrupt one part of the multi-part citation in the staged draft -> claims selection must reject it.
+    staged_ws = root / staged["request"]["out_root"] / "ch004-004/state/drafts/world_state.draft.md"
+    staged_ws.write_text(
+        staged_ws.read_text(encoding="utf-8").replace(
+            "[ch 001 / 001.01; ch 002 / npcs]",
+            "[ch 001 / 001.01; ch 002 / no-such-target]",
+        ),
+        encoding="utf-8",
+    )
+    bundle_bad = build_bundle_selection(
+        root, out_root=staged["request"]["out_root"], since=4, until=4,
+        campaign_id=str(load_campaign_identity(root).campaign_id),
+        review_id="mp-check-bad", rule_versions=rules,
+        config_path=root / "config/grounding.yaml",
+    )
+    with pytest.raises(PromotionError, match="no-such-target") as err:
+        mandatory_source_closure(
+            root, bundle_bad, effective_horizon="through-chapter-4", audience="gm", rule_versions=rules,
+        )
+    assert err.value.code == "CLAIMS_SOURCE_MISSING"
+
+
 def _record_approval(root, pid):
     """An explicit GM approval recorded against the current hashes (the record `apply` requires)."""
     from pipelines.summary_native.delta import review_binding as rb

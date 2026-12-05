@@ -189,25 +189,27 @@ def _grounding_check(args: argparse.Namespace) -> int:
         built = rebase_mod.build_candidate(root, plan, docs)
         candidate, rebase_block = built.candidate, built.block
         kept = set(built.chapters)
+        selected_new_chapters = frozenset(kept)
         texts = _source_texts(plan)
         new_targets = grounding_check.new_targets_for_sources(
             {s.chapter: texts[s.path] for s in plan.sources if s.chapter in kept})
     else:
         candidate = grounding_edits.reconstruct_for_plan(root, plan.plan_id, docs)
         texts = _source_texts(plan)
+        selected_new_chapters = frozenset(s.chapter for s in plan.sources)
         new_targets = grounding_check.new_targets_for_sources(
             {s.chapter: texts[s.path] for s in plan.sources})
         if preflight is not None:
-            selected_chapters = {source.chapter for source in plan.sources}
             new_targets |= {(source.chapter, target) for source in preflight.coverage.sources
-                            if source.chapter in selected_chapters for target in source.targets}
+                            if source.chapter in selected_new_chapters for target in source.targets}
     custody = baseline_mod.custody_resolver(baseline, root)
     if plan.kind == "rebase":
         custody = rebase_mod.rejected_custody_resolver(rebase_mod.load_state(root, plan.plan_id), custody, kept)
     prose_edits = candidate
     if preflight is not None:
         candidate = managed_grounding.refresh_prose_pointers(candidate, preflight)
-    report = grounding_check.check_documents(docs, candidate, new_targets=new_targets, custody=custody)
+    report = grounding_check.check_documents(
+        docs, candidate, new_targets=new_targets, new_chapters=selected_new_chapters, custody=custody)
     calls = 0
     if plan.kind != "rebase" and any(prose_edits[k] != docs[k] for k in prose_edits):
         backend, model = _choice(args, plan, "consistency")

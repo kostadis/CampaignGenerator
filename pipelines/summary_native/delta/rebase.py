@@ -757,16 +757,25 @@ def rejected_custody_resolver(state: RebaseState, resolver, kept: set[int]):
     from pipelines.summary_native import notes
     from pipelines.summary_native.promotion.models import ContentIdentity
 
+    cache: dict[int, tuple[ContentIdentity, set[str]] | None] = {}
+
     def resolve(chapter: int, entry: str):
         if chapter not in state.chapters or chapter in kept:
             return resolver(chapter, entry)
-        snap = state.snapshot(chapter, "old")
-        data = custody_store.get(state.root, snap.sha256)
-        if data is None:
+        if chapter not in cache:
+            snap = state.snapshot(chapter, "old")
+            data = custody_store.get(state.root, snap.sha256)
+            if data is None:
+                cache[chapter] = None
+            else:
+                targets = notes.chapter_targets_of(data.decode("utf-8", "replace"), chapter)
+                cache[chapter] = (ContentIdentity(path=snap.path, sha256=snap.sha256, size=len(data)), targets)
+        cached = cache[chapter]
+        if cached is None:
             return None
-        if not notes.chapter_target_exists(data.decode("utf-8", "replace"), chapter, entry):
-            return None
-        return ContentIdentity(path=snap.path, sha256=snap.sha256, size=len(data))
+        identity, targets = cached
+        target = notes.normalize_target(entry)
+        return identity if target and target in targets else None
 
     return resolve
 
