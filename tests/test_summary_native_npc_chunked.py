@@ -81,6 +81,18 @@ def test_attributions_inside_next_line_same_line_and_two_pairs_on_one_line():
     assert [q.speaker for q in got] == ["Jorlan Duskryn", "Jimjar", "Buppido", "Eldeth", "Eldeth"]
 
 
+def test_same_line_attribution_may_hold_a_quoted_nickname():
+    got = npc_check.quotes_in([
+        '> "We got beat by you guys?" — The former Chrome Guard (Janshai "Jansy" Chaucer) [ch 043 / moment]',
+        '> “a” — Janshai “Jansy” Chaucer [ch 041 / 041.04] "b" — Eldeth [ch 035 / 035.05]',
+    ])
+    assert [(q.text, q.attribution) for q in got] == [
+        ('"We got beat by you guys?"', '— The former Chrome Guard (Janshai "Jansy" Chaucer) [ch 043 / moment]'),
+        ("“a”", "— Janshai “Jansy” Chaucer [ch 041 / 041.04]"),
+        ('"b"', "— Eldeth [ch 035 / 035.05]"),
+    ]
+
+
 def test_placeholder_speakers_are_recognised():
     q = npc_check.quotes_in(['> "x" — Speaker [ch 002 / moment]'])[0]
     assert npc_check.placeholder_speaker(q)
