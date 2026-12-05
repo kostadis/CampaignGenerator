@@ -374,10 +374,11 @@ def _narrate_knobs_snapshot(cfg: ResolvedEditorConfig) -> dict:
     # question that mattered ("same rulebook as that other run?") and also
     # reveals a file edited between two runs, which a path alone cannot.
     if cfg.genre is not None and cfg.genre.exists:
-        sha = cfg.genre.sha256
-        snapshot["narration_genre_sha256"] = (
-            sha if (sha is None or str(sha).startswith("sha256:")) else f"sha256:{sha}"
-        )
+        sha = (cfg.genre.sha256 or "").strip()
+        if sha:
+            snapshot["narration_genre_sha256"] = (
+                sha if sha.startswith("sha256:") else f"sha256:{sha}"
+            )
         snapshot["narration_genre_lines"] = cfg.genre.lines
     return snapshot
 
@@ -2780,14 +2781,14 @@ def api_scene_roster(cfg: ResolvedEditorConfig = Depends(get_editor_config)):
     except Exception:
         estimate_narration_tokens = None  # type: ignore
 
+    from session_doc.render_record import read_render_record
+
     scenes = _load_scenes(cfg)
     roster: list[dict] = []
     for s in scenes:
         idx = s["index"]
         narr_path = _narration_file_for_scene(cfg, idx)
         ext_path = _scene_extraction_file_new(cfg, idx, s.get("scene", ""))
-        from session_doc.render_record import read_render_record
-
         rec_status = read_render_record(narr_path)
         knobs = rec_status.record
         tokens: int | None = None

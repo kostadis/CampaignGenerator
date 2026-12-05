@@ -7,7 +7,6 @@ call rather than reimplementing the arithmetic in prose (Principle VI).
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 from campaignlib.textproc import split_frontmatter

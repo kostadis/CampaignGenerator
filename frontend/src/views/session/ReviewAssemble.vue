@@ -125,7 +125,12 @@ const knobsRollup = computed(() => {
     backend: {},
   }
   const genres = new Set<string>()
+  let staleCount = 0
   for (const r of roster.value) {
+    if (r.knobs_status === 'stale') {
+      staleCount++
+      continue
+    }
     const k = r.applied_knobs
     if (!k) continue
     counts.prose_mode[k.prose_mode ? 'on' : 'off']++
@@ -141,7 +146,7 @@ const knobsRollup = computed(() => {
         : k.narration_genre_file)
     }
   }
-  return { counts, genres: Array.from(genres) }
+  return { counts, genres: Array.from(genres), staleCount }
 })
 
 // ── Assemble ──────────────────────────────────────────────────────
@@ -345,6 +350,7 @@ onMounted(loadAll)
         </span>
         <span v-if="knobsRollup.genres.length === 1">genre: {{ knobsRollup.genres[0] }}</span>
         <span v-else-if="knobsRollup.genres.length > 1">{{ knobsRollup.genres.length }} different genres ⚠</span>
+        <span v-if="knobsRollup.staleCount > 0" class="warn-msg">{{ knobsRollup.staleCount }} scene(s) knobs stale ⚠</span>
       </div>
 
       <div class="footer-actions">
@@ -557,6 +563,8 @@ onMounted(loadAll)
   color: var(--text-sub);
 }
 .chip.wide { background: #2a2540; color: var(--mauve); }
+.chip.warn { background: #422b1e; color: var(--peach, #fab387); }
+.warn-msg { color: var(--peach, #fab387); font-weight: 600; }
 
 .r-preview {
   font-size: 11px;

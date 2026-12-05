@@ -117,10 +117,12 @@ def read_render_record(narration_path: Path | None) -> RenderRecordStatus:
         return RenderRecordStatus("stale", None)
     if not isinstance(raw, dict):
         return RenderRecordStatus("stale", None)
-    recorded_sha = raw.get("narration_sha256")
-    if recorded_sha is None:
+    if not narration_path.is_file():
+        return RenderRecordStatus("stale", None)
+    if "narration_sha256" not in raw:
         return RenderRecordStatus("legacy", raw)
-    if not isinstance(recorded_sha, str) or not narration_path.is_file():
+    recorded_sha = raw["narration_sha256"]
+    if not isinstance(recorded_sha, str) or not recorded_sha:
         return RenderRecordStatus("stale", None)
     try:
         actual_sha = digest_bytes(narration_path.read_bytes())

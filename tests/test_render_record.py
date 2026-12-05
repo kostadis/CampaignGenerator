@@ -1,23 +1,10 @@
-"""The per-scene render record, and who writes which half — #454 (US4).
+"""The per-scene render record (`*.knobs.json`) — single-writer ownership (#370).
 
-`session_doc_scene_NN_<slug>.knobs.json` says what produced a scene. Before
-this feature only `server/routers/scene_editor.py` wrote it, so a render
-launched from a terminal recorded nothing — the engine's own state living in
-the face (Principle VI).
-
-Ownership is now split, and the split is the risky part of the feature
-(research D8):
-
-- `sd_narrate` writes **render identity** — model, backend, the modes, and each
-  document's content digest. It built the prompt, so it is what knows.
-- the server merges **run outcome** — status and counts, computed after the
-  subprocess exits, which the CLI cannot know.
-
-Two writers of one file is the shape of a Split-Brain. It is admitted only
-because the writes are strictly sequential and because two files per render
-would guarantee the disagreement rather than risk it. These tests are what hold
-that line: the merge must not erase identity, and a pre-feature sidecar must
-still read.
+`session_doc_scene_NN_<slug>.knobs.json` says what produced a scene.
+`session_doc/sd_narrate.py` (via `session_doc/render_record.py`) is the SOLE
+writer of `.knobs.json` for both CLI and UI renders (Principle VI). Readers
+verify `narration_sha256` against the `.md` bytes on disk and classify records
+explicitly as `fresh`, `stale`, `legacy`, or `absent`.
 """
 
 import json
@@ -205,3 +192,65 @@ def test_an_unwritable_location_does_not_fail_the_render(tmp_path):
     missing = tmp_path / "no-such-dir" / "session_doc_scene_01_arrival.md"
     _write_render_record(missing, args=_args(), genre_text=None,
                          model="m", backend="x")   # must not raise
+
+
+def test_claude_code_effort_and_thinking_recorded_and_edge_stale_cases(tmp_path):
+    """#370 review: claude-code fields, explicit null narration_sha256 -> stale, missing .md on legacy -> stale."""
+    narration = tmp_path / "session_doc_scene_01_arrival.md"
+    narration.write_text("prose", encoding="utf-8")
+    args = _args(claude_code_effort="high", claude_code_thinking=False)
+    write_render_record(narration, args=args, genre_text="Noir.", model="claude-sonnet-4-6", backend="claude-code")
+    status = read_render_record(narration)
+    assert status.status == "fresh" and status.record is not None
+    assert status.record["claude_code_effort"] == "high"
+    assert status.record["claude_code_thinking"] is False
+
+    # Omitted effort/thinking record "not set", never guess.
+    write_render_record(narration, args=_args(), genre_text=None, model="claude-sonnet-4-6", backend="claude-code")
+    status2 = read_render_record(narration)
+    assert status2.record is not None
+    assert status2.record["claude_code_effort"] == "not set"
+    assert status2.record["claude_code_thinking"] == "not set"
+
+    # Explicit null narration_sha256 is stale (not legacy).
+    sidecar = narration.with_name(narration.stem + ".knobs.json")
+    sidecar.write_text(json.dumps({"narration_sha256": None, "backend": "anthropic"}) + "\n", encoding="utf-8")
+    assert read_render_record(narration).status == "stale"
+
+    # Legacy sidecar whose narration .md is missing is stale (not legacy).
+    sidecar.write_text(json.dumps({"backend": "anthropic"}) + "\n", encoding="utf-8")
+    narration.unlink()
+    assert read_render_record(narration).status == "stale"
+
+
+def test_scene_roster_reports_knobs_status_for_fresh_stale_legacy_and_absent(tmp_path, monkeypatch):
+    """#370 review: api_scene_roster surfaces knobs_status and clears applied_knobs on stale sidecars."""
+    from server.routers import scene_editor as se
+
+    out_dir = tmp_path / "narrations"
+    out_dir.mkdir()
+    p1 = out_dir / "session_doc_scene_01_fresh.md"
+    p2 = out_dir / "session_doc_scene_02_stale.md"
+    p3 = out_dir / "session_doc_scene_03_legacy.md"
+    p4 = out_dir / "session_doc_scene_04_absent.md"
+    for p in (p1, p2, p3, p4):
+        p.write_text("initial prose\n", encoding="utf-8")
+
+    write_render_record(p1, args=_args(gap_marking=True), genre_text="Noir.", model="m", backend="anthropic")
+    write_render_record(p2, args=_args(gap_marking=True), genre_text="Noir.", model="m", backend="anthropic")
+    p2.write_text("edited after render\n", encoding="utf-8")
+    p3.with_name(p3.stem + ".knobs.json").write_text(json.dumps({"backend": "anthropic"}) + "\n", encoding="utf-8")
+
+    paths = {1: p1, 2: p2, 3: p3, 4: p4}
+    monkeypatch.setattr(se, "_load_scenes", lambda _cfg: [
+        {"index": i, "narrator": "K", "scene": f"Scene {i}", "has_output": True} for i in (1, 2, 3, 4)
+    ])
+    monkeypatch.setattr(se, "_narration_file_for_scene", lambda _cfg, idx: paths[idx])
+    monkeypatch.setattr(se, "_scene_extraction_file_new", lambda _cfg, _idx, _name: None)
+
+    result = se.api_scene_roster(cfg=SimpleNamespace())
+    by_idx = {row["index"]: row for row in result["scenes"]}
+    assert by_idx[1]["knobs_status"] == "fresh" and by_idx[1]["applied_knobs"]["gap_marking"] is True
+    assert by_idx[2]["knobs_status"] == "stale" and by_idx[2]["applied_knobs"] is None
+    assert by_idx[3]["knobs_status"] == "legacy" and by_idx[3]["applied_knobs"]["backend"] == "anthropic"
+    assert by_idx[4]["knobs_status"] == "absent" and by_idx[4]["applied_knobs"] is None

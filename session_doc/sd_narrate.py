@@ -18,8 +18,6 @@ with provider ``--batch`` submits that single exchange as one batch item.
 """
 
 import argparse
-import hashlib
-import json
 import os
 import re
 import sys
@@ -61,7 +59,6 @@ from session_doc.io import (
     scene_extraction_files,
 )
 from session_doc.narrate import (
-    GM_ATTRIBUTION_GAP,
     BundleSelection,
     NarrationScene,
     build_bundled_narrate_prompts,
@@ -69,6 +66,10 @@ from session_doc.narrate import (
     build_narrate_system,
     estimate_narration_tokens,
     split_bundled_narration,
+)
+from session_doc.render_record import (
+    digest_text as _digest,
+    write_render_record as _write_render_record,
 )
 from campaignlib.party_config import load_party_config_arg, require_from_config
 from campaignlib.players_config import (
@@ -122,12 +123,6 @@ def _write_narration_output(path: Path, *, index: int, scene_name: str,
         index=index, scene_name=scene_name, narrator=narrator,
         session_id=session_id, narration=narration,
     ))
-
-
-from session_doc.render_record import (  # noqa: E402
-    digest_text as _digest,
-    write_render_record as _write_render_record,
-)
 
 
 def _prose_handoff(narration: str) -> str:
@@ -1340,13 +1335,24 @@ def main() -> None:
                     scene_name=scene.scene_name, narrator=scene.narrator,
                     session_id=session_id, narration=narration,
                 )
-                _write_render_record(
-                    scene.output_path, args=args, genre_text=narration_genre,
-                    model=effective_model, backend=model_intent.backend,
-                    mode="bundle",
-                )
             except Exception as exc:
                 message = f"failed writing scene {scene.index}: {exc}"
+                failed_meta = {
+                    "provider_batch": bool(getattr(args, "batch", False)),
+                    "bundle_ceiling": selection.bundle_ceiling,
+                    "requested_count": len(prepared),
+                    "exchange_count": 1,
+                    "written_count": len(written_scenes),
+                    "missing_count": len(missing),
+                    "rejected_count": 1,
+                    "status": "failed",
+                }
+                for done_scene in written_scenes:
+                    _write_render_record(
+                        done_scene.output_path, args=args, genre_text=narration_genre,
+                        model=effective_model, backend=model_intent.backend,
+                        mode="bundle", bundle_meta=failed_meta,
+                    )
                 _write_bundle_report(
                     report_path, status="failed", exit_code=1,
                     backend=model_intent.backend, model=effective_model,
@@ -1367,7 +1373,7 @@ def main() -> None:
         message = f"Wrote {len(written_scenes)} of {len(prepared)} selected narration scenes."
         bundle_meta = {
             "provider_batch": bool(getattr(args, "batch", False)),
-            "bundle_ceiling": getattr(args, "batch_tokens", None),
+            "bundle_ceiling": selection.bundle_ceiling,
             "requested_count": len(prepared),
             "exchange_count": 1,
             "written_count": len(written_scenes),
