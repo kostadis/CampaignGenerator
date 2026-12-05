@@ -212,3 +212,78 @@ def test_review_rechecks_transfer_proof(tmp_path, change):
         wt = copied
     with pytest.raises(store.ReviewStoreError, match="REVIEW_CAMPAIGN_MOVED"):
         store.load_campaign_identity(wt)
+
+
+def test_self_forged_worktree_binding_with_recomputed_digest_refuses(tmp_path):
+    """#598: an unbound copy cannot self-authorize by writing binding-1.json with a valid unkeyed digest."""
+    canon = _canonical(tmp_path)
+    rogue = _worktree(canon, tmp_path / "rogue_parent")
+    cid = json.loads((canon / "docs/reviews/campaign.json").read_text())["campaign_id"]
+    identity_sha = _sha(canon / "docs/reviews/campaign.json")
+    forged = {
+        "version": transfer.BINDING_VERSION,
+        "campaign_id": cid,
+        "canonical_root": str(canon.resolve()),
+        "worktree_root": str(rogue.resolve()),
+        "identity_sha256": identity_sha,
+    }
+    forged["record_sha256"] = transfer._record_digest(forged)
+    target = transfer.transfer_dir(rogue) / "binding-1.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(forged), encoding="utf-8")
+
+    with pytest.raises(DeltaRefusal, match="delta transfer bind") as exc:
+        transfer.bound_identity(rogue)
+    assert exc.value.exit_code == EXIT_REFUSAL
+    with pytest.raises(store.ReviewStoreError, match="REVIEW_CAMPAIGN_MOVED"):
+        store.load_campaign_identity(rogue)
+
+
+def test_missing_canonical_grant_refuses_without_lazy_write_and_rebind_recovers(tmp_path):
+    """Principle XIII: pre-#598 worktree bindings without a canonical grant refuse with exact re-bind command."""
+    canon = _canonical(tmp_path)
+    wt = _worktree(canon, tmp_path)
+    binding = transfer.bind(canon, wt)
+    grant = transfer.grant_path(canon, wt)
+    assert grant.is_file()
+
+    grant.unlink()
+    with pytest.raises(DeltaRefusal, match="summary_native delta transfer bind") as exc:
+        transfer.bound_identity(wt)
+    assert exc.value.exit_code == EXIT_REFUSAL
+    assert not grant.exists()  # never lazily recreated on read
+
+    # Re-running bind is idempotent on binding-1.json and restores the canonical grant.
+    assert transfer.bind(canon, wt) == binding
+    assert grant.is_file()
+    assert transfer.bound_identity(wt) == json.loads((canon / "docs/reviews/campaign.json").read_text())["campaign_id"]
+
+
+@pytest.mark.parametrize("tamper", ["digest", "symlink"])
+def test_tampered_or_symlinked_canonical_grant_refuses(tmp_path, tamper):
+    canon = _canonical(tmp_path)
+    wt = _worktree(canon, tmp_path)
+    transfer.bind(canon, wt)
+    grant = transfer.grant_path(canon, wt)
+    if tamper == "digest":
+        data = json.loads(grant.read_text(encoding="utf-8"))
+        data["record_sha256"] = "0" * 64
+        grant.write_text(json.dumps(data), encoding="utf-8")
+    else:
+        copied = tmp_path / "external-grant.json"
+        copied.write_bytes(grant.read_bytes())
+        grant.unlink()
+        grant.symlink_to(copied)
+    with pytest.raises(DeltaRefusal) as exc:
+        transfer.bound_identity(wt)
+    assert exc.value.exit_code == EXIT_REFUSAL
+
+
+def test_offline_canonical_still_raises_canonical_unavailable_after_grant_support(tmp_path):
+    canon = _canonical(tmp_path)
+    wt = _worktree(canon, tmp_path)
+    transfer.bind(canon, wt)
+    canon.rename(tmp_path / "offline-canon")
+    with pytest.raises(transfer.CanonicalUnavailable):
+        transfer.bound_identity(wt)
+
