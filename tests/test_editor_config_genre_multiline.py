@@ -37,7 +37,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import session_doc  # noqa: E402
 from server.platform_config_service import PlatformConfigService, TRACKED_CONFIG_NAME
 from server.routers import scene_editor
-from server.routers.scene_editor import _read_knobs_sidecar, _write_knobs_sidecar
+from server.routers.scene_editor import _read_knobs_sidecar
+from session_doc.render_record import write_render_record
 from session_doc.sd_narrate import _load_genre_file
 
 CONFIG_SUBDIR = "config"
@@ -139,15 +140,19 @@ def test_missing_rulebook_is_reported_not_silently_ignored(fresh_campaign):
 
 
 def test_knobs_sidecar_records_identity_not_a_copy(tmp_path):
+    from types import SimpleNamespace
+
     narration_path = tmp_path / "session_doc_scene_02_the-market.md"
     narration_path.write_text("placeholder narration\n", encoding="utf-8")
 
-    snapshot = {
-        "narration_genre_file": "/campaign/voice/_genre.md",
-        "narration_genre_sha": "abc123def456",
-        "narration_genre_lines": 61,
-    }
-    _write_knobs_sidecar(narration_path, snapshot)
+    args = SimpleNamespace(
+        prose_mode=False, gap_marking=False, reflections=False,
+        narrate_tokens=16000, narration_genre_file="/campaign/voice/_genre.md",
+    )
+    write_render_record(
+        narration_path, args=args, genre_text="comic-noir rulebook line 1\nline 2\n",
+        model="m", backend="anthropic",
+    )
 
     sidecar = narration_path.with_name(narration_path.stem + ".knobs.json")
     assert sidecar.exists()
@@ -157,4 +162,7 @@ def test_knobs_sidecar_records_identity_not_a_copy(tmp_path):
     assert "_genre.md" in on_disk
 
     restored = _read_knobs_sidecar(narration_path)
-    assert restored == snapshot
+    assert restored is not None
+    assert restored["narration_genre_file"] == "/campaign/voice/_genre.md"
+    assert restored["narration_genre_lines"] == 2
+    assert restored["narration_genre_sha256"].startswith("sha256:")

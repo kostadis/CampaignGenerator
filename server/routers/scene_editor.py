@@ -374,7 +374,10 @@ def _narrate_knobs_snapshot(cfg: ResolvedEditorConfig) -> dict:
     # question that mattered ("same rulebook as that other run?") and also
     # reveals a file edited between two runs, which a path alone cannot.
     if cfg.genre is not None and cfg.genre.exists:
-        snapshot["narration_genre_sha"] = cfg.genre.sha256
+        sha = cfg.genre.sha256
+        snapshot["narration_genre_sha256"] = (
+            sha if (sha is None or str(sha).startswith("sha256:")) else f"sha256:{sha}"
+        )
         snapshot["narration_genre_lines"] = cfg.genre.lines
     return snapshot
 
@@ -416,43 +419,9 @@ def _record_activity(cfg: ResolvedEditorConfig, *, stage: str, rc: int | None,
         pass
 
 
-def _write_knobs_sidecar(narration_path: Path | None, knobs: dict) -> None:
-    """Merge this run's OUTCOME into the record ``sd_narrate`` already wrote.
-
-    Ownership is split, deliberately (#454, Q3 / research D8). The CLI owns
-    **render identity** — model, backend, the modes, and each document's
-    content digest — because it is what actually built the prompt, and because
-    a record only the server produced meant a terminal render recorded nothing
-    at all (Principle VI). This function owns **run outcome**: status, exchange
-    and file counts, which are computed here after the subprocess exits and are
-    not knowable to the CLI.
-
-    Two writers of one file is the shape of a Split-Brain, and it is admitted
-    only because the writes are strictly sequential — this runs after the
-    process it launched has finished — and because the alternative, two files
-    per render, guarantees the disagreement rather than risking it.
-
-    A merge rather than a replace: overwriting would erase the identity fields
-    and leave the sidecar describing a run whose prompt it can no longer name.
-    """
-    if narration_path is None:
-        return
-    try:
-        sidecar = narration_path.with_name(narration_path.stem + ".knobs.json")
-        merged: dict = {}
-        try:
-            existing = json.loads(sidecar.read_text(encoding="utf-8"))
-            if isinstance(existing, dict):
-                merged.update(existing)
-        except (OSError, ValueError):
-            # No CLI record: an older sd_narrate, or a render that failed
-            # before writing one. The outcome fields are still worth keeping.
-            pass
-        merged.update(knobs)
-        sidecar.write_text(json.dumps(merged, indent=2, ensure_ascii=False) + "\n",
-                           encoding="utf-8")
-    except Exception:
-        pass
+# Per-scene ``*.knobs.json`` files are written solely by ``session_doc/sd_narrate.py``
+# (``session_doc/render_record.py``; #370, Principle VI). The server records run activity
+# in ``.cg/activity.jsonl`` via ``_record_activity`` and reads sidecars read-only.
 
 
 def _ago_string(ts: float) -> str:
@@ -2315,8 +2284,6 @@ async def api_narrate_bundle(
                 "missing_count": len(report["missing"]),
                 "rejected_count": len(report["rejected"]),
             })
-            for output in outputs:
-                _write_knobs_sidecar(output, knobs)
         else:
             knobs.update({
                 "exchange_count": None,
@@ -2394,8 +2361,6 @@ async def api_narrate(n: int, request: Request, cfg: ResolvedEditorConfig = Depe
 
     def _done(rc: int | None) -> None:
         narr = _narration_file_for_scene(cfg, n)
-        if rc == 0:
-            _write_knobs_sidecar(narr, knobs)
         outputs = [str(narr)] if narr else []
         _record_activity(cfg, stage="narrate", rc=rc, scene=n,
                          knobs=knobs, outputs=outputs)
@@ -2753,16 +2718,10 @@ async def api_plan(request: Request, cfg: ResolvedEditorConfig = Depends(get_edi
 
 
 def _read_knobs_sidecar(narration_path: Path | None) -> dict | None:
-    """Inverse of ``_write_knobs_sidecar``."""
-    if narration_path is None:
-        return None
-    sidecar = narration_path.with_name(narration_path.stem + ".knobs.json")
-    if not sidecar.exists():
-        return None
-    try:
-        return json.loads(sidecar.read_text(encoding="utf-8"))
-    except Exception:
-        return None
+    """Read a scene's ``.knobs.json`` sidecar; returns ``None`` when absent or stale (#370)."""
+    from session_doc.render_record import read_render_record
+
+    return read_render_record(narration_path).record
 
 
 def _narration_preview(narration_path: Path | None, *, max_chars: int = 120) -> str:
@@ -2827,7 +2786,10 @@ def api_scene_roster(cfg: ResolvedEditorConfig = Depends(get_editor_config)):
         idx = s["index"]
         narr_path = _narration_file_for_scene(cfg, idx)
         ext_path = _scene_extraction_file_new(cfg, idx, s.get("scene", ""))
-        knobs = _read_knobs_sidecar(narr_path)
+        from session_doc.render_record import read_render_record
+
+        rec_status = read_render_record(narr_path)
+        knobs = rec_status.record
         tokens: int | None = None
         if ext_path and ext_path.exists() and estimate_narration_tokens is not None:
             try:
@@ -2846,6 +2808,7 @@ def api_scene_roster(cfg: ResolvedEditorConfig = Depends(get_editor_config)):
                 "scrub": s.get("has_scrubbed", False),
             },
             "applied_knobs": knobs,
+            "knobs_status": rec_status.status,
             "preview": _narration_preview(narr_path),
         })
     return {"scenes": roster}

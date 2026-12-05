@@ -124,53 +124,10 @@ def _write_narration_output(path: Path, *, index: int, scene_name: str,
     ))
 
 
-def _write_render_record(narration_path: Path, *, args, genre_text: str | None,
-                         model: str, backend: str) -> None:
-    """``session_doc_scene_NN_<slug>.knobs.json`` — what produced this scene.
-
-    Written by the CLI, not by the server (#454, Q3). The sidecar existed
-    before this, but only ``server/routers/scene_editor.py`` wrote it, so a
-    render launched from a terminal recorded nothing at all — the engine's own
-    state living in the face (Principle VI). The server now merges its *run
-    outcome* into the file this writes rather than writing a config snapshot of
-    its own.
-
-    Documents are recorded by **identity, never by copy** (#276): the genre
-    rulebook and the gap contract are named with a content digest, so two
-    scenes can be compared and a mid-session edit is visible, without
-    duplicating 16K of prose into every sidecar.
-
-    Best-effort. A render that succeeded must not be reported as failed
-    because its provenance file could not be written — the narration is the
-    artifact, and the same reasoning the server's own writer uses.
-    """
-    try:
-        record = {
-            "model": model,
-            "backend": backend,
-            "prose_mode": bool(args.prose_mode),
-            "gap_marking": bool(args.gap_marking),
-            "reflections": bool(getattr(args, "reflections", False)),
-            "narrate_tokens": getattr(args, "narrate_tokens", None),
-            "narration_genre_file": getattr(args, "narration_genre_file", None),
-            "narration_genre_sha256": _digest(genre_text),
-        }
-        if args.gap_marking:
-            record["gap_contract"] = (
-                "config/agents/session_doc/narrate/gm_attribution_gap.md")
-            record["gap_contract_sha256"] = _digest(GM_ATTRIBUTION_GAP)
-        sidecar = narration_path.with_name(narration_path.stem + ".knobs.json")
-        sidecar.write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n",
-                           encoding="utf-8")
-    except Exception:
-        pass
-
-
-def _digest(text: str | None) -> str | None:
-    """SHA-256 of a document's text, or None when there is no document."""
-    if not text:
-        return None
-    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+from session_doc.render_record import (  # noqa: E402
+    digest_text as _digest,
+    write_render_record as _write_render_record,
+)
 
 
 def _prose_handoff(narration: str) -> str:
@@ -1386,6 +1343,7 @@ def main() -> None:
                 _write_render_record(
                     scene.output_path, args=args, genre_text=narration_genre,
                     model=effective_model, backend=model_intent.backend,
+                    mode="bundle",
                 )
             except Exception as exc:
                 message = f"failed writing scene {scene.index}: {exc}"
@@ -1407,6 +1365,22 @@ def main() -> None:
         exit_code = 3 if partial else 0
         status = "partial" if partial else "success"
         message = f"Wrote {len(written_scenes)} of {len(prepared)} selected narration scenes."
+        bundle_meta = {
+            "provider_batch": bool(getattr(args, "batch", False)),
+            "bundle_ceiling": getattr(args, "batch_tokens", None),
+            "requested_count": len(prepared),
+            "exchange_count": 1,
+            "written_count": len(written_scenes),
+            "missing_count": len(missing),
+            "rejected_count": 0,
+            "status": status,
+        }
+        for scene in written_scenes:
+            _write_render_record(
+                scene.output_path, args=args, genre_text=narration_genre,
+                model=effective_model, backend=model_intent.backend,
+                mode="bundle", bundle_meta=bundle_meta,
+            )
         _write_bundle_report(
             report_path, status=status, exit_code=exit_code,
             backend=model_intent.backend, model=effective_model,
@@ -1556,6 +1530,7 @@ def main() -> None:
         _write_render_record(
             per_scene_file, args=args, genre_text=narration_genre,
             model=effective_model, backend=model_intent.backend,
+            mode="single",
         )
         written.append(per_scene_file)
         print(f"  Wrote {per_scene_file.name}")

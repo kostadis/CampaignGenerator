@@ -172,7 +172,8 @@ def main() -> None:
         for r in rows:
             print(f"{r['scene']:<42} {r['gaps']:>5} {r['ruled']:>6} "
                   f"{r['written']:>8}  {'yes' if r['composed'] else '-'}"
-                  + ("   REVIEW STALE" if r["stale"] else ""))
+                  + ("   REVIEW STALE" if r["stale"] else "")
+                  + ("   KNOBS STALE" if r.get("knobs_status") == "stale" else ""))
         outstanding = [r for r in rows if r["gaps"] and r["written"] < r["gaps"]]
         print()
         if outstanding:

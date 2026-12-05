@@ -196,7 +196,8 @@ def test_knobs_snapshot_records_identity_not_text():
     snap = _narrate_knobs_snapshot(_cfg_stub("/c/voice/_genre.md", genre))
 
     assert snap["narration_genre_file"] == "/c/voice/_genre.md"
-    assert snap["narration_genre_sha"] == "abc123abc123"
+    assert snap["narration_genre_sha256"] == "sha256:abc123abc123"
+    assert "narration_genre_sha" not in snap
     assert snap["narration_genre_lines"] == 61
     # The old key carried the whole document into every per-scene sidecar.
     assert "narration_genre" not in snap
@@ -210,7 +211,8 @@ def test_knobs_snapshot_omits_digest_when_the_file_is_gone():
     snap = _narrate_knobs_snapshot(_cfg_stub("/c/voice/_gone.md", genre))
 
     assert snap["narration_genre_file"] == "/c/voice/_gone.md"
-    assert "narration_genre_sha" not in snap  # nothing was read, so claim nothing
+    assert "narration_genre_sha256" not in snap  # nothing was read, so claim nothing
+    assert "narration_genre_sha" not in snap
 
 
 # ── #303: an empty relocated field is not a relocation ──────────────────────

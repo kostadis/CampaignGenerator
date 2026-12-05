@@ -2045,11 +2045,12 @@ def test_narrate_bundle_route_emits_structured_done_and_audits_written_files(
     assert '"status": "success"' in body
     assert '"requested_count": 2' in body
     assert '"written_count": 2' in body
+    # Per-scene .knobs.json is written solely by sd_narrate (#370), never by the router.
     for index in (1, 2):
         output = Path(cfg.paths.narration_dir) / (
             f"session_doc_scene_{index:02d}_{SCENE_SLUGS[index]}.md"
         )
-        assert output.with_name(output.stem + ".knobs.json").exists()
+        assert not output.with_name(output.stem + ".knobs.json").exists()
     activity = Path(cfg.session_dir) / ".cg" / "activity.jsonl"
     row = json.loads(activity.read_text(encoding="utf-8").splitlines()[-1])
     assert row["stage"] == "narrate"
@@ -2078,7 +2079,8 @@ def test_narrate_bundle_partial_updates_only_report_written_sidecars(
     assert '"written_count": 1' in body
     assert '"scene_name": "Scene Two"' in body
     one = Path(cfg.paths.narration_dir) / "session_doc_scene_01_scene_one.md"
-    assert one.with_name(one.stem + ".knobs.json").exists()
+    # The router records activity only; sd_narrate owns per-scene .knobs.json (#370).
+    assert not one.with_name(one.stem + ".knobs.json").exists()
     assert not old_two.with_name(old_two.stem + ".knobs.json").exists()
 
 
@@ -2097,7 +2099,10 @@ def test_narrate_bundle_write_failure_audits_files_written_before_failure(
     assert '"status": "failed"' in body
     assert '"written_count": 1' in body
     one = Path(cfg.paths.narration_dir) / "session_doc_scene_01_scene_one.md"
-    assert one.with_name(one.stem + ".knobs.json").exists()
+    assert not one.with_name(one.stem + ".knobs.json").exists()
+    activity = Path(cfg.session_dir) / ".cg" / "activity.jsonl"
+    row = json.loads(activity.read_text(encoding="utf-8").splitlines()[-1])
+    assert row["outputs"] == [str(one)]
 
 
 @pytest.mark.parametrize(

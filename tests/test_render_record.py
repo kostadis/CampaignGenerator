@@ -28,8 +28,12 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from server.routers.scene_editor import _write_knobs_sidecar  # noqa: E402
 from session_doc.narrate import GM_ATTRIBUTION_GAP  # noqa: E402
+from session_doc.render_record import (  # noqa: E402
+    digest_bytes,
+    read_render_record,
+    write_render_record,
+)
 from session_doc.sd_narrate import _digest, _write_render_record  # noqa: E402
 
 
@@ -113,43 +117,48 @@ def test_gap_off_records_the_mode_as_off_rather_than_omitting_it(tmp_path):
     assert _record(narration)["gap_marking"] is False
 
 
-# ── The split ───────────────────────────────────────────────────────────────
+# ── Single writer & content-addressed freshness (#370) ──────────────────────
 
-def test_the_server_merges_outcome_without_erasing_identity(tmp_path):
-    """The load-bearing assertion of research D8.
-
-    A replace would leave the sidecar describing a run whose prompt it can no
-    longer name — the record would survive and stop meaning anything, which is
-    worse than not having one.
-    """
+def test_render_record_binds_narration_sha256_timestamp_and_genre_lines(tmp_path):
     narration = tmp_path / "session_doc_scene_01_arrival.md"
-    narration.write_text("prose", encoding="utf-8")
+    narration.write_text("prose body\n", encoding="utf-8")
     _write_render_record(narration, args=_args(gap_marking=True),
-                         genre_text="Noir.", model="claude-fable-5-1",
-                         backend="anthropic")
-
-    _write_knobs_sidecar(narration, {"status": "success", "exchange_count": 1,
-                                     "written_count": 1})
+                         genre_text="Line 1\nLine 2\n", model="claude-fable-5-1",
+                         backend="anthropic", mode="bundle",
+                         bundle_meta={"status": "success", "exchange_count": 1, "written_count": 2})
     rec = _record(narration)
-    assert rec["status"] == "success"          # outcome merged in
-    assert rec["gap_marking"] is True          # identity survived
-    assert rec["gap_contract_sha256"] == _digest(GM_ATTRIBUTION_GAP)
-    assert rec["model"] == "claude-fable-5-1"
+    assert rec["mode"] == "bundle"
+    assert rec["status"] == "success"
+    assert rec["exchange_count"] == 1
+    assert rec["written_count"] == 2
+    assert rec["narration_genre_lines"] == 2
+    assert rec["narration_genre_sha256"] == _digest("Line 1\nLine 2\n")
+    assert "narration_genre_sha" not in rec
+    assert rec["narration_sha256"] == digest_bytes(b"prose body\n")
+    assert isinstance(rec["rendered_at"], str) and "T" in rec["rendered_at"]
+    status = read_render_record(narration)
+    assert status.status == "fresh" and status.record == rec
 
 
-def test_the_server_still_writes_a_record_when_the_cli_left_none(tmp_path):
-    """An older `sd_narrate`, or a render that failed before writing one. The
-    outcome is still worth keeping, and the merge must not require a file it
-    may not find."""
+def test_modified_narration_marks_sidecar_stale_and_untrusted(tmp_path):
+    from server.routers.scene_editor import _read_knobs_sidecar
+
     narration = tmp_path / "session_doc_scene_01_arrival.md"
-    narration.write_text("prose", encoding="utf-8")
-    _write_knobs_sidecar(narration, {"status": "audit_failure"})
-    assert _record(narration)["status"] == "audit_failure"
+    narration.write_text("first render\n", encoding="utf-8")
+    _write_render_record(narration, args=_args(gap_marking=True),
+                         genre_text="Noir.", model="m", backend="anthropic")
+    assert read_render_record(narration).status == "fresh"
+
+    narration.write_text("rewritten render\n", encoding="utf-8")
+    status = read_render_record(narration)
+    assert status.status == "stale"
+    assert status.record is None
+    assert _read_knobs_sidecar(narration) is None
 
 
-def test_a_pre_feature_sidecar_still_reads(tmp_path):
-    """T030 — the Review screen's `applied_knobs` must tolerate a record
-    written before this feature, which carries none of the new keys."""
+def test_a_pre_feature_sidecar_reads_as_legacy(tmp_path):
+    """T030 / #370 — a pre-#370 record lacking `narration_sha256` still reads,
+    explicitly classified as `legacy` rather than certified `fresh`."""
     from server.routers.scene_editor import _read_knobs_sidecar
 
     narration = tmp_path / "session_doc_scene_01_arrival.md"
@@ -160,10 +169,34 @@ def test_a_pre_feature_sidecar_still_reads(tmp_path):
         "reflections": False, "backend": "anthropic",
     }) + "\n", encoding="utf-8")
 
+    status = read_render_record(narration)
+    assert status.status == "legacy"
     knobs = _read_knobs_sidecar(narration)
     assert knobs is not None
     assert knobs.get("gap_marking") is None      # absent, not a crash
     assert knobs["backend"] == "anthropic"
+
+
+def test_failed_sidecar_write_unlinks_stale_sidecar(tmp_path, monkeypatch):
+    narration = tmp_path / "session_doc_scene_01_arrival.md"
+    narration.write_text("new prose", encoding="utf-8")
+    sidecar = narration.with_name(narration.stem + ".knobs.json")
+    sidecar.write_text('{"model": "stale-old"}\n', encoding="utf-8")
+
+    import session_doc.render_record as rr
+
+    def _boom(*_a, **_kw):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(rr, "atomic_write_text", _boom)
+    write_render_record(narration, args=_args(), genre_text="Noir.", model="m", backend="x")
+    assert not sidecar.exists()
+
+
+def test_scene_editor_has_no_sidecar_writer():
+    import server.routers.scene_editor as se
+
+    assert not hasattr(se, "_write_knobs_sidecar")
 
 
 def test_an_unwritable_location_does_not_fail_the_render(tmp_path):
@@ -172,4 +205,3 @@ def test_an_unwritable_location_does_not_fail_the_render(tmp_path):
     missing = tmp_path / "no-such-dir" / "session_doc_scene_01_arrival.md"
     _write_render_record(missing, args=_args(), genre_text=None,
                          model="m", backend="x")   # must not raise
-    _write_knobs_sidecar(missing, {"status": "success"})  # must not raise
