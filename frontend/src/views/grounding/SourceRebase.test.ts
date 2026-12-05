@@ -146,6 +146,41 @@ describe('SourceRebase', () => {
     expect(w.get('[data-testid=src-3-reject-hint]').text()).toContain('2 baseline citation(s)')
   })
 
+  it('disables reject when baseline_citations_count is null (stale baseline) and resets stale selections on reload', async () => {
+    let phase = 0
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET'
+      let payload: any = { ok: true }
+      if (url.includes('/rebase/inspect')) payload = INSPECT
+      else if (url.endsWith('/rebase') && method === 'POST') payload = { ok: true, data: { plan_id: 'r1' } }
+      else if (url.endsWith('/rebase/r1')) {
+        payload = phase === 0 ? SHOW : {
+          ...SHOW,
+          data: {
+            ...SHOW.data,
+            sources: [{ chapter: 3, path: 'docs/summaries/003-a.md', diff: '-old\n+new', baseline_citations_count: null }],
+          },
+        }
+      }
+      payload = { code: 'OK', message: 'Completed', data: {}, ...payload }
+      return { ok: true, status: 200, json: async () => payload, text: async () => JSON.stringify(payload) } as Response
+    }))
+    const w = mount(SourceRebase, { global: { stubs: { 'router-link': true } } })
+    await w.get('[data-testid=inspect]').trigger('click')
+    await flushPromises()
+    await w.findAll('[data-testid=stale-source]')[0].setValue(true)
+    await w.get('[data-testid=prepare]').trigger('click')
+    await flushPromises()
+    await w.get('[data-testid=src-3-reject]').setValue(true)
+    expect((w.get('[data-testid=src-3-reject]').element as HTMLInputElement).checked).toBe(true)
+    phase = 1
+    await w.get('[data-testid=rebase-plan]').trigger('change')
+    await flushPromises()
+    expect(w.get('[data-testid=src-3-reject]').attributes('disabled')).toBeDefined()
+    expect((w.get('[data-testid=src-3-reject]').element as HTMLInputElement).checked).toBe(false)
+    expect(w.get('[data-testid=src-3-reject-hint]').text()).toContain('unreadable/stale')
+  })
+
   it('deep-links publish and rebind steps to the incremental update page with ?plan=', async () => {
     const calls = stub()
     void calls

@@ -25,7 +25,7 @@ interface AffectedLine {
 }
 interface SourceDiff {
   chapter: number; path: string; diff?: string; old_bytes_provider?: string
-  baseline_citations_count?: number
+  baseline_citations_count?: number | null
 }
 interface Show {
   rebase_id?: string; plan_id: string; sources: SourceDiff[]; affected_lines: AffectedLine[]
@@ -100,8 +100,21 @@ async function prepare() {
 }
 
 async function loadShow() {
+  sourceDecisions.value = {}
+  memberDecisions.value = {}
   if (!rebasePlan.value.trim()) { show.value = null; return }
   show.value = await readDelta<Show>(planPath())
+}
+
+function rejectDisabled(s: SourceDiff): boolean {
+  return s.baseline_citations_count === null || (s.baseline_citations_count ?? 0) > 0
+}
+
+function rejectHint(s: SourceDiff): string {
+  if (s.baseline_citations_count === null) {
+    return 'reject unavailable (baseline unreadable/stale; re-prepare the rebase)'
+  }
+  return `reject unavailable (${s.baseline_citations_count} baseline citation(s); use adopt-with-repairs with hold, or revert on disk)`
 }
 
 async function reload() { await guard(loadShow) }
@@ -255,21 +268,19 @@ async function rebind() {
         <label
           v-for="d in SOURCE_DECISIONS"
           :key="d"
-          :title="d === 'reject' && (s.baseline_citations_count ?? 0) > 0
-            ? `Unavailable: ${s.baseline_citations_count} baseline citation(s) reference this chapter. Use adopt-with-repairs (with hold) or revert the summary on disk.`
-            : undefined"
+          :title="d === 'reject' && rejectDisabled(s) ? rejectHint(s) : undefined"
         >
           <input
             v-model="sourceDecisions[String(s.chapter)]"
             type="radio"
             :name="`src-${s.chapter}`"
             :value="d"
-            :disabled="d === 'reject' && (s.baseline_citations_count ?? 0) > 0"
+            :disabled="d === 'reject' && rejectDisabled(s)"
             :data-testid="`src-${s.chapter}-${d}`"
           /> {{ d }}
         </label>
-        <small v-if="(s.baseline_citations_count ?? 0) > 0" class="hint" :data-testid="`src-${s.chapter}-reject-hint`">
-          reject unavailable ({{ s.baseline_citations_count }} baseline citation(s); use adopt-with-repairs with hold, or revert on disk)
+        <small v-if="rejectDisabled(s)" class="hint" :data-testid="`src-${s.chapter}-reject-hint`">
+          {{ rejectHint(s) }}
         </small>
       </div>
       <div v-for="m in show?.unknown_members ?? []" :key="m.member" class="row" data-testid="member-decision">

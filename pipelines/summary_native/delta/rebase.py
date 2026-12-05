@@ -572,14 +572,21 @@ def _describe(lines: list[AffectedLine]) -> str:
     return "; ".join(f"{l.line_id} ({l.document} line {l.line_no}, {l.citation}, {l.reason})" for l in lines)
 
 
-def _baseline_citations(state: RebaseState, chapters: set[int]) -> dict[int, list[tuple[str, int, str]]]:
+_CITE_BRACKET_RE = re.compile(r"\[ch\s+\d+\s*/[^\]]*\]", re.IGNORECASE)
+_CITE_PART_RE = re.compile(r"ch\s+(\d+)\s*/\s*([^;\]]+)", re.IGNORECASE)
+
+
+def _baseline_citations(
+    state: RebaseState, chapters: set[int], *, strict: bool = True,
+) -> dict[int, list[tuple[str, int, str]]]:
     """``chapter -> [(doc_or_member, line_no, citation)]`` across every file claims selection reads.
 
     Covers the four bound baseline documents (``baseline_docs(state)``) plus the bound generation's
     ``canon_events_timeline.md`` and ``reference/**`` members (the exact files
-    ``claims.selection._discovered_rows`` scans for citations).
+    ``claims.selection._discovered_rows`` scans for citations), splitting semicolon-delimited
+    multi-citation brackets (``[ch AAA / ...; ch BBB / ...]``). When ``strict=True``, an unreadable
+    manifest or member file refuses with ``REBASE_STALE`` instead of failing open.
     """
-    from pipelines.summary_native.claims.selection import _CITATION
     from pipelines.summary_native.promotion.errors import PromotionError
 
     hits: dict[int, list[tuple[str, int, str]]] = {ch: [] for ch in chapters}
@@ -588,10 +595,11 @@ def _baseline_citations(state: RebaseState, chapters: set[int]) -> dict[int, lis
 
     def _scan(label: str, data: bytes) -> None:
         for line_no, raw in enumerate(data.decode("utf-8", "replace").splitlines(), start=1):
-            for m in _CITATION.finditer(raw):
-                ch = int(m.group(1))
-                if ch in hits:
-                    hits[ch].append((label, line_no, m.group(0)))
+            for bracket in _CITE_BRACKET_RE.finditer(raw):
+                for m in _CITE_PART_RE.finditer(bracket.group(0)):
+                    ch = int(m.group(1))
+                    if ch in hits:
+                        hits[ch].append((label, line_no, f"[ch {ch:03d} / {m.group(2).strip()}]"))
 
     for name, data in sorted(baseline_docs(state).items()):
         _scan(name, data)
@@ -599,18 +607,29 @@ def _baseline_citations(state: RebaseState, chapters: set[int]) -> dict[int, lis
     if generation_id:
         try:
             manifest = baseline_mod._read_manifest(state.root, generation_id)
-        except (DeltaRefusal, PromotionError, OSError, ValueError):
-            manifest = None
-        if manifest is not None:
-            published = state.root / manifest.published_path
-            for item in sorted(manifest.members, key=lambda m: m.path):
-                if item.path != baseline_mod.TIMELINE_NAME and not item.path.startswith("reference/"):
-                    continue
-                try:
-                    data = (published / item.path).read_bytes()
-                except OSError:
-                    continue
-                _scan(item.path, data)
+        except (DeltaRefusal, PromotionError, OSError, ValueError) as exc:
+            if strict:
+                raise _refuse(
+                    "REBASE_STALE",
+                    f"the bound baseline manifest {generation_id} cannot be read ({exc})",
+                    EXIT_STALE,
+                ) from exc
+            raise DeltaRefusal(str(exc), EXIT_STALE) from exc
+        published = state.root / manifest.published_path
+        for item in sorted(manifest.members, key=lambda m: m.path):
+            if item.path != baseline_mod.TIMELINE_NAME and not item.path.startswith("reference/"):
+                continue
+            try:
+                data = (published / item.path).read_bytes()
+            except OSError as exc:
+                if strict:
+                    raise _refuse(
+                        "REBASE_STALE",
+                        f"bound baseline member {item.path} cannot be read ({exc})",
+                        EXIT_STALE,
+                    ) from exc
+                raise DeltaRefusal(str(exc), EXIT_STALE) from exc
+            _scan(item.path, data)
     return hits
 
 
@@ -649,9 +668,8 @@ def check_rulings(state: RebaseState, sources: Mapping[int, str], ruled_members:
                 "Use adopt-with-repairs (with `hold` for lines you are not ready to rewrite), or revert the "
                 "summary file on disk to its pinned bytes before rebasing.")
     line_state = _line_states(state)
-    # A repair or hold on a line whose every corrected chapter is REJECTED would be applied to a generation that
-    # keeps the old pin for that chapter, with a marker naming a correction it does not adopt.  It is refused,
-    # never silently dropped: the GM rejects (withdraws) that repair or adopts the chapter (research R5).
+    # Defense-in-depth against synthetic impact.json records (normally unreachable because
+    # baseline-cited rejected chapters already fail REBASE_REJECTED_CITED_CHAPTER above).
     orphaned = sorted(lid for lid, chs in _line_chapters(state, origin="baseline").items()
                       if chs <= rejected and line_state[lid]["state"] in ("approved", "held"))
     if orphaned:
@@ -840,9 +858,10 @@ def show(root: Path | str, plan_id: str) -> dict:
     stale = stale_reasons(state)
     line_state = _line_states(state)
     try:
-        cited_by_ch = _baseline_citations(state, set(state.chapters))
+        cited_by_ch: dict[int, list[tuple[str, int, str]]] | None = _baseline_citations(
+            state, set(state.chapters), strict=False)
     except DeltaRefusal:
-        cited_by_ch = {ch: [] for ch in state.chapters}
+        cited_by_ch = None
     latest = load_decisions(state)
     member_rulings = (latest or {}).get("unknown_members", {})
     data = {
@@ -850,7 +869,9 @@ def show(root: Path | str, plan_id: str) -> dict:
         "stale": stale,
         "sources": [{"chapter": s.chapter, "path": s.path, "old_sha256": s.old_sha256, "new_sha256": s.new_sha256,
                      "old_bytes_provider": state.snapshot(s.chapter, "old").provider,
-                     "baseline_citations_count": len(cited_by_ch.get(s.chapter, ())),
+                     "baseline_citations_count": (
+                         len(cited_by_ch.get(s.chapter, ())) if cited_by_ch is not None else None
+                     ),
                      "entries": [e.model_dump(mode="json") for e in s.entries if e.status != "unchanged"],
                      "unchanged_entries": [e.entry for e in s.entries if e.status == "unchanged"],
                      "diff": _unified(state, s.chapter)} for s in state.impact.sources],
@@ -874,8 +895,13 @@ def render_review(data: dict) -> str:
     if data["stale"]:
         out += ["## STALE", ""] + [f"- {s}" for s in data["stale"]] + [""]
     for s in data["sources"]:
-        cited_n = s.get("baseline_citations_count", 0)
-        cite_note = f" Baseline citations: {cited_n}" + (" (`reject` unavailable)." if cited_n else ".")
+        cited_n = s.get("baseline_citations_count")
+        if cited_n is None:
+            cite_note = " Baseline citations: unknown (baseline unreadable; `reject` unavailable)."
+        elif cited_n:
+            cite_note = f" Baseline citations: {cited_n} (`reject` unavailable)."
+        else:
+            cite_note = " Baseline citations: 0."
         out += [f"## Chapter {s['chapter']:03d}: `{s['path']}`", "",
                 f"Old bytes from: {s['old_bytes_provider']}. Changed entries: "
                 + (", ".join(f"{e['entry']} ({e['status']})" for e in s["entries"]) or "none") + "." + cite_note, "",

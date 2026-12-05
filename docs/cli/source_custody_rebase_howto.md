@@ -230,7 +230,8 @@ candidate that still carries the old wording is found by the next `grounding che
 | `REBASE_NOTHING_TO_REBASE` (2) | The source matches its pin, or is not pinned by the active generation. | Drop it from `--source`. |
 | `REBASE_UNKNOWN_LINE` (1) | `--line` is not an affected baseline line of this rebase (or belongs to a pending plan's candidate). | Take line ids from `rebase show`. |
 | `REBASE_UNKNOWN_ENTRY` (2) | `--hold-entry` names an entry no affected line cites. | Use one of the entries it lists. |
-| `REBASE_SEMANTIC_CHANGE` (1) | `adopt-unaffected` requested with affected lines or annotations; they are listed. | `adopt-with-repairs` (repair or hold each) or `reject`. |
+| `REBASE_SEMANTIC_CHANGE` (1) | `adopt-unaffected` requested with affected lines or annotations; they are listed. | `adopt-with-repairs` (repair or hold each), or revert the summary file on disk. |
+| `REBASE_REJECTED_CITED_CHAPTER` (1) | `reject` requested for a chapter still cited by a bound baseline document, timeline, or `reference/**` member. | Use `adopt-with-repairs` (with `hold` where needed), or revert the summary file on disk to its pinned bytes. |
 | `REBASE_UNRULED_IMPACT` (1) | An affected line has no approved repair or hold, an unknown member is unruled, decisions are missing/stale/incomplete, or every chapter is rejected. | Rule what it lists; re-run `decide`. |
 | `REBASE_STALE` (3) | Current bytes, baseline, impact, edits, decisions or preview changed since bound. Names the input. | Re-run the step; or `prepare` again. |
 | `REBIND_NOT_CHILD` (1) | `--baseline` is not active, or its parent is not the plan's baseline. | Use the active generation produced by this rebase. |
