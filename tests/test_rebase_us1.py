@@ -177,14 +177,21 @@ def test_decisions_are_refused_until_every_affected_line_is_ruled(fx, capsys, mo
         return run(capsys, fx.root, *argv, expect=expect)
 
     # SC-002: a semantic change cannot be adopted by hash alone
-    err = decide("5=adopt-unaffected", "2=adopt-with-repairs", "3=reject", "4=adopt-with-repairs", expect=1)
+    err = decide("5=adopt-unaffected", "2=adopt-with-repairs", "3=adopt-with-repairs", "4=adopt-with-repairs", expect=1)
     assert err["code"] == "REBASE_SEMANTIC_CHANGE" and "world_state#" in err["message"]
     # a missing reviewer is a usage error
     assert decide("5=adopt-with-repairs", reviewer=None, expect=2)["code"] == "USAGE"
     # a reject needs a reason
     assert decide("3=reject", reason=None, expect=2)["ok"] is False
+    # #613: rejecting a chapter cited by the bound baseline is refused early at decide
+    rejected_cited = decide("2=adopt-with-repairs", "3=reject", "4=adopt-with-repairs", "5=adopt-with-repairs", expect=1)
+    assert rejected_cited["code"] == "REBASE_REJECTED_CITED_CHAPTER"
+    assert "ch 3" in rejected_cited["message"] and "adopt-with-repairs" in rejected_cited["message"]
+    assert "revert" in rejected_cited["message"]
+    # show surfaces baseline_citations_count per source
+    assert all(s["baseline_citations_count"] > 0 for s in review["sources"])
     # affected lines without a repair or hold
-    plan_sources = ["2=adopt-with-repairs", "3=reject", "4=adopt-with-repairs", "5=adopt-with-repairs"]
+    plan_sources = ["2=adopt-with-repairs", "3=adopt-with-repairs", "4=adopt-with-repairs", "5=adopt-with-repairs"]
     assert decide(*plan_sources, expect=1)["code"] == "REBASE_UNRULED_IMPACT"
     # --- repairs: GM-authored drafts through the grounding edit model
     first = {c: affected(review, c) for c in (2, 4, 5)}
@@ -207,7 +214,9 @@ def test_decisions_are_refused_until_every_affected_line_is_ruled(fx, capsys, mo
     assert "duplicate target" in dup["message"]
     # earlier approvals survived adding a later repair; p5b is still only a draft
     assert decide(*plan_sources, expect=1)["code"] == "REBASE_UNRULED_IMPACT"
-    # the hold: the line stays byte-identical and one marker line follows it
+    # hold ch 3's planning entry and p5b: the line stays byte-identical and one marker line follows it
+    run(capsys, fx.root, "rebase", "repair", "--plan", plan_id, "--hold-entry", "3/003.01",
+        "--reason", "defer planning edits", "--reviewer", "gm-test")
     run(capsys, fx.root, "grounding", "decide", p5b["proposal_id"], "--plan", plan_id, "--decision", "hold",
         "--reviewer", "gm-test")
     docs = rebase.baseline_docs(rebase.load_state(fx.root, plan_id))
@@ -225,7 +234,7 @@ def test_decisions_are_refused_until_every_affected_line_is_ruled(fx, capsys, mo
     assert done["bound"]["impact_sha256"] == out["impact"]["impact_sha256"]
     assert done["bound"]["snapshots_sha256"] == out["records"]["snapshots_sha256"]
     assert done["bound"]["baseline_ref"] == out["baseline_ref"]
-    assert done["sources"]["3"]["decision"] == "reject" and done["sources"]["3"]["reason"]
+    assert done["sources"]["3"]["decision"] == "adopt-with-repairs"
     assert set(done["unknown_members"]) == {m["member"] for m in review["unknown_members"]}
     assert decide(*plan_sources)["data"]["written"] is False
     files = sorted(p.name for p in (fx.root / out["records"]["directory"]).glob("decisions-r*.json"))

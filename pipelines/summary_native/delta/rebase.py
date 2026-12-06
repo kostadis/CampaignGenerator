@@ -572,11 +572,73 @@ def _describe(lines: list[AffectedLine]) -> str:
     return "; ".join(f"{l.line_id} ({l.document} line {l.line_no}, {l.citation}, {l.reason})" for l in lines)
 
 
+_CITE_BRACKET_RE = re.compile(r"\[ch\s+\d+\s*/[^\]]*\]", re.IGNORECASE)
+_CITE_PART_RE = re.compile(r"ch\s+(\d+)\s*/\s*([^;\]]+)", re.IGNORECASE)
+
+
+def _baseline_citations(
+    state: RebaseState, chapters: set[int], *, strict: bool = True,
+) -> dict[int, list[tuple[str, int, str]]]:
+    """``chapter -> [(doc_or_member, line_no, citation)]`` across every file claims selection reads.
+
+    Covers the four bound baseline documents (``baseline_docs(state)``) plus the bound generation's
+    ``canon_events_timeline.md`` and ``reference/**`` members (the exact files
+    ``claims.selection._discovered_rows`` scans for citations), splitting semicolon-delimited
+    multi-citation brackets (``[ch AAA / ...; ch BBB / ...]``). When ``strict=True``, an unreadable
+    manifest or member file refuses with ``REBASE_STALE`` instead of failing open.
+    """
+    from pipelines.summary_native.promotion.errors import PromotionError
+
+    hits: dict[int, list[tuple[str, int, str]]] = {ch: [] for ch in chapters}
+    if not chapters:
+        return hits
+
+    def _scan(label: str, data: bytes) -> None:
+        for line_no, raw in enumerate(data.decode("utf-8", "replace").splitlines(), start=1):
+            for bracket in _CITE_BRACKET_RE.finditer(raw):
+                for m in _CITE_PART_RE.finditer(bracket.group(0)):
+                    ch = int(m.group(1))
+                    if ch in hits:
+                        hits[ch].append((label, line_no, f"[ch {ch:03d} / {m.group(2).strip()}]"))
+
+    for name, data in sorted(baseline_docs(state).items()):
+        _scan(name, data)
+    generation_id, _, _ = (state.plan.grounding_baseline_ref or "").partition("@")
+    if generation_id:
+        try:
+            manifest = baseline_mod._read_manifest(state.root, generation_id)
+        except (DeltaRefusal, PromotionError, OSError, ValueError) as exc:
+            if strict:
+                raise _refuse(
+                    "REBASE_STALE",
+                    f"the bound baseline manifest {generation_id} cannot be read ({exc})",
+                    EXIT_STALE,
+                ) from exc
+            raise DeltaRefusal(str(exc), EXIT_STALE) from exc
+        published = state.root / manifest.published_path
+        for item in sorted(manifest.members, key=lambda m: m.path):
+            if item.path != baseline_mod.TIMELINE_NAME and not item.path.startswith("reference/"):
+                continue
+            try:
+                data = (published / item.path).read_bytes()
+            except OSError as exc:
+                if strict:
+                    raise _refuse(
+                        "REBASE_STALE",
+                        f"bound baseline member {item.path} cannot be read ({exc})",
+                        EXIT_STALE,
+                    ) from exc
+                raise DeltaRefusal(str(exc), EXIT_STALE) from exc
+            _scan(item.path, data)
+    return hits
+
+
 def check_rulings(state: RebaseState, sources: Mapping[int, str], ruled_members: set[str]) -> None:
     """The FR-009 gate, shared by ``decide`` and the candidate build.
 
-    A semantic change cannot be adopted by hash replacement alone, ``adopt-with-repairs`` needs an approved repair
-    or an explicit hold for every affected baseline line, and every unknown-impact member needs a ruling.
+    A semantic change cannot be adopted by hash replacement alone, ``reject`` is only allowed for chapters
+    uncited by the bound baseline (#613), ``adopt-with-repairs`` needs an approved repair or an explicit
+    hold for every affected baseline line, and every unknown-impact member needs a ruling.
     """
     for ch, d in sorted(sources.items()):
         if d == "adopt-unaffected":
@@ -587,12 +649,27 @@ def check_rulings(state: RebaseState, sources: Mapping[int, str], ruled_members:
                     f"chapter {ch} changed in a way its citing lines depend on, so it cannot be adopted unaffected. "
                     f"Affected lines: {_describe(lines) or 'none'}. Affected annotations: "
                     f"{', '.join(a.annotation_id for a in notes) or 'none'}. Use adopt-with-repairs (with a repair "
-                    "or hold for each line) or reject.")
-    line_state = _line_states(state)
-    # A repair or hold on a line whose every corrected chapter is REJECTED would be applied to a generation that
-    # keeps the old pin for that chapter, with a marker naming a correction it does not adopt.  It is refused,
-    # never silently dropped: the GM rejects (withdraws) that repair or adopts the chapter (research R5).
+                    "or hold for each line), or revert the summary file on disk to its pinned bytes.")
     rejected = {ch for ch, d in sources.items() if d == "reject"}
+    if rejected:
+        cited = _baseline_citations(state, rejected)
+        blocked: list[str] = []
+        for ch in sorted(rejected):
+            refs = cited.get(ch) or []
+            if refs:
+                sample = ", ".join(f"{doc}:{ln} {c}" for doc, ln, c in refs[:5])
+                suffix = " ..." if len(refs) > 5 else ""
+                blocked.append(f"ch {ch}: {len(refs)} citation(s) (e.g. {sample}{suffix})")
+        if blocked:
+            raise _refuse(
+                "REBASE_REJECTED_CITED_CHAPTER",
+                f"cannot reject chapter(s) still cited by the bound baseline ({'; '.join(blocked)}): "
+                "claims selection hashes live summary files on disk, so rejecting a cited chapter cannot publish. "
+                "Use adopt-with-repairs (with `hold` for lines you are not ready to rewrite), or revert the "
+                "summary file on disk to its pinned bytes before rebasing.")
+    line_state = _line_states(state)
+    # Defense-in-depth against synthetic impact.json records (normally unreachable because
+    # baseline-cited rejected chapters already fail REBASE_REJECTED_CITED_CHAPTER above).
     orphaned = sorted(lid for lid, chs in _line_chapters(state, origin="baseline").items()
                       if chs <= rejected and line_state[lid]["state"] in ("approved", "held"))
     if orphaned:
@@ -749,33 +826,16 @@ def build_candidate(root: Path | str, plan: DeltaPlan, docs: Mapping[str, bytes]
 
 
 def rejected_custody_resolver(state: RebaseState, resolver, kept: set[int]):
-    """Wrap a baseline custody resolver so a REJECTED chapter is resolved against its retained OLD snapshot.
+    """Wrap a baseline custody resolver so a REJECTED chapter never resolves as valid custody (#613).
 
-    The new generation keeps the old pin for a rejected chapter, so an inherited citation into it is judged
-    against the bytes that pin names (a scene id the correction removed still exists there), not against the
-    corrected file on disk.  Every other chapter is answered by ``resolver`` unchanged."""
-    from pipelines.summary_native import notes
-    from pipelines.summary_native.promotion.models import ContentIdentity
-
-    cache: dict[int, tuple[ContentIdentity, set[str]] | None] = {}
-
+    Because ``reject`` is only allowed for chapters uncited by the bound baseline, a candidate that
+    introduces a citation into a rejected chapter cannot pass ``claims select`` (the file on disk holds
+    the corrected bytes, not the retained old pin).  Returning ``None`` blocks it at ``grounding check``
+    with ``CITATION_CUSTODY``.  Every other chapter is answered by ``resolver`` unchanged."""
     def resolve(chapter: int, entry: str):
         if chapter not in state.chapters or chapter in kept:
             return resolver(chapter, entry)
-        if chapter not in cache:
-            snap = state.snapshot(chapter, "old")
-            data = custody_store.get(state.root, snap.sha256)
-            if data is None:
-                cache[chapter] = None
-            else:
-                targets = notes.chapter_targets_of(data.decode("utf-8", "replace"), chapter)
-                cache[chapter] = (ContentIdentity(path=snap.path, sha256=snap.sha256, size=len(data)), targets)
-        cached = cache[chapter]
-        if cached is None:
-            return None
-        identity, targets = cached
-        target = notes.normalize_target(entry)
-        return identity if target and target in targets else None
+        return None
 
     return resolve
 
@@ -797,6 +857,11 @@ def show(root: Path | str, plan_id: str) -> dict:
     state = load_state(root, plan_id)
     stale = stale_reasons(state)
     line_state = _line_states(state)
+    try:
+        cited_by_ch: dict[int, list[tuple[str, int, str]]] | None = _baseline_citations(
+            state, set(state.chapters), strict=False)
+    except DeltaRefusal:
+        cited_by_ch = None
     latest = load_decisions(state)
     member_rulings = (latest or {}).get("unknown_members", {})
     data = {
@@ -804,6 +869,9 @@ def show(root: Path | str, plan_id: str) -> dict:
         "stale": stale,
         "sources": [{"chapter": s.chapter, "path": s.path, "old_sha256": s.old_sha256, "new_sha256": s.new_sha256,
                      "old_bytes_provider": state.snapshot(s.chapter, "old").provider,
+                     "baseline_citations_count": (
+                         len(cited_by_ch.get(s.chapter, ())) if cited_by_ch is not None else None
+                     ),
                      "entries": [e.model_dump(mode="json") for e in s.entries if e.status != "unchanged"],
                      "unchanged_entries": [e.entry for e in s.entries if e.status == "unchanged"],
                      "diff": _unified(state, s.chapter)} for s in state.impact.sources],
@@ -827,9 +895,16 @@ def render_review(data: dict) -> str:
     if data["stale"]:
         out += ["## STALE", ""] + [f"- {s}" for s in data["stale"]] + [""]
     for s in data["sources"]:
+        cited_n = s.get("baseline_citations_count")
+        if cited_n is None:
+            cite_note = " Baseline citations: unknown (baseline unreadable; `reject` unavailable)."
+        elif cited_n:
+            cite_note = f" Baseline citations: {cited_n} (`reject` unavailable)."
+        else:
+            cite_note = " Baseline citations: 0."
         out += [f"## Chapter {s['chapter']:03d}: `{s['path']}`", "",
                 f"Old bytes from: {s['old_bytes_provider']}. Changed entries: "
-                + (", ".join(f"{e['entry']} ({e['status']})" for e in s["entries"]) or "none") + ".", "",
+                + (", ".join(f"{e['entry']} ({e['status']})" for e in s["entries"]) or "none") + "." + cite_note, "",
                 "```diff", s["diff"].rstrip("\n"), "```", ""]
     out += ["## Affected lines", ""]
     out += [f"- `{l['line_id']}` {l['document']} line {l['line_no']} {l['citation']} "
