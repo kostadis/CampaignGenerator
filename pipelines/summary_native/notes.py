@@ -261,7 +261,7 @@ MISSING_PARTY_SUBJECT = "missing-party-subject"
 LEVEL_NOT_IN_CITED_TEXT = "level-not-in-cited-text"
 MALFORMED_LEVEL_ROW = "malformed-level-row"
 UNSUPPORTED_CLAIM = "unsupported-claim"
-SUPPORT_REVISION = 2
+SUPPORT_REVISION = 3
 _MISSING_SUPPORT = "missing support attachment"
 _INVALID_SUPPORT = "invalid support attachment"
 
@@ -600,9 +600,34 @@ def _support_problem(assertion: str, target: str, detail: str) -> str:
     return f"{UNSUPPORTED_CLAIM} {target} — {assertion}: {detail}"
 
 
+_SCENE_TARGET_RE = re.compile(r"^\d{3}\.(\d{2})$")
+
+
+def _target_order(chapter: int, target: str) -> tuple[int, int, int]:
+    match = _SCENE_TARGET_RE.fullmatch(target)
+    if match:
+        return (chapter, 0, int(match.group(1)))
+    if target == "end":
+        return (chapter, 2, 0)
+    return (chapter, 1, 0)
+
+
+def _chronological_targets(
+    targets: dict[tuple[int, str], list[str]],
+) -> list[tuple[tuple[int, int, int], str, str]]:
+    ordered = [
+        (_target_order(chapter, target), f"[ch {chapter:03d} / {target}]", contexts[0])
+        for (chapter, target), contexts in targets.items()
+        if len(contexts) == 1 and (_SCENE_TARGET_RE.fullmatch(target) or target == "end")
+    ]
+    ordered.sort(key=lambda row: row[0])
+    return ordered
+
+
 def _check_support(
     note: Note, lines: Sequence[str | None], targets: dict[tuple[int, str], list[str]],
     aliases: dict[str, str] | None,
+    chronological: Sequence[tuple[tuple[int, int, int], str, str]] = (),
 ) -> tuple[tuple[SupportRef, ...], str | None]:
     citation = cites(note.text)
     cited = {(chapter, target) for _, chapter, target in citation}
@@ -656,8 +681,20 @@ def _check_support(
                                 for name in names) for ref in refs) else claim_support.SupportIssue(
                                 prose, default_target, "the excerpt does not mention this NPC")
     else:
+        later_contexts = None
+        if note.kind == "status_row" and chronological:
+            later_contexts = {
+                f"[ch {ref.chapter:03d} / {ref.target}]": [
+                    (later_anchor, later_ctx)
+                    for later_order, later_anchor, later_ctx in chronological
+                    if later_order > _target_order(ref.chapter, ref.target)
+                ]
+                for ref in refs
+            }
+        closure_tag = note.tag if note.kind == "thread" and note.tag in {"RESOLVED", "ABANDONED"} else None
         issue = claim_support.check_claim_support(
             prose, evidence, aliases=aliases, current_state=note.kind == "status_row",
+            later_contexts=later_contexts, closure_tag=closure_tag,
         )
     if issue is not None:
         return (), _support_problem(issue.assertion, issue.target or default_target, issue.detail)
@@ -697,6 +734,7 @@ def check_chunk(
                 contexts = targets.setdefault((chapter.number, target), [])
                 if context not in contexts:
                     contexts.append(context)
+    chronological = _chronological_targets(targets)
     hay = npc_chunked.chunk_text(chunk)
     secs = _note_sections(raw)
     res = CheckedChunk(label, support_revision=SUPPORT_REVISION if require_support else None)
@@ -791,7 +829,7 @@ def check_chunk(
             else:
                 note = Note(kind, text, fc, label)
             if require_support:
-                support, why = _check_support(note, attachments.get(b.line, ()), targets, aliases)
+                support, why = _check_support(note, attachments.get(b.line, ()), targets, aliases, chronological)
                 if why:
                     drop(why)
                     continue

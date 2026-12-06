@@ -500,6 +500,268 @@ def _referent(text: str, token: Token) -> str:
     return word
 
 
+_COUNT_CLAUSE_SPLIT_RE = re.compile(
+    r";|\s[—–]\s|,?\s+(?:but|while|whereas|though|although)\s+|,\s*however\b|,\s*yet\s+",
+    re.IGNORECASE,
+)
+_COUNT_LEADING_SUBORD_RE = re.compile(r"^\s*(?:although|though|while|whereas)\b", re.IGNORECASE)
+_COUNT_AND_SPLIT_RE = re.compile(r",?\s+and\s+")
+_COUNT_AND_RIGHT_RE = re.compile(
+    r"^(?:(?:(?:The|A|An)\s+)?[A-Z][\w'’-]*(?:\s+[A-Z][\w'’-]*)*|(?:he|she|they|it))\s+(?P<after>[a-z][\w'’-]*)"
+)
+_COUNT_COMMA_AND_NP_RE = re.compile(r"^(?:a|an|the)\s+[a-z]", re.IGNORECASE)
+_COUNT_NAME_CONNECTORS = frozenset({"and", "or", "of", "the", "de", "la", "van", "von", "da", "del", "al", "nor"})
+_COUNT_PHRASE_CONNECTORS = frozenset({"of", "the", "de", "la", "van", "von", "da", "del", "al"})
+_COUNT_NEGATION_PREFIX_RE = re.compile(
+    r"\b(?:never|not|no|none|nobody|neither|nor|without|cannot|can['’]t|won['’]t|wouldn['’]t|couldn['’]t|"
+    r"shouldn['’]t|didn['’]t|doesn['’]t|don['’]t|isn['’]t|aren['’]t|wasn['’]t|weren['’]t|hasn['’]t|"
+    r"haven['’]t|hadn['’]t|failed\s+to|refused\s+to)\b",
+    re.IGNORECASE,
+)
+_COUNT_DOUBLE_NEG_RE = re.compile(
+    r"\b(?:(?:not|never)\s+(?:without|fail(?:s|ed)?\s+to)|"
+    r"(?:did|does|do|was|were|is|are|has|have|had)(?:n['’]t|\s+not)\s+(?:without|fail\s+to))\b",
+    re.IGNORECASE,
+)
+_COUNT_QUANTIFIER_IDIOM_RE = re.compile(r"\bno\s+(?:fewer|less|more)\s+than\b", re.IGNORECASE)
+_COUNT_CONTRAST_APPOS_RE = re.compile(
+    r",\s*not\s+(?:(?:the|a|an)\s+)?[A-Za-z][\w'’-]*(?:\s+[A-Za-z][\w'’-]*){0,2}\s*,",
+    re.IGNORECASE,
+)
+_COUNT_LEADING_WITHOUT_RE = re.compile(
+    r"^\s*without\s+[A-Za-z0-9'’-]+(?:\s+[A-Za-z0-9'’-]+){0,3},\s*",
+    re.IGNORECASE,
+)
+_COUNT_NEGATION_SUFFIX_RE = re.compile(
+    r"\b(?:"
+    r"(?:was|were|is|are|has\s+been|have\s+been|had\s+been)\s+(?:not|never)\b|"
+    r"(?:wasn['’]t|weren['’]t|isn['’]t|aren['’]t)\b|"
+    r"(?:did|does|do|has|have|had)\s+(?:not|never)\s+exist\w*\b|"
+    r"(?:didn['’]t|doesn['’]t|don['’]t)\s+exist\w*\b|"
+    r"never\s+(?:existed|existed|created|made|built|summoned|formed|found|appeared)\b"
+    r")",
+    re.IGNORECASE,
+)
+_COUNT_RELATIVE_SPLIT_RE = re.compile(
+    r"\b(?:and|or|but|that|which|who|whom|whose|where|when|because|although|though|while|unless|until|if|before|after)\b|,",
+    re.IGNORECASE,
+)
+_POSSESSIVE_OWNER_RE = re.compile(
+    r"(?:^|[\s(*_])(?P<owner>[A-Z][\w'’-]*(?:\s+[A-Z][\w'’-]*)*)(?:['’]s|(?<=s)['’])[*_]*\s+$"
+)
+_LEADING_INTRO_RE = re.compile(
+    r"^(?:(?:In|As\s+of)\s+[Cc]hapter\s+\d+\b[\s,]*|"
+    r"(?:In|On|At|By|During|After|Before|Since|From|As\s+of|Under|Over|Within|Through|Across|Near|"
+    r"Outside|Inside|Without)\s+(?:the\s+)?[A-Za-z0-9'’-]+(?:\s+[A-Za-z0-9'’-]+){0,3},\s*)"
+)
+_PASSIVE_AGENT_RE = re.compile(
+    r"\b(?:was|were|is|are|been|be|got|get|gets)\s+(?:(?:not|never)\s+)?"
+    r"[a-z]+(?:ed|en|t|wn|de|lt|un|ung|ank|uck|ought|aught)\b[^,]*?\bby\s+"
+    r"(?P<agent>[A-Z][\w'’-]*(?:\s+(?:(?:of|the)\s+)?[A-Z][\w'’-]*)*)"
+)
+_ACTOR_PHRASE_RE = re.compile(
+    r"[A-Z][\w'’-]*(?:\s+(?:(?:of|the|de|la|van|von|da|del|al)\s+)?[A-Z][\w'’-]*)*"
+)
+_ACTOR_STOPS = frozenset(
+    "a act after against all also although among an and another anybody anyone are as at be because before between "
+    "both but by chapter dawn day during each earlier evening every everybody everyone few fifth first floor for "
+    "fourth from he her here him his however i if in inside into is it its later level line many meanwhile morning "
+    "my near neither never night no nobody nor not nothing nowhere of on once one only onto or other our outside "
+    "over page part round scene second session several she since sixth some somebody someone still tenth that the "
+    "their them then there these they third this those though three through tier to toward towards two under unless "
+    "until upon volume we were what when whereas which while who whoever whom whose with without yet you your"
+    .split()
+)
+_TITLE_ONLY_ACTORS = frozenset(
+    "archmage baron black captain chief clan commander count dame duke duchess elder general guild hand high house "
+    "king lady lord master mistress order prince princess queen sir".split()
+)
+
+
+def _count_clause_spans(sentence: str) -> list[tuple[int, int]]:
+    coarse: list[tuple[int, int]] = []
+    start = 0
+    for m in _COUNT_CLAUSE_SPLIT_RE.finditer(sentence):
+        coarse.append((start, m.start()))
+        start = m.end()
+    coarse.append((start, len(sentence)))
+    subord_split: list[tuple[int, int]] = []
+    for c_start, c_end in coarse:
+        chunk = sentence[c_start:c_end]
+        if _COUNT_LEADING_SUBORD_RE.match(chunk):
+            comma = chunk.find(",")
+            if comma > 0:
+                subord_split.append((c_start, c_start + comma))
+                subord_split.append((c_start + comma + 1, c_end))
+                continue
+        subord_split.append((c_start, c_end))
+    spans: list[tuple[int, int]] = []
+    for c_start, c_end in subord_split:
+        seg_start = c_start
+        chunk = sentence[c_start:c_end]
+        for m in _COUNT_AND_SPLIT_RE.finditer(chunk):
+            left = sentence[seg_start:c_start + m.start()]
+            right = chunk[m.end():].lstrip()
+            has_pred = any(
+                w not in _COUNT_NAME_CONNECTORS
+                for w in re.findall(r"\b[a-z]{2,}\b", left)
+            )
+            if not has_pred:
+                continue
+            right_match = _COUNT_AND_RIGHT_RE.match(right)
+            is_new_clause = bool(
+                (right_match and right_match.group("after").casefold() not in _NON_VERB_AFTER_SUBJECT)
+                or (m.group(0).lstrip().startswith(",") and _COUNT_COMMA_AND_NP_RE.match(right))
+            )
+            if is_new_clause:
+                spans.append((seg_start, c_start + m.start()))
+                seg_start = c_start + m.end()
+        spans.append((seg_start, c_end))
+    return spans
+
+
+def _clause_for_token(text: str, span: tuple[int, int]) -> tuple[str, int, int]:
+    start, end = span
+    line_start = text.rfind("\n", 0, start) + 1
+    line_end = text.find("\n", end)
+    if line_end < 0:
+        line_end = len(text)
+    line = text[line_start:line_end]
+    rel_start, rel_end = start - line_start, end - line_start
+    sentence = line
+    sent_start = 0
+    cursor = 0
+    for s in split_sentences(line):
+        pos = line.find(s, cursor)
+        if pos < 0:
+            continue
+        cursor = pos + len(s)
+        if pos <= rel_start and rel_end <= cursor:
+            sentence = s
+            sent_start = pos
+            break
+    s_start, s_end = rel_start - sent_start, rel_end - sent_start
+    for c_start, c_end in _count_clause_spans(sentence):
+        if c_start <= s_start and s_end <= c_end:
+            return sentence[c_start:c_end], s_start - c_start, s_end - c_start
+    return sentence, s_start, s_end
+
+
+def _clean_actor_names(fragment: str) -> frozenset[str]:
+    names: set[str] = set()
+    for part in re.split(r"\b(?:and|or|nor)\b|,", fragment, flags=re.IGNORECASE):
+        for match in _ACTOR_PHRASE_RE.finditer(part):
+            cleaned = re.sub(r"(?:['’]s|(?<=s)['’])\b", "", match.group(0))
+            words = [w.strip("*_'’") for w in cleaned.split() if w.strip("*_'’")]
+            while words and words[0].casefold() in _ACTOR_STOPS:
+                words.pop(0)
+            while words and words[-1].casefold() in _ACTOR_STOPS:
+                words.pop()
+            if words:
+                names.add(" ".join(words).casefold())
+    return frozenset(names)
+
+
+_NON_VERB_AFTER_SUBJECT = frozenset(
+    "a about across after against all among an any around as at before between both by down during each every "
+    "for from her his in into its my of off on onto our out over some that the their these this those through "
+    "to toward towards under up upon with without your".split()
+) | set(_UNITS) | set(_TENS) | set(_ORD_UNITS) | set(_ORD_TENS)
+
+
+def _clause_polarity_and_actors(clause: str, rel_start: int, rel_end: int) -> tuple[bool, frozenset[str]]:
+    prefix = clause[:rel_start]
+    suffix = clause[rel_end:]
+    suffix_main = _COUNT_RELATIVE_SPLIT_RE.split(suffix, maxsplit=1)[0]
+
+    # Stop prefix negation from leaking across an earlier coordinated predicate (`never X and kept Y`).
+    local_prefix = prefix
+    and_matches = list(re.finditer(r",?\s+and\s+", local_prefix))
+    for match in reversed(and_matches):
+        before_and = local_prefix[:match.start()]
+        after_and = local_prefix[match.end():]
+        if (
+            any(w not in _COUNT_NAME_CONNECTORS for w in re.findall(r"\b[a-z]{2,}\b", before_and))
+            and any(w not in _NON_VERB_AFTER_SUBJECT for w in re.findall(r"\b[a-z]{2,}\b", after_and))
+        ):
+            local_prefix = after_and
+            break
+
+    prefix_check = re.sub(r"^[\s*#>-]+", "", local_prefix)
+    prefix_check = re.sub(r"^\s*no\s*,", "", prefix_check, flags=re.IGNORECASE)
+    prefix_check = _COUNT_LEADING_WITHOUT_RE.sub("", prefix_check)
+    prefix_check = _COUNT_CONTRAST_APPOS_RE.sub(" ", prefix_check)
+    prefix_check = _COUNT_QUANTIFIER_IDIOM_RE.sub(" ", prefix_check)
+    prefix_check = _COUNT_DOUBLE_NEG_RE.sub(" ", prefix_check)
+    prefix_check = re.sub(r"\bnot\s+only\b", "", prefix_check, flags=re.IGNORECASE)
+    negated = bool(
+        _COUNT_NEGATION_PREFIX_RE.search(prefix_check)
+        or _COUNT_NEGATION_SUFFIX_RE.search(suffix_main)
+    )
+
+    owner = _POSSESSIVE_OWNER_RE.search(prefix)
+    if owner:
+        direct = _clean_actor_names(owner.group("owner"))
+        if direct:
+            return negated, direct
+
+    head = re.sub(r"^[\s*#>-]+", "", clause)
+    head = _COUNT_CONTRAST_APPOS_RE.sub(" ", head)
+    head = _LEADING_INTRO_RE.sub("", head).lstrip()
+    head = re.sub(r"^(?:Neither|Nor|Only|Still|Then|Later|Meanwhile|However|Yet|Also)\s+", "", head)
+    words = [w for raw in head.split() if (w := raw.strip(" ,.;:()\"'“”‘’*_"))]
+    subject_tokens: list[str] = []
+    next_word = ""
+    for index, word in enumerate(words):
+        lower = word.casefold()
+        if word[0].islower():
+            if (
+                lower in _COUNT_NAME_CONNECTORS
+                and subject_tokens
+                and index + 1 < len(words)
+                and words[index + 1][0].isupper()
+            ):
+                subject_tokens.append(word)
+                continue
+            next_word = word
+            break
+        subject_tokens.append(word)
+    has_possessive = any(re.search(r"(?:['’]s|s['’])$", w) for w in subject_tokens)
+    valid_subject = bool(
+        subject_tokens
+        and (
+            has_possessive
+            or (
+                next_word
+                and not next_word[0].isdigit()
+                and next_word.casefold() not in _NON_VERB_AFTER_SUBJECT
+            )
+        )
+    )
+    actors = _clean_actor_names(" ".join(subject_tokens)) if valid_subject else frozenset()
+    if not actors:
+        passive = _PASSIVE_AGENT_RE.search(suffix_main)
+        if passive:
+            actors = _clean_actor_names(passive.group("agent"))
+    return negated, actors
+
+
+def _actors_compatible(claim_actors: frozenset[str], evidence_actors: frozenset[str]) -> bool:
+    if not claim_actors or not evidence_actors:
+        return True
+    for ca in claim_actors:
+        ca_words = set(ca.split())
+        for ea in evidence_actors:
+            if ca == ea:
+                return True
+            ea_words = set(ea.split())
+            if ca_words <= ea_words and not (len(ca_words) == 1 and next(iter(ca_words)) in _TITLE_ONLY_ACTORS):
+                return True
+            if ea_words <= ca_words and not (len(ea_words) == 1 and next(iter(ea_words)) in _TITLE_ONLY_ACTORS):
+                return True
+    return False
+
+
 def _count_tokens(text: str, cited_chapters=()) -> list[tuple[Token, str]]:
     counted = tokens(text, cited_chapters)
     result: list[tuple[Token, str]] = []
@@ -511,6 +773,15 @@ def _count_tokens(text: str, cited_chapters=()) -> list[tuple[Token, str]]:
             if re.fullmatch(r"\s*(?:and|or|to|[–—-])\s*", between):
                 noun = _referent(text, next_token)
         result.append((tok, noun))
+    return result
+
+
+def _count_tokens_with_context(text: str, cited_chapters=()) -> list[tuple[Token, str, bool, frozenset[str]]]:
+    result: list[tuple[Token, str, bool, frozenset[str]]] = []
+    for tok, noun in _count_tokens(text, cited_chapters):
+        clause, rel_start, rel_end = _clause_for_token(text, tok.span)
+        negated, actors = _clause_polarity_and_actors(clause, rel_start, rel_end)
+        result.append((tok, noun, negated, actors))
     return result
 
 
@@ -538,7 +809,7 @@ def analyse_numbers(draft_text: str, evidence) -> NumberAnalysis:
     noise_counts = {c: 0 for c in CLASSES}
     examined = supported = finding_tokens = uncited = 0
     unresolved: list[str] = []
-    token_cache: dict[tuple[int, str], list[tuple[Token, str]] | None] = {}
+    token_cache: dict[tuple[int, str], list[tuple[Token, str, bool, frozenset[str]]] | None] = {}
 
     def evidence_tokens(cit):
         if cit not in token_cache:
@@ -546,7 +817,9 @@ def analyse_numbers(draft_text: str, evidence) -> NumberAnalysis:
             if len(occ) == 1:
                 text = npc_check.BRACKET_RE.sub(lambda m: " " * len(m.group()), occ[0].text)
                 token_cache[cit] = [
-                    (t, noun) for t, noun in _count_tokens(text, (cit[0],)) if not t.label and not t.idiom
+                    (t, noun, neg, actors)
+                    for t, noun, neg, actors in _count_tokens_with_context(text, (cit[0],))
+                    if not t.label and not t.idiom
                 ]
             else:
                 token_cache[cit] = None
@@ -584,7 +857,9 @@ def analyse_numbers(draft_text: str, evidence) -> NumberAnalysis:
 
         unsupported: list[tuple[Token, str]] = []
         mismatched_referents: set[str] = set()
-        for tok, referent in _count_tokens(sc.claim, (c[0] for c in sc.citations)):
+        mismatched_polarity = False
+        mismatched_actors = False
+        for tok, referent, negated, actors in _count_tokens_with_context(sc.claim, (c[0] for c in sc.citations)):
             if is_bare_one(tok):
                 continue
             if tok.label:
@@ -595,11 +870,29 @@ def analyse_numbers(draft_text: str, evidence) -> NumberAnalysis:
                 continue
             key = token_key(tok)
             hits = []  # (citation, matched evidence token or None)
+            tok_mismatched_polarity = False
+            tok_mismatched_actors = False
             for cit in resolvable:
-                candidates = [(t, noun) for t, noun in evidence_tokens(cit) if token_key(t) == key]
-                hit = next((t for t, noun in candidates if referent == noun), None)
-                if referent and candidates and hit is None:
-                    mismatched_referents.add(referent)
+                candidates = [
+                    (t, noun, ev_neg, ev_actors)
+                    for t, noun, ev_neg, ev_actors in evidence_tokens(cit)
+                    if token_key(t) == key
+                ]
+                same_ref = [entry for entry in candidates if referent == entry[1]]
+                hit = next(
+                    (t for t, _noun, ev_neg, ev_actors in same_ref
+                     if negated == ev_neg and _actors_compatible(actors, ev_actors)),
+                    None,
+                )
+                if hit is None:
+                    if referent and candidates and not same_ref:
+                        mismatched_referents.add(referent)
+                    elif same_ref:
+                        if any(negated != ev_neg for _, _, ev_neg, _ in same_ref):
+                            tok_mismatched_polarity = True
+                        if any(negated == ev_neg and not _actors_compatible(actors, ev_actors)
+                               for _, _, ev_neg, ev_actors in same_ref):
+                            tok_mismatched_actors = True
                 hits.append((cit, hit))
             matched = [(c, h) for c, h in hits if h is not None]
             if len(matched) == len(hits) and any(c in sc.citations for c, _ in matched):
@@ -619,6 +912,8 @@ def analyse_numbers(draft_text: str, evidence) -> NumberAnalysis:
             else:
                 examined += 1
                 finding_tokens += 1
+                mismatched_polarity |= tok_mismatched_polarity
+                mismatched_actors |= tok_mismatched_actors
                 unsupported.append((tok, referent))
         if unsupported:
             code = ("ordinal-inconsistency" if any(t.kind == "ordinal" for t, _ in unsupported)
@@ -628,9 +923,15 @@ def analyse_numbers(draft_text: str, evidence) -> NumberAnalysis:
             wrong_groups = sorted({noun for _, noun in unsupported} & mismatched_referents)
             if wrong_groups:
                 detail += " for the counted referent " + ", ".join(wrong_groups)
+            elif mismatched_polarity and mismatched_actors:
+                detail += " with matching polarity and actor"
+            elif mismatched_polarity:
+                detail += " with matching polarity"
+            elif mismatched_actors:
+                detail += " for the same actor"
             nouns = {noun for _, noun in unsupported if noun}
             excerpt_target = next(
-                (c for c in bound_targets if any(noun in nouns for _, noun in evidence_tokens(c))),
+                (c for c in bound_targets if any(noun in nouns for _, noun, _, _ in evidence_tokens(c))),
                 bound_targets[0],
             )
             targets = tuple(scene_name(c) for c in bound_targets)
@@ -688,27 +989,73 @@ def _event_roles(text: str) -> tuple[str, str, str, str] | None:
     return actor.casefold(), _ACTIONS[verb], affected.casefold(), setting.strip(" ,.").casefold()
 
 
-def _counted_values(sc: SentenceClaim) -> dict:
-    return {
-        (t.kind, noun): token_key(t)
-        for t, noun in _count_tokens(sc.claim, (c[0] for c in sc.citations))
-        if not (t.label or t.idiom or is_bare_one(t)) and noun
-    }
+def _counted_values(sc: SentenceClaim) -> dict[tuple[str, str], list[tuple[tuple, bool, frozenset[str]]]]:
+    values: dict[tuple[str, str], list[tuple[tuple, bool, frozenset[str]]]] = {}
+    for t, noun, negated, actors in _count_tokens_with_context(sc.claim, (c[0] for c in sc.citations)):
+        if not (t.label or t.idiom or is_bare_one(t)) and noun:
+            values.setdefault((t.kind, noun), []).append((token_key(t), negated, actors))
+    return values
+
+
+_EVENT_NEG_AUX = frozenset(
+    "did didn do does doesn don had hadn has hasn have haven never no not".split()
+)
+
+
+def _stem_event_word(word: str) -> str:
+    if len(word) > 4 and word.endswith("ed"):
+        return word[:-1] if word.endswith(("ated", "ced", "ged", "ied", "led", "med", "ned", "ped", "red", "sed", "ted", "ved", "zed")) else word[:-2]
+    if len(word) > 4 and word.endswith("s") and not word.endswith(("ss", "us")):
+        return word[:-1]
+    return word
 
 
 def _same_counted_event(claim: SentenceClaim, bullet: SentenceClaim) -> bool:
     claim_values = _counted_values(claim)
     bullet_values = _counted_values(bullet)
-    if not any(claim_values[key] != bullet_values[key] for key in claim_values.keys() & bullet_values.keys()):
+    disagrees = False
+    actor_differs = False
+    claim_actor_words: set[str] = set()
+    bullet_actor_words: set[str] = set()
+    for key in claim_values.keys() & bullet_values.keys():
+        for c_tok, c_neg, c_actors in claim_values[key]:
+            if not any(
+                c_tok == b_tok and c_neg == b_neg and _actors_compatible(c_actors, b_actors)
+                for b_tok, b_neg, b_actors in bullet_values[key]
+            ):
+                disagrees = True
+                if any(
+                    c_tok == b_tok and c_neg == b_neg and not _actors_compatible(c_actors, b_actors)
+                    for b_tok, b_neg, b_actors in bullet_values[key]
+                ):
+                    actor_differs = True
+                    for name in c_actors:
+                        claim_actor_words.update(name.split())
+                    for _, _, b_actors in bullet_values[key]:
+                        for name in b_actors:
+                            bullet_actor_words.update(name.split())
+                break
+        if disagrees:
+            break
+    if not disagrees:
         return False
 
-    def event_words(sc: SentenceClaim) -> set[str]:
-        return set(_EVENT_WORDS.findall(sc.claim.casefold())) - _EVENT_STOPS
+    def event_words(sc: SentenceClaim, drop_actors: set[str]) -> set[str]:
+        text = sc.claim
+        for tok in reversed(tokens(text, (c[0] for c in sc.citations))):
+            if not (tok.label or tok.idiom or is_bare_one(tok)):
+                text = text[:tok.span[0]] + " " + text[tok.span[1]:]
+        words = set(_EVENT_WORDS.findall(text.casefold())) - _EVENT_STOPS - _EVENT_NEG_AUX - drop_actors
+        return {_stem_event_word(w) for w in words}
 
     # The referent alone cannot identify an event. Require shared contextual content
     # and room for concise History paraphrases such as "remains concealed in the vault".
-    a, b = event_words(claim), event_words(bullet)
-    return len(a & b) >= 3 and len(a & b) / min(len(a), len(b)) >= 0.75
+    a = event_words(claim, claim_actor_words if actor_differs else set())
+    b = event_words(bullet, bullet_actor_words if actor_differs else set())
+    if not a or not b:
+        return False
+    min_shared = 2 if actor_differs else 3
+    return len(a & b) >= min_shared and len(a & b) / min(len(a), len(b)) >= 0.75
 
 
 def _event_role_difference(claim: str, bullet: str, excerpt: str) -> str:

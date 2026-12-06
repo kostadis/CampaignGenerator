@@ -59,7 +59,7 @@ MANUAL_CHECK = "manual"
 STATUS_CHECK = "status-word"
 CLAIM_CHECK = "claim-comparison"
 CLAIM_CODES = ("number-inconsistency", "ordinal-inconsistency", "same-citation-inconsistency")
-VERIFIER_REVISION = "quote-attribution-3"
+VERIFIER_REVISION = "quote-attribution-4"
 CHECK_IDS = (
     CITATION_CHECK,
     QUOTE_CHECK,

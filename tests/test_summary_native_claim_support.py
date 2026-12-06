@@ -185,6 +185,29 @@ def test_world_item_can_be_the_object_of_a_preposition(subject, accepted):
     ("Alive", "Mira was once alive.", "Mira was once alive.", False),
     ("Dead", "Mira was dead.", "Mira was dead. Mira returned to life.", False),
     ("Alive", "Mira was dead. Mira is alive.", "Mira was dead. Mira is alive.", True),
+    # #705: coordinated narrated death + reported speech in either clause order,
+    # while keeping reported/indirect speech deaths distinct from narrated deaths.
+    ("Alive", "Mira was alive.", "Mira was alive. Mira died in the battle and Borin reported her death.", False),
+    ("Alive", "Mira was alive.", "Mira was alive. Borin reported the ambush and Mira died in the battle.", False),
+    ("Alive", "Mira was alive.", "Mira was alive. Mira was killed in the battle and Borin reported her death.", False),
+    ("Alive", "Mira was alive.", "Mira was alive. Borin reported that Mira died in the battle.", True),
+    ("Alive", "Mira was alive.", "Mira was alive. Borin reported that Mira fought and died.", True),
+    ("Alive", "Mira was alive.", "Mira was alive. Borin said Mira died and Jory fled.", True),
+    ("Alive", "Mira was alive.", "Mira was alive. Borin said Jory fled and Mira died.", True),
+    ("Alive", "Mira was alive.", "Mira was alive. Borin said Mira fought and Mira died.", True),
+    ("Alive", "Mira was alive.", "Mira was alive. Borin reported the ambush failed and Mira died.", True),
+    ("Alive", "Mira was alive.", "Mira was alive. Borin reported her death.", True),
+    ("Alive", "Mira was alive.", "Mira was alive. Borin reported the ambush and the assassin killed Mira.", False),
+    ("Dead", "Mira was dead.", "Mira was dead. Borin reported the ambush and the cleric revived Mira.", False),
+    ("Alive", "Mira was alive.", "Mira was alive. Mira died in the battle and Borin claimed her ring.", False),
+    ("Alive", "Mira was alive.", "Mira was alive. Mira died in the battle and Borin doubted the rumor.", False),
+    ("Alive", "Mira was alive.", "Mira was alive. Borin fled the ambush and Mira died in the battle.", False),
+    ("Alive", "Mira was alive.", "Mira was alive. Borin claimed the prize and Mira died in the battle.", False),
+    ("Alive", "Mira was alive.", "Mira was alive. Mira was dead in the crypt.", False),
+    ("Dead", "Mira was dead.", "Mira was dead. Mira is alive at the temple.", False),
+    ("Imprisoned", "Mira was imprisoned.", "Mira was imprisoned. Mira died.", False),
+    ("Alive", "Mira was alive.", "Mira was alive. Mira died in the battle and Borin reported her death. Mira was revived.", True),
+    ("Dead", "Mira was dead.", "Mira was dead. Borin reported the ambush and Mira was revived.", False),
 ])
 def test_current_status_must_use_the_last_attested_state(status, excerpt, source, accepted):
     from pipelines.summary_native import notes
@@ -198,3 +221,259 @@ def test_current_status_must_use_the_last_attested_state(status, excerpt, source
     chapter = notes.Chapter(1, Path("source.md"), f"## Scenes\n### {target} The scene\n\n{source}\n", {target})
     checked = notes.check_chunk(raw, [chapter])
     assert bool(checked.kept("status_row")) is accepted
+    if not accepted:
+        assert checked.drops[0].reason.startswith(f"unsupported-claim [ch 001 / {target}]")
+        if "once alive" not in source:
+            assert "a later observation changes this status" in checked.drops[0].reason
+
+
+def test_end_of_chunk_status_checks_later_admitted_scenes_without_affecting_events():
+    from pipelines.summary_native import notes
+
+    text = (
+        "## Scenes\n"
+        "### 001.01 Opening\n\nMira is alive.\n\n"
+        "### 001.02 Ambush\n\nMira died.\n"
+    )
+    chapter = notes.Chapter(1, Path("source.md"), text, {"001.01", "001.02"})
+    raw = (
+        "## Events\n"
+        "- Mira is alive. [ch 001 / 001.01]\n"
+        '  @support {"assertion":"Mira is alive.","chapter":1,"target":"001.01","excerpt":"Mira is alive."}\n'
+        "## Concluded\n- (none)\n"
+        "## Threads\n- (none)\n"
+        "## NPC Status\n"
+        "- Mira | Alive | — | — [ch 001 / 001.01]\n"
+        '  @support {"assertion":"Mira is alive","chapter":1,"target":"001.01","excerpt":"Mira is alive."}\n'
+        "## World\n- (none)\n"
+        "## Party\n- (none)\n"
+    )
+    checked = notes.check_chunk(raw, [chapter])
+    assert len(checked.kept("event")) == 1
+    assert checked.kept("status_row") == []
+    assert len(checked.drops) == 1
+    assert checked.drops[0].reason.startswith("unsupported-claim [ch 001 / 001.02]")
+    assert "a later observation changes this status" in checked.drops[0].reason
+
+
+def test_later_resurrection_supersedes_intermediate_death_across_scenes():
+    from pipelines.summary_native import notes
+
+    text = (
+        "## Scenes\n"
+        "### 001.01 Opening\n\nMira is alive.\n\n"
+        "### 001.02 Ambush\n\nMira was dead.\n\n"
+        "### 001.03 Revival\n\nMira was revived.\n"
+    )
+    chapter = notes.Chapter(1, Path("source.md"), text, {"001.01", "001.02", "001.03"})
+    raw_alive = (
+        "## NPC Status\n"
+        "- Mira | Alive | — | — [ch 001 / 001.01]\n"
+        '  @support {"assertion":"Mira is alive","chapter":1,"target":"001.01","excerpt":"Mira is alive."}\n'
+    )
+    raw_dead = (
+        "## NPC Status\n"
+        "- Mira | Dead | — | — [ch 001 / 001.02]\n"
+        '  @support {"assertion":"Mira is dead","chapter":1,"target":"001.02","excerpt":"Mira was dead."}\n'
+    )
+    kept_alive = notes.check_chunk(raw_alive, [chapter])
+    assert len(kept_alive.kept("status_row")) == 1
+    assert not kept_alive.drops
+
+    dropped_dead = notes.check_chunk(raw_dead, [chapter])
+    assert dropped_dead.kept("status_row") == []
+    assert dropped_dead.drops[0].reason.startswith("unsupported-claim [ch 001 / 001.03]")
+    assert "a later observation changes this status" in dropped_dead.drops[0].reason
+
+
+def test_session_end_and_later_chapter_supersede_earlier_status_rows():
+    from pipelines.summary_native import notes
+
+    ch1 = notes.Chapter(
+        1, Path("001.md"),
+        (
+            "## Scenes\n### 001.01 Opening\n\nMira is alive.\n\n"
+            "## Memorable Moments\n\nMira is alive.\n\n"
+            "## NPCs\n\n### Mira\nMira is alive.\n\n"
+            "## Session-End State\n\nMira is dead.\n"
+        ),
+        {"001.01", "moment", "npcs", "end"},
+    )
+    for target in ("001.01", "moment", "npcs"):
+        raw = (
+            f"## NPC Status\n- Mira | Alive | — | — [ch 001 / {target}]\n"
+            f'  @support {json.dumps(dict(assertion="Mira is alive", chapter=1, target=target, excerpt="Mira is alive."))}'
+        )
+        checked = notes.check_chunk(raw, [ch1])
+        assert checked.kept("status_row") == [], target
+        assert checked.drops[0].reason.startswith("unsupported-claim [ch 001 / end]"), target
+
+    # Multi-chapter chunk: ch 2 revives Mira after ch 1 end had her dead.
+    ch2 = notes.Chapter(2, Path("002.md"), "## Scenes\n### 002.01 Revival\n\nMira was revived.\n", {"002.01"})
+    raw_dead = (
+        "## NPC Status\n- Mira | Dead | — | — [ch 001 / end]\n"
+        '  @support {"assertion":"Mira is dead","chapter":1,"target":"end","excerpt":"Mira is dead."}\n'
+    )
+    checked_multi = notes.check_chunk(raw_dead, [ch1, ch2])
+    assert checked_multi.kept("status_row") == []
+    assert checked_multi.drops[0].reason.startswith("unsupported-claim [ch 002 / 002.01]")
+
+
+@pytest.mark.parametrize(("tag", "sentence", "accepted"), [
+    ("OPENED", "The party began its search for the crown.", True),
+    ("ADVANCED", "The party continued its search for the crown.", True),
+    ("RESOLVED", "The party began its search for the crown.", False),
+    ("ABANDONED", "The party began its search for the crown.", False),
+    ("RESOLVED", "The party continued its search for the crown.", False),
+    ("ABANDONED", "The party continued its search for the crown.", False),
+    ("RESOLVED", "The party is still searching for the crown.", False),
+    ("RESOLVED", "The party set out to find the crown.", False),
+    ("RESOLVED", "The party planned to recover the crown.", False),
+    ("RESOLVED", "The party learned of the missing crown.", False),
+    ("RESOLVED", "The party accepted the quest for the crown.", False),
+    ("RESOLVED", "The party arrived at the ruins.", False),
+    ("RESOLVED", "The party did not recover the crown.", False),
+    ("RESOLVED", "The party failed to recover the crown.", False),
+    ("RESOLVED", "The party never found the crown.", False),
+    ("RESOLVED", "The party might recover the crown.", False),
+    ("RESOLVED", "The party abandoned the quest.", False),
+    ("RESOLVED", "The party refused to abandon the quest.", False),
+    ("RESOLVED", "The party began its search for the crown and did not recover it.", False),
+    ("RESOLVED", "The party began its search for the crown and has not yet recovered it.", False),
+    ("RESOLVED", "The party is still searching; the crown has not been recovered.", False),
+    ("RESOLVED", "The party is still searching and hasn't found the crown.", False),
+    ("RESOLVED", "The party began its search for the broken crown.", False),
+    ("RESOLVED", "The party began its search for the captured prince.", False),
+    ("RESOLVED", "The party returned to town to continue searching for the crown.", False),
+    ("RESOLVED", "The party began its search and found no trace of the crown.", False),
+    ("RESOLVED", "Borin claimed the party recovered the crown and returned home.", False),
+    ("RESOLVED", "The party recovered the crown.", True),
+    ("RESOLVED", "The party began its search for the crown and recovered it.", True),
+    ("RESOLVED", "The seal is mended at the ridge.", True),
+    ("ABANDONED", "The party recovered the crown.", False),
+    ("ABANDONED", "The party abandoned its search for the crown.", True),
+    ("ABANDONED", "The party gave up searching for the crown.", True),
+    ("ABANDONED", "The party called off the hunt for the crown.", True),
+    ("ABANDONED", "The party decided not to pursue the crown.", True),
+    ("ABANDONED", "The party refused to abandon its search for the crown.", False),
+    ("ABANDONED", "The party never abandoned its search for the crown.", False),
+    ("ABANDONED", "The party has not abandoned its search for the crown.", False),
+    ("ABANDONED", "The party never gave up searching for the crown.", False),
+    ("ABANDONED", "The party didn't abandon its search for the crown.", False),
+    ("ABANDONED", "The party refused to walk away from the quest.", False),
+    ("ABANDONED", "The party planned to abandon its search for the crown.", False),
+    ("ABANDONED", "The party might abandon its search for the crown.", False),
+    ("ABANDONED", "The party refused to surrender and continued searching for the crown.", False),
+    ("ABANDONED", "The party decided not to wait and began the search.", False),
+    ("ABANDONED", "The party moved on to the next room to search for the crown.", False),
+])
+def test_thread_closure_tags_require_supported_closure(tag, sentence, accepted):
+    from pipelines.summary_native import notes
+
+    target = "001.01"
+    raw = (
+        f"## Threads\n- [{tag}] **Recover the crown** — {sentence} [ch 001 / {target}]\n"
+        f'  @support {json.dumps(dict(assertion=sentence, chapter=1, target=target, excerpt=sentence))}'
+    )
+    chapter = notes.Chapter(1, Path("source.md"), f"## Scenes\n### {target} The scene\n\n{sentence}\n", {target})
+    checked = notes.check_chunk(raw, [chapter])
+    assert bool(checked.kept("thread")) is accepted
+    if not accepted:
+        assert checked.drops[0].reason.startswith("unsupported-claim")
+
+
+@pytest.mark.parametrize("closure_tag", ["RESOLVED", "ABANDONED"])
+def test_unsupported_closure_tag_cannot_close_an_open_thread_through_attach(closure_tag):
+    from pipelines.summary_native import notes, thread_attach
+
+    ch1 = notes.Chapter(
+        1, Path("001.md"),
+        "## Scenes\n### 001.01 Opening\n\nThe party learned of the missing crown.\n",
+        {"001.01"},
+    )
+    ch2 = notes.Chapter(
+        2, Path("002.md"),
+        "## Scenes\n### 002.01 Search\n\nThe party began its search for the crown.\n",
+        {"002.01"},
+    )
+    raw1 = (
+        "## Threads\n- [OPENED] **Recover the crown** — The party learned of the missing crown. [ch 001 / 001.01]\n"
+        '  @support {"assertion":"The party learned of the missing crown.","chapter":1,"target":"001.01","excerpt":"The party learned of the missing crown."}\n'
+    )
+    raw2 = (
+        f"## Threads\n- [{closure_tag}] **Recover the crown** — The party began its search for the crown. [ch 002 / 002.01]\n"
+        '  @support {"assertion":"The party began its search for the crown.","chapter":2,"target":"002.01","excerpt":"The party began its search for the crown."}\n'
+    )
+    cc1 = notes.check_chunk(raw1, [ch1])
+    cc2 = notes.check_chunk(raw2, [ch2])
+    assert len(cc1.kept("thread")) == 1
+    assert cc2.kept("thread") == []
+    assert cc2.drops and cc2.drops[0].reason.startswith("unsupported-claim")
+
+    registry = {"version": 1, "threads": [{"id": "recover-crown", "title": "Recover the crown", "status": "open", "aliases": []}]}
+    attached = thread_attach.attach([cc1, cc2], registry)
+    assert attached.threads["recover-crown"].open is True
+    assert [t.id for t in attached.open_threads] == ["recover-crown"]
+
+    # Contrast: a genuinely supported closure note in ch 2 DOES close the thread.
+    closing_sentence = (
+        "The party recovered the crown." if closure_tag == "RESOLVED"
+        else "The party abandoned its search for the crown."
+    )
+    ch2_closed = notes.Chapter(
+        2, Path("002.md"),
+        f"## Scenes\n### 002.01 Outcome\n\n{closing_sentence}\n",
+        {"002.01"},
+    )
+    raw2_closed = (
+        f"## Threads\n- [{closure_tag}] **Recover the crown** — {closing_sentence} [ch 002 / 002.01]\n"
+        f'  @support {json.dumps(dict(assertion=closing_sentence, chapter=2, target="002.01", excerpt=closing_sentence))}\n'
+    )
+    cc2_closed = notes.check_chunk(raw2_closed, [ch2_closed])
+    assert len(cc2_closed.kept("thread")) == 1
+    attached_closed = thread_attach.attach([cc1, cc2_closed], registry)
+    assert attached_closed.threads["recover-crown"].open is False
+
+
+@pytest.mark.parametrize(("source", "accepted"), [
+    ('Mira was alive. "Stay back!" Mira died in the battle.', False),
+    ('Mira was alive. Borin said, "Stay back." Mira died in the battle.', False),
+    ('Mira was alive. Mira died in the battle and Borin said, "She is gone."', False),
+    ('Mira was alive. Borin said, "Mira died in the battle."', True),
+    ('Mira was alive. If Borin shouts, "Go!" Mira dies.', True),
+    ('Mira was alive. When Borin says "Go!" Mira dies.', True),
+])
+def test_vital_state_respects_quote_boundaries_from_734(source, accepted):
+    from pipelines.summary_native import notes
+
+    target = "001.01"
+    raw = (
+        f"## NPC Status\n- Mira | Alive | — | — [ch 001 / {target}]\n"
+        f'  @support {json.dumps(dict(assertion="Mira is alive.", chapter=1, target=target, excerpt="Mira was alive."))}'
+    )
+    chapter = notes.Chapter(1, Path("source.md"), f"## Scenes\n### {target} The scene\n\n{source}\n", {target})
+    checked = notes.check_chunk(raw, [chapter])
+    assert bool(checked.kept("status_row")) is accepted
+
+
+@pytest.mark.parametrize(("tag", "context", "claim", "excerpt", "accepted"), [
+    ("RESOLVED", '"Hold on!" Mira opens the gate.', "Mira opens the gate.", "Mira opens the gate.", True),
+    ("RESOLVED", 'Borin said, "Start here." The party recovered the crown.', "The party recovered the crown.", "The party recovered the crown.", True),
+    ("RESOLVED", 'Borin said, "The party recovered the crown."', 'Borin said, "The party recovered the crown."', 'Borin said, "The party recovered the crown."', False),
+    ("RESOLVED", '"The party recovered the crown."', '"The party recovered the crown."', '"The party recovered the crown."', False),
+    ("RESOLVED", 'Borin said, "We recovered the crown." The party began its search.', "The party began its search.", "The party began its search.", False),
+    ("ABANDONED", 'Borin said, "Wait." The party abandoned its search for the crown.', "The party abandoned its search for the crown.", "The party abandoned its search for the crown.", True),
+    ("ABANDONED", 'Borin said, "We abandoned the search."', 'Borin said, "We abandoned the search."', 'Borin said, "We abandoned the search."', False),
+])
+def test_thread_closure_respects_quote_boundaries_from_734(tag, context, claim, excerpt, accepted):
+    from pipelines.summary_native import notes
+
+    target = "001.01"
+    scene = f"### {target} The scene\n\n{context}\n"
+    raw = (
+        f"## Threads\n- [{tag}] **Recover the crown** — {claim} [ch 001 / {target}]\n"
+        f'  @support {json.dumps(dict(assertion=claim, chapter=1, target=target, excerpt=excerpt, offset=scene.index(excerpt)))}'
+    )
+    chapter = notes.Chapter(1, Path("source.md"), f"## Scenes\n{scene}", {target})
+    checked = notes.check_chunk(raw, [chapter])
+    assert bool(checked.kept("thread")) is accepted
