@@ -698,3 +698,69 @@ def test_orphaned_attribution_is_a_hard_quote_failure():
     result = check(draft)
     assert result.verdict == "fail"
     assert any(f.code == npc_verify.PLACEHOLDER and "no preceding quote" in f.detail for f in result.failures)
+
+
+@pytest.mark.parametrize(("scene_text", "history_bullet", "expected_reason"), [
+    (
+        "Manshoon never created a third simulacrum.",
+        "- Manshoon never created a third simulacrum. [ch 002 / 002.01]",
+        "matching polarity",
+    ),
+    (
+        "Borin created a third simulacrum. Manshoon has a second.",
+        "- Borin created a third simulacrum. [ch 002 / 002.01]",
+        "same actor",
+    ),
+])
+def test_negated_and_other_actor_ordinals_match_between_verify_scoped_and_cli(
+    drafted, scene_text, history_bullet, expected_reason,
+):
+    root, _ = drafted
+    draft_text = (
+        "## Identity\n\n"
+        "Manshoon created a third simulacrum. [ch 002 / 002.01]\n\n"
+        "## History with the Party\n\n"
+        f"{history_bullet}\n"
+    )
+    evidence_text = EVIDENCE.replace(
+        'Jimjar whispered, "Follow me and stay low." The party followed.',
+        scene_text,
+    )
+    direct = check(draft_text, manual=[], evidence=evidence_text)
+    scoped = npc_verify.verify_scoped(
+        draft_text, evidence_text, CORPUS, "", [], npc_verify.CHECK_IDS,
+    )
+    assert direct.passed and scoped.passed
+    assert direct.failures == scoped.failures == []
+    assert direct.advisories == scoped.advisories
+    assert [a.code for a in direct.advisories] == ["ordinal-inconsistency"]
+    assert expected_reason in direct.advisories[0].detail
+    assert direct.advisories[0].checked_bullet == history_bullet
+
+    # Verify CLI parity and advisory-only publication pass (exit 0).
+    ev_path = root / OUT / "evidence/npc_jimjar.md"
+    ev_path.write_text(
+        ev_path.read_text(encoding="utf-8").replace(
+            "The party slipped out of the pens.",
+            f"The party slipped out of the pens. {scene_text}",
+            1,
+        ),
+        encoding="utf-8",
+    )
+    draft_path = root / OUT / "draft/npc_jimjar.md"
+    outline_sections = [
+        f"{h}\n\n" + (
+            "Manshoon created a third simulacrum. [ch 002 / 002.01]\n" if h == "## Identity"
+            else f"{history_bullet}\n" if h == "## History with the Party"
+            else "- ok [ch 002 / 002.01]\n"
+        )
+        for h in synth.load_outline("npc_dossier")
+    ]
+    draft_path.write_text("\n".join(outline_sections), encoding="utf-8")
+    rc, out, err = run_cli(_args(root, "npc-verify", "--name", "Jimjar"))
+    assert rc == 0, err
+    assert "Jimjar: pass" in out
+    report = (root / OUT / "draft/npc_jimjar.verify.md").read_text(encoding="utf-8")
+    assert "ordinal-inconsistency" in report
+    assert expected_reason in report
+    assert "checked History bullet" in report

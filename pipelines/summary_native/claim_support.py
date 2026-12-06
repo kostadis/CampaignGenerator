@@ -377,6 +377,152 @@ def _discrepancy(claim: str, source: list[str], aliases: Mapping[str, str]) -> s
 
 _STATE_TIME = {"then", "later", "now", "finally", "subsequently", "afterward", "afterwards"}
 _PRIOR_STATE = re.compile(r"\b(?:earlier|previously|formerly|once)\b", re.I)
+_SENTENCE_LEADING_SCOPE = re.compile(
+    r"^\s*(?:if|unless|until|perhaps|possibly|allegedly|probably|rumou?red)\b", re.IGNORECASE,
+)
+_CLAUSE_INTRO_SCOPE = re.compile(
+    r"\b(?:if|unless|until|whether|though|although|because|since|so\s+that)\b", re.IGNORECASE,
+)
+_COMPLEMENT_SCOPE = re.compile(
+    r"\b(?:believes?|believed|thought|thinks?|doubts?|doubted|denies|denied|"
+    r"said|says?|reports?|reported|relays?|relayed|claims?|claimed|"
+    r"hopes?|wanted|wants?|plans?|planned|imagines?|imagined|rumou?red|rumou?r|"
+    r"appears?|seems?|pretends?|pretended|poses?|posed|tries|tried|attempts?|attempted)\b",
+    re.IGNORECASE,
+)
+_VITAL_CONJUNCTION = re.compile(r",?\s+(?:and|but)\s+", re.IGNORECASE)
+_VITAL_AUX = re.compile(r"\b(?:has|have|had|will|would|may|might|can|could|did|does|do)\b", re.IGNORECASE)
+_VITAL_LEAD_TIME = re.compile(
+    rf"^(?:{'|'.join(sorted(_STATE_TIME, key=len, reverse=True))}),?\s+",
+    re.IGNORECASE,
+)
+_VITAL_ADJUNCT_PREPS = frozenset(
+    "in at on during near by after before under over outside inside within from".split()
+)
+_VITAL_IRREGULAR_VERBS = frozenset(
+    "began blew bore broke brought built bought caught came crept dealt drank drew dreamt fell felt fled flew "
+    "fought found gave grew heard held hid kept knelt knew laid leapt left learnt lost made meant met paid ran "
+    "rose sang sank saw sent slept sold sought spoke spelt spent stood stole struck swore taught told tore "
+    "threw took wept went woke won wore".split()
+)
+_CLOSED_NP_OBJECT = re.compile(
+    r"^(?:it|them|this|nothing|everything|news|victory|defeat|success|failure|"
+    r"(?:the|a|an|her|his|their|its|our|my|this)\s+(?:[a-z]+(?:['’]s)?\s+){0,2}[a-z]+)$",
+    re.IGNORECASE,
+)
+_VITAL_SUBJECT = rf"(?:(?:[Tt]he|[Aa]|[Aa]n)\s+(?:{_NAME}|[a-z][\w'’-]*)|{_NAME}|[Hh]e|[Ss]he|[Ii]t|[Tt]hey|[Ww]e|[Yy]ou)"
+_VITAL_EXPLICIT_CLAUSE_START = re.compile(rf"^{_VITAL_SUBJECT}\s+[a-z][\w'’-]*")
+
+
+def _is_closed_np_object(tail: str) -> bool:
+    """Whether ``tail`` after a reporting/epistemic verb is clearly a simple NP, not a clause."""
+    cleaned = tail.strip(" ,;.")
+    if not cleaned:
+        return True
+    if not _CLOSED_NP_OBJECT.fullmatch(cleaned):
+        return False
+    words = cleaned.casefold().split()
+    if any(w in _VITAL_IRREGULAR_VERBS for w in words) or _FIRST_VERB.search(cleaned) or _VITAL_AUX.search(cleaned):
+        return False
+    # Reject a trailing past-tense verb after a noun (`the ambush failed`).
+    if len(words) >= 3 and words[-1].endswith("ed"):
+        return False
+    return True
+
+
+def _has_open_scope(left: str) -> bool:
+    """Whether a scope marker in ``left`` can govern a following coordinated clause."""
+    if _CLAUSE_INTRO_SCOPE.search(left):
+        return True
+    for match in _COMPLEMENT_SCOPE.finditer(left):
+        tail = left[match.end():].strip()
+        if not _is_closed_np_object(tail):
+            return True
+    return False
+
+
+def _vital_clauses(sentence: str) -> list[str]:
+    """Split independent coordinated clauses for vital-state tracking without leaking scope."""
+    if sentence.startswith("#") or _SENTENCE_LEADING_SCOPE.match(sentence):
+        return []
+    current = sentence
+    clauses: list[str] = []
+    while True:
+        masked = _QUOTED.sub(lambda m: " " * len(m[0]), current)
+        for conjunction in _VITAL_CONJUNCTION.finditer(masked):
+            left = current[:conjunction.start()]
+            right = current[conjunction.end():]
+            if not re.search(r"\b[a-z]{2,}\b", left) or _has_open_scope(left):
+                continue
+            right_trimmed = _VITAL_LEAD_TIME.sub("", right.strip(), count=1)
+            verb = _FIRST_VERB.search(right_trimmed)
+            if verb:
+                subject = right_trimmed[:verb.start()].strip()
+                if subject:
+                    if not re.fullmatch(_VITAL_SUBJECT, subject):
+                        continue
+                    clauses.append(left)
+                    current = right_trimmed
+                    break
+                if _SCOPE.search(left) or _PRIOR_STATE.search(left) or _QUOTED.search(left):
+                    continue
+                actor = _actor(left)
+                if not actor:
+                    continue
+                clauses.append(left)
+                current = f"{actor} {right_trimmed}"
+                break
+            if _FIRST_VERB.search(left) and _VITAL_EXPLICIT_CLAUSE_START.match(right_trimmed):
+                clauses.append(left)
+                current = right_trimmed
+                break
+        else:
+            break
+    return [
+        clause for clause in (*clauses, current)
+        if not (_SCOPE.search(clause) or _QUOTED.search(clause) or _PRIOR_STATE.search(clause))
+    ]
+
+
+_QUOTE_REPORTS = frozenset(
+    "say says said report reports reported relay relays relayed claim claims claimed".split()
+)
+_QUOTE_SUBORDINATOR = re.compile(
+    r"\b(?:when|while|because|although|whether|whenever|provided|assuming|before|after)\b",
+    re.IGNORECASE,
+)
+
+
+def _narrated_after_quotes(sentence: str) -> str | None:
+    """Extract an independent narrated suffix after sentence-ending dialogue, honoring #734 scope guards."""
+    current = sentence
+    extracted = False
+    while _QUOTED.search(current):
+        masked = _QUOTED.sub(lambda match: " " * len(match[0]), current)
+        next_suffix = None
+        for quote in _QUOTED.finditer(current):
+            if quote[0][-2:-1] not in {".", "!", "?"}:
+                continue
+            suffix = current[quote.end():].lstrip()
+            if not suffix:
+                continue
+            first = re.match(r"[*_]*([^\W\d_])", suffix)
+            if not first or not first[1].isupper():
+                continue
+            if any("?" in quoted[0] for quoted in _QUOTED.finditer(suffix)):
+                continue
+            if any(match[0].casefold() not in _QUOTE_REPORTS
+                   for match in _SCOPE.finditer(masked, 0, quote.start())):
+                continue
+            if _QUOTE_SUBORDINATOR.search(masked[:quote.start()]):
+                continue
+            next_suffix = suffix
+            break
+        if next_suffix is None:
+            break
+        current = next_suffix
+        extracted = True
+    return current if extracted else None
 
 
 def _later_vital_state(
@@ -388,31 +534,286 @@ def _later_vital_state(
     later_text = target[end:]
     latest = None
     for _, stop, sentence in _sentences(later_text):
+        if sentence.startswith("#"):
+            previous = ""
+            continue
         pronoun = _PRONOUN.match(sentence)
         antecedent = _simple_actor(previous, pronoun[0]) if pronoun else ""
         previous = sentence
-        if (
-            later_text[stop:stop + 1] == "?" or _SCOPE.search(sentence)
-            or _QUOTED.search(sentence) or _PRIOR_STATE.search(sentence)
-        ):
+        if later_text[stop:stop + 1] == "?":
             continue
         if antecedent:
             sentence = _PRONOUN.sub(lambda _: antecedent, sentence, count=1)
-        for clause in _clauses(sentence):
+        elif _QUOTED.search(sentence):
+            narrated = _narrated_after_quotes(sentence)
+            if narrated:
+                sentence = narrated
+        for clause in _vital_clauses(sentence):
             tokens = _tokens(clause, aliases)
             if tokens[:1] and tokens[0] in _STATE_TIME:
                 tokens = tokens[1:]
             if tokens[:len(subject)] == subject:
                 predicate = tuple(word for word in tokens[len(subject):] if word not in _STATE_TIME)
-                if predicate in {("be", "alive"), ("return", "to", "life"), ("be", "revive")}:
+                if (
+                    (predicate[:2] in {("be", "alive"), ("be", "revive")}
+                     and (len(predicate) == 2 or predicate[2] in _VITAL_ADJUNCT_PREPS))
+                    or (predicate[:3] == ("return", "to", "life")
+                        and (len(predicate) == 3 or predicate[3] in _VITAL_ADJUNCT_PREPS))
+                ):
                     latest = "alive"
-                elif predicate in {("be", "dead"), ("be", "kill")} or predicate[:1] == ("die",):
+                elif (
+                    predicate[:1] == ("die",)
+                    or (predicate[:2] in {("be", "dead"), ("be", "kill")}
+                        and (len(predicate) == 2 or predicate[2] in _VITAL_ADJUNCT_PREPS))
+                ):
                     latest = "dead"
             else:
                 _, action, affected = _role_parts(tokens)
-                if action in {"kill", "revive"} and affected == subject:
+                if (
+                    action in {"kill", "revive"}
+                    and affected[:len(subject)] == subject
+                    and (len(affected) == len(subject) or affected[len(subject)] in _VITAL_ADJUNCT_PREPS)
+                ):
                     latest = "dead" if action == "kill" else "alive"
     return latest
+
+
+def _final_vital_state(
+    item: SupportEvidence,
+    start: int,
+    stop: int,
+    subject: tuple[str, ...],
+    aliases: Mapping[str, str],
+    later_contexts: Mapping[str, Sequence[tuple[str, str]]] | None,
+) -> tuple[str | None, str]:
+    latest = _later_vital_state(item.context, start, stop, subject, aliases)
+    superseding_target = item.target
+    for later_anchor, later_context in (later_contexts or {}).get(item.target, ()):
+        state = _later_vital_state(later_context, 0, 0, subject, aliases)
+        if state is not None:
+            latest = state
+            superseding_target = later_anchor
+    return latest, superseding_target
+
+
+_PURSUIT_VERB = (
+    r"(?:pursue|search(?:\s+for)?|seek|hunt(?:\s+for)?|investigate|follow|continue|complete|"
+    r"recover|rescue|accept|take\s+up|help|aid|join|fulfill|honou?r|keep|carry\s+out|undertake)"
+)
+_PURSUIT_NOUN = (
+    r"(?:search|quest|plan|lead|effort|pursuit|chase|trail|matter|case|hunt|mission|"
+    r"investigation|inquiry|contract|deal|agreement)"
+)
+_SCOPED_ABANDONMENT_DECISION = re.compile(
+    rf"\b(?:(?:decid(?:es?|ed|ing)|chos(?:e|en)|choos(?:es?|ing))\s+not\s+to\s+{_PURSUIT_VERB}|"
+    rf"(?:refus(?:es?|ed|ing)|declin(?:es?|ed|ing))\s+to\s+{_PURSUIT_VERB}|"
+    rf"decid(?:es?|ed|ing)\s+against\s+(?:pursuing|searching|seeking|hunting|investigating|following|"
+    rf"continuing|completing|recovering|rescuing|accepting|taking\s+up|helping|aiding|joining|"
+    rf"(?:the|its|their|his|her|this|that)\s+{_PURSUIT_NOUN})|"
+    rf"no\s+longer\s+(?:pursues?|pursuing|seeks?|seeking|searches?|searching|hunts?|hunting|"
+    rf"chases?|chasing|tracks?|tracking|intends?\s+to|plans?\s+to))\b",
+    re.IGNORECASE,
+)
+_DIRECT_ABANDONMENT_CUE = re.compile(
+    rf"\b(?:"
+    rf"abandon(?:s|ed|ing)?|"
+    rf"gav(?:e|en?)\s+up|giv(?:es?|ing)\s+up|"
+    rf"drop(?:s|ped|ping)?\s+(?:the|its|their|his|her|this|that)\s+{_PURSUIT_NOUN}|"
+    rf"call(?:s|ed|ing)?\s+off|"
+    rf"abort(?:s|ed|ing)?|"
+    rf"fors(?:ake[sn]?|ook)|"
+    rf"walk(?:s|ed|ing)?\s+away\s+from|"
+    rf"turn(?:s|ed|ing)?\s+(?:away|back)\s+from|"
+    rf"ceas(?:es?|ed|ing)\s+(?:searching|looking|pursuing|chasing|hunting|investigating|tracking|trying|"
+    rf"(?:the|its|their|his|her)\s+{_PURSUIT_NOUN})|"
+    rf"stop(?:s|ped|ping)?\s+(?:searching|looking|pursuing|chasing|hunting|investigating|tracking|trying)|"
+    rf"shelv(?:es?|ed|ing)|"
+    rf"(?:set|sets|setting|put|puts|putting)\s+aside|"
+    rf"le(?:ft|aves?|aving)\s+(?:the\s+{_PURSUIT_NOUN}|it|them)\s+behind|"
+    rf"mov(?:es?|ed|ing)\s+on\s+from\s+(?:the|its|their|his|her|this|that)\s+{_PURSUIT_NOUN}|"
+    rf"cut(?:s|ting)?\s+(?:its|their|his|her)\s+losses|"
+    rf"forfeit(?:s|ed|ing)?|"
+    rf"quit(?:s|ting)?|"
+    rf"withdr(?:ew|aws?|awn|awing)\s+from\s+(?:the|its|their|his|her|this|that)\s+{_PURSUIT_NOUN}|"
+    rf"cancel(?:s|led|ed|ling|ing)?"
+    rf")\b",
+    re.IGNORECASE,
+)
+_OPEN_THREAD_CUE = re.compile(
+    r"\b(?:"
+    r"began|begins?|beginning|"
+    r"start(?:s|ed|ing)?|"
+    r"commenc(?:es?|ed|ing)|"
+    r"initiat(?:es?|ed|ing)|"
+    r"launch(?:es|ed|ing)?|"
+    r"set(?:s|ting)?\s+out|"
+    r"embark(?:s|ed|ing)?|"
+    r"under(?:took|takes?|taking)|"
+    r"t(?:ook|akes?|aking)\s+up|"
+    r"open(?:s|ed|ing)?\s+(?:a|an|the|its|their|his|her)\s+"
+    r"(?:search|quest|hunt|investigation|inquiry|pursuit|effort|mission)|"
+    r"continu(?:es?|ed|ing)|"
+    r"resum(?:es?|ed|ing)|"
+    r"persist(?:s|ed|ing)?|"
+    r"ke(?:pt|eps?)\s+(?:searching|looking|hunting|tracking|pursuing|investigating|working|following|"
+    r"trying|waiting|pressing|pushing)|"
+    r"still|"
+    r"remains?\s+(?:open|unresolved|unfinished|incomplete|missing|unsolved|unfound|at\s+large|ongoing|"
+    r"underway|in\s+progress|unknown|unclear|unanswered|a\s+mystery)|"
+    r"underway|in\s+progress|ongoing|unfinished|unresolved|unsolved|incomplete|not\s+yet|"
+    r"search(?:es|ed|ing)?\s+for|"
+    r"look(?:s|ed|ing)?\s+for|"
+    r"hunt(?:s|ed|ing)?\s+for|"
+    r"sought|seeks?|seeking|"
+    r"pursu(?:es?|ed|ing)|"
+    r"track(?:s|ed|ing)?|"
+    r"investigat(?:es?|ed|ing)|"
+    r"(?:is|are|was|were)\s+(?:searching|looking|hunting|seeking|tracking|pursuing|investigating|"
+    r"preparing|planning|working|waiting)|"
+    r"(?:agreed|agrees?|promised|promises?|vowed|vows?|swore|swears?|planned|plans?|decided|decides?|"
+    r"intends?|intended|hopes?|hoped|wants?|wanted|needs?|needed|aims?|aimed|prepares?|prepared|"
+    r"offered|offers?|tries|tried|attempts?|attempted)\s+to|"
+    r"wonders?\s+(?:what|whether|if|how|where|who|why)|"
+    r"plans?\s+(?:a|an|the|its|their|his|her)\s+(?:search|quest|hunt|investigation|mission|expedition)"
+    r")\b",
+    re.IGNORECASE,
+)
+_CLOSURE_NEGATION = re.compile(
+    r"\b(?:not|never|cannot|can['’]t|won['’]t|wouldn['’]t|couldn['’]t|shouldn['’]t|"
+    r"didn['’]t|doesn['’]t|don['’]t|isn['’]t|aren['’]t|wasn['’]t|weren['’]t|hasn['’]t|haven['’]t|hadn['’]t|"
+    r"failed\s+to|unable\s+to|no\s+longer|found\s+no|refus(?:es?|ed|ing)\s+to|declin(?:es?|ed|ing)\s+to)\b",
+    re.IGNORECASE,
+)
+_CLOSURE_MODAL_OR_SCOPE = re.compile(
+    r"\b(?:if|unless|until|would|could|should|might|may|must|will|perhaps|possibly|allegedly|probably|"
+    r"rumou?red|rumou?r|said|says?|reports?|reported|relays?|relayed|claims?|claimed|"
+    r"believes?|believed|thought|thinks?|doubts?|doubted|denies|denied|"
+    r"hopes?|hoped|wants?|wanted|plans?|planned|intends?|intended|tries|tried|attempts?|attempted|"
+    r"pretends?|pretended|poses?|posed|appears?|seems?|imagines?|imagined)\b",
+    re.IGNORECASE,
+)
+_PRENOMINAL_MODIFIER = re.compile(
+    r"\b(?:the|a|an|his|her|their|its|this|that)\s+"
+    r"(?:broken|captured|slain|closed|stolen|lost|missing|fallen|ruined|destroyed|trapped|mended|resolved)\s+"
+    r"[a-z][\w'’-]*",
+    re.IGNORECASE,
+)
+_INFINITIVE_PHRASE = re.compile(r"\bto\s+[a-z][\w'’-]*", re.IGNORECASE)
+_SETTLED_OUTCOME_IDIOM = re.compile(r"\bnobody\s+could\s+say\s+what\s+became\s+of\b", re.IGNORECASE)
+_RESOLUTION_CUE = re.compile(
+    r"\b(?:"
+    r"resolv(?:es?|ed)|"
+    r"recover(?:s|ed)|"
+    r"retriev(?:es?|ed)|"
+    r"return(?:s|ed)\s+(?:(?:the|a|an|its|their|his|her)\s+\w+|to\s+life|home)|"
+    r"complet(?:es?|ed)|"
+    r"finish(?:es|ed)|"
+    r"fulfill(?:s|ed)|"
+    r"settl(?:es?|ed)|"
+    r"end(?:s|ed)|"
+    r"conclud(?:es?|ed)|"
+    r"clos(?:es?|ed)|"
+    r"solv(?:es?|ed)|"
+    r"mend(?:s|ed)|"
+    r"defeat(?:s|ed)|"
+    r"sl(?:ay|ays|ew|ain)|"
+    r"kill(?:s|ed)|"
+    r"destroy(?:s|ed)|"
+    r"rescu(?:es?|ed)|"
+    r"free(?:s|d)|"
+    r"sav(?:es?|ed)|"
+    r"lift(?:s|ed)|"
+    r"brok(?:e|en)|breaks?|"
+    r"secur(?:es?|ed)|"
+    r"captur(?:es?|ed)|"
+    r"deliver(?:s|ed)|"
+    r"found|finds?|"
+    r"open(?:s|ed)\s+(?:the|a|an)\s+(?:gate|door|vault|portal|lock|chest|passage|way)|"
+    r"le(?:aves?|ft)\s+without\s+a\s+word|depart(?:s|ed)|"
+    r"claim(?:s|ed)\s+(?:the|a|an|his|her|their|its)\s+(?:prize|hoard|crown|throne|reward|bounty|title|victory)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def _closure_clauses(text: str) -> list[str]:
+    clauses: list[str] = []
+    for _, _, sentence in _sentences(_plain(text)):
+        if sentence.startswith("#"):
+            continue
+        if _QUOTED.search(sentence):
+            narrated = _narrated_after_quotes(sentence)
+            if narrated:
+                sentence = narrated
+        if _SENTENCE_LEADING_SCOPE.match(sentence):
+            clauses.append(sentence)
+            continue
+        current = sentence
+        while True:
+            masked = _QUOTED.sub(lambda m: " " * len(m[0]), current)
+            for conjunction in _VITAL_CONJUNCTION.finditer(masked):
+                left = current[:conjunction.start()].strip()
+                right = current[conjunction.end():].strip()
+                if not left or not right or _has_open_scope(left):
+                    continue
+                clauses.append(left)
+                current = right
+                break
+            else:
+                break
+        if current.strip():
+            clauses.append(current.strip())
+    return clauses
+
+
+def _clause_establishes_abandonment(clause: str) -> bool:
+    if _QUOTED.search(clause) or _CLOSURE_MODAL_OR_SCOPE.search(clause):
+        return False
+    scoped = _SCOPED_ABANDONMENT_DECISION.search(clause)
+    if scoped:
+        remaining = clause[:scoped.start()] + " " + clause[scoped.end():]
+        return not _CLOSURE_NEGATION.search(remaining)
+    if _CLOSURE_NEGATION.search(clause):
+        return False
+    return bool(_DIRECT_ABANDONMENT_CUE.search(clause))
+
+
+def _clause_establishes_resolution(clause: str) -> bool:
+    if _QUOTED.search(clause):
+        return False
+    if _SETTLED_OUTCOME_IDIOM.search(clause):
+        return True
+    if (
+        _CLOSURE_NEGATION.search(clause)
+        or _CLOSURE_MODAL_OR_SCOPE.search(clause)
+        or _OPEN_THREAD_CUE.search(clause)
+        or _DIRECT_ABANDONMENT_CUE.search(clause)
+        or _SCOPED_ABANDONMENT_DECISION.search(clause)
+    ):
+        return False
+    cleaned = _PRENOMINAL_MODIFIER.sub(" ", clause)
+    cleaned = _INFINITIVE_PHRASE.sub(" ", cleaned)
+    return bool(_RESOLUTION_CUE.search(cleaned))
+
+
+def _closure_tag_issue(
+    closure_tag: str, text: str, matched_sources: Sequence[tuple[SupportEvidence, str]],
+) -> SupportIssue | None:
+    target = matched_sources[0][0].target if matched_sources else ""
+    clauses = _closure_clauses(text)
+    for _, source in matched_sources:
+        clauses.extend(_closure_clauses(source))
+    if closure_tag == "ABANDONED":
+        if not any(_clause_establishes_abandonment(clause) for clause in clauses):
+            return SupportIssue(text, target, "the cited excerpt does not establish that this thread was abandoned")
+        return None
+    if closure_tag == "RESOLVED":
+        if not any(_clause_establishes_resolution(clause) for clause in clauses):
+            return SupportIssue(
+                text, target,
+                "the cited excerpt does not establish that this thread was resolved",
+            )
+    return None
 
 
 def check_claim_support(
@@ -421,28 +822,39 @@ def check_claim_support(
     *,
     aliases: Mapping[str, str] | None = None,
     current_state: bool = False,
+    later_contexts: Mapping[str, Sequence[tuple[str, str]]] | None = None,
+    closure_tag: str | None = None,
 ) -> SupportIssue | None:
     """Find the first assertion without bounded support in an admitted excerpt."""
     aliases = aliases or {}
     sources = [(item, _source_clauses(item, aliases)) for item in evidence]
+    matched_sources: list[tuple[SupportEvidence, str]] = []
     for _, _, sentence in _sentences(_plain(text)):
         for clause in _clauses(sentence):
             claim = _tokens(clause, aliases)
             if not claim:
                 continue
             matches = [
-                (item, start, stop)
+                (item, source, start, stop)
                 for item, clauses in sources for source, start, stop in clauses
                 if claim == _tokens(source, aliases)
             ]
             if matches:
+                matched_sources.append((matches[0][0], matches[0][1]))
                 subject, action, affected = _role_parts(claim)
-                if current_state and action == "be" and affected in {("alive",), ("dead",)}:
-                    if all(
-                        _later_vital_state(item.context, start, stop, subject, aliases) not in {None, affected[0]}
-                        for item, start, stop in matches
-                    ):
-                        return SupportIssue(clause, matches[0][0].target, "a later observation changes this status")
+                if current_state and action == "be" and affected in {
+                    ("alive",), ("dead",), ("missing",), ("imprisoned",), ("departed",),
+                }:
+                    outcomes = [
+                        _final_vital_state(item, start, stop, subject, aliases, later_contexts)
+                        for item, _, start, stop in matches
+                    ]
+                    if affected in {("alive",), ("dead",)}:
+                        superseded = all(state not in {None, affected[0]} for state, _ in outcomes)
+                    else:
+                        superseded = all(state == "dead" for state, _ in outcomes)
+                    if superseded:
+                        return SupportIssue(clause, outcomes[0][1], "a later observation changes this status")
                 continue
             if not sources:
                 return SupportIssue(clause, "", "no support excerpt is attached")
@@ -451,4 +863,6 @@ def check_claim_support(
                 key=lambda entry: len(set(claim) & set(_tokens(entry[0].assertion, aliases))),
             )
             return SupportIssue(clause, item.target, _discrepancy(clause, [source for source, _, _ in variants], aliases))
+    if closure_tag in {"RESOLVED", "ABANDONED"} and matched_sources:
+        return _closure_tag_issue(closure_tag, text, matched_sources)
     return None

@@ -462,3 +462,113 @@ def test_withheld_claim_support_cannot_change_player_findings_or_draft(tmp_path,
             if artifact.suffix in {".md", ".json"}:
                 assert "GM_ONLY_MARSHAL" not in artifact.read_text()
     assert results[0] == results[1]
+
+
+def test_withheld_later_scene_does_not_supersede_player_npc_status(tmp_path: Path, monkeypatch):
+    """#707: a later withheld death supersedes GM status extraction without affecting players."""
+    from pipelines.summary_native import extract, schema
+    from pipelines.summary_native.authority_inputs import resolve_anchor_span
+
+    player_results = []
+    gm_results = {}
+    for label, later_text in (("dead", "Mira died."), ("quiet", "A guard watched the gate.")):
+        root = cs.state_campaign(tmp_path / label)
+        chapter = next((root / "docs/summaries").glob("002-*.md"))
+        public = "<!-- anchor: opening -->\n### 002.01 Opening\n\nMira is alive.\n\n"
+        chapter.write_text("# Chapter 2\n\n## Scenes\n\n" + public + "### 002.02 Aftermath\n\n" + later_text + "\n")
+        assert cs.run_cli(["build", *cs.common(root), "--force"])[0] == 0
+        records = [
+            _record("opening", "opening", {"players"}, resolve_anchor_span(chapter.read_bytes(), "opening"),
+                    source=chapter.relative_to(root).as_posix()),
+            _record("registry", DOCUMENT_ANCHOR, {"players"}, (root / "docs/entity_registry.yaml").read_bytes(),
+                    source="docs/entity_registry.yaml"),
+        ]
+        write_ledger(root, AuthorityLedger(version=2, campaign="state", revision=1, records=records))
+        cs.fake_models(monkeypatch)
+
+        def reply(client, system, user, model, max_tokens):
+            if "CHAPTERS IN THIS CHUNK: 002-002" in user:
+                ref = dict(chapter=2, target="002.01", assertion="Mira is alive", excerpt="Mira is alive.")
+                status_block = "\n".join([
+                    "- Mira | Alive | — | — [ch 002 / 002.01]",
+                    "  @support " + json.dumps(ref),
+                ])
+                return "\n".join(
+                    h + "\n" + (status_block if h == "## NPC Status" else "- (none)")
+                    for h in schema.STATE_MAP_SECTIONS
+                )
+            return "\n".join(f"{h}\n- (none)" for h in schema.STATE_MAP_SECTIONS)
+
+        monkeypatch.setattr(extract, "render_part", reply)
+        rc, out, err = cs.run_cli([*cs.extract_args(root), "--audience", "players"])
+        assert rc == 0, (out, err)
+        p_state = audience_state_dir(cs.range_dir(root), "players")
+        p_checked = json.loads((p_state / "notes/chunk01.002-002.checked.json").read_text())
+        assert len(p_checked["notes"]) == 1 and p_checked["drops"] == []
+        player_results.append((p_checked["notes"], p_checked["drops"]))
+
+        rc, out, err = cs.run_cli([*cs.extract_args(root)])
+        assert rc == 0, (out, err)
+        g_checked = json.loads((cs.range_dir(root) / "state/notes/chunk01.002-002.checked.json").read_text())
+        gm_results[label] = g_checked
+
+    assert player_results[0] == player_results[1]
+    assert gm_results["quiet"]["notes"] and not gm_results["quiet"]["drops"]
+    assert not gm_results["dead"]["notes"]
+    assert any("002.02" in d["reason"] and "a later observation changes this status" in d["reason"]
+               for d in gm_results["dead"]["drops"])
+
+
+def test_withheld_session_end_state_does_not_supersede_player_npc_status(tmp_path: Path, monkeypatch):
+    """#707: a withheld Session-End State death supersedes GM status extraction without affecting players."""
+    from pipelines.summary_native import extract, schema
+    from pipelines.summary_native.authority_inputs import resolve_anchor_span
+
+    player_results = []
+    gm_results = {}
+    for label, end_text in (("dead", "Mira is dead."), ("quiet", "The party camps at the gate.")):
+        root = cs.state_campaign(tmp_path / label)
+        chapter = next((root / "docs/summaries").glob("002-*.md"))
+        public = "<!-- anchor: opening -->\n### 002.01 Opening\n\nMira is alive.\n\n"
+        chapter.write_text("# Chapter 2\n\n## Scenes\n\n" + public + "## Session-End State\n\n" + end_text + "\n")
+        assert cs.run_cli(["build", *cs.common(root), "--force"])[0] == 0
+        records = [
+            _record("opening", "opening", {"players"}, resolve_anchor_span(chapter.read_bytes(), "opening"),
+                    source=chapter.relative_to(root).as_posix()),
+            _record("registry", DOCUMENT_ANCHOR, {"players"}, (root / "docs/entity_registry.yaml").read_bytes(),
+                    source="docs/entity_registry.yaml"),
+        ]
+        write_ledger(root, AuthorityLedger(version=2, campaign="state", revision=1, records=records))
+        cs.fake_models(monkeypatch)
+
+        def reply(client, system, user, model, max_tokens):
+            if "CHAPTERS IN THIS CHUNK: 002-002" in user:
+                ref = dict(chapter=2, target="002.01", assertion="Mira is alive", excerpt="Mira is alive.")
+                status_block = "\n".join([
+                    "- Mira | Alive | — | — [ch 002 / 002.01]",
+                    "  @support " + json.dumps(ref),
+                ])
+                return "\n".join(
+                    h + "\n" + (status_block if h == "## NPC Status" else "- (none)")
+                    for h in schema.STATE_MAP_SECTIONS
+                )
+            return "\n".join(f"{h}\n- (none)" for h in schema.STATE_MAP_SECTIONS)
+
+        monkeypatch.setattr(extract, "render_part", reply)
+        rc, out, err = cs.run_cli([*cs.extract_args(root), "--audience", "players"])
+        assert rc == 0, (out, err)
+        p_state = audience_state_dir(cs.range_dir(root), "players")
+        p_checked = json.loads((p_state / "notes/chunk01.002-002.checked.json").read_text())
+        assert len(p_checked["notes"]) == 1 and p_checked["drops"] == []
+        player_results.append((p_checked["notes"], p_checked["drops"]))
+
+        rc, out, err = cs.run_cli([*cs.extract_args(root)])
+        assert rc == 0, (out, err)
+        g_checked = json.loads((cs.range_dir(root) / "state/notes/chunk01.002-002.checked.json").read_text())
+        gm_results[label] = g_checked
+
+    assert player_results[0] == player_results[1]
+    assert gm_results["quiet"]["notes"] and not gm_results["quiet"]["drops"]
+    assert not gm_results["dead"]["notes"]
+    assert any("[ch 002 / end]" in d["reason"] and "a later observation changes this status" in d["reason"]
+               for d in gm_results["dead"]["drops"])

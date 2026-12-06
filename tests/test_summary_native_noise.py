@@ -321,3 +321,181 @@ def test_counted_noun_after_shared_modifier_must_match():
     right = noise.analyse_numbers("The 2nd silver dragon waited. [ch 001 / 001.01]", evidence)
     assert right.findings == ()
     assert [r.noise_class for r in right.noise] == ["spelled-number"]
+
+
+def test_negated_ordinal_in_evidence_does_not_support_positive_claim():
+    from pipelines.summary_native import npc_check
+
+    evidence = npc_check.EvidenceIndex.of(npc_check.split_chapters(_scenes_ev(**{
+        "01": "Manshoon never created a third simulacrum.",
+    })))
+    draft = (
+        "## Identity\n\n"
+        "Manshoon created a third simulacrum. [ch 001 / 001.01]\n\n"
+        "## History with the Party\n\n"
+        "- Manshoon never created a third simulacrum. [ch 001 / 001.01]\n"
+    )
+    analysis = noise.analyse_claims(draft, evidence)
+    analysis.accounting.check()
+    assert [f.code for f in analysis.findings] == ["ordinal-inconsistency"]
+    finding = analysis.findings[0]
+    assert "matching polarity" in finding.detail
+    assert "checked History bullet" in finding.detail
+    assert finding.checked_bullet == "- Manshoon never created a third simulacrum. [ch 001 / 001.01]"
+
+
+def test_different_actors_ordinal_does_not_support_claim_and_keeps_history_comparison():
+    from pipelines.summary_native import npc_check
+
+    evidence = npc_check.EvidenceIndex.of(npc_check.split_chapters(_scenes_ev(**{
+        "01": "Borin created a third simulacrum. Manshoon has a second.",
+    })))
+    draft = (
+        "## Identity\n\n"
+        "Manshoon created a third simulacrum. [ch 001 / 001.01]\n\n"
+        "## History with the Party\n\n"
+        "- Borin created a third simulacrum. [ch 001 / 001.01]\n"
+    )
+    analysis = noise.analyse_claims(draft, evidence)
+    analysis.accounting.check()
+    assert [f.code for f in analysis.findings] == ["ordinal-inconsistency"]
+    finding = analysis.findings[0]
+    assert "same actor" in finding.detail
+    assert "checked History bullet" in finding.detail
+    assert finding.checked_bullet == "- Borin created a third simulacrum. [ch 001 / 001.01]"
+
+
+def test_positive_equivalent_ordinal_for_same_actor_is_accepted():
+    from pipelines.summary_native import npc_check
+
+    evidence = npc_check.EvidenceIndex.of(npc_check.split_chapters(_scenes_ev(**{
+        "01": "Manshoon created a third simulacrum. Borin created a second simulacrum.",
+    })))
+    spelled = noise.analyse_numbers("Manshoon created a 3rd simulacrum. [ch 001 / 001.01]", evidence)
+    assert spelled.findings == ()
+    assert [r.noise_class for r in spelled.noise] == ["spelled-number"]
+    possessive = noise.analyse_numbers("Manshoon's 3rd simulacrum hid in the vault. [ch 001 / 001.01]", evidence)
+    assert possessive.findings == ()
+    assert [r.noise_class for r in possessive.noise] == ["spelled-number"]
+    passive_ev = npc_check.EvidenceIndex.of(npc_check.split_chapters(_scenes_ev(**{
+        "01": "A third simulacrum was created by Borin.",
+    })))
+    wrong_passive = noise.analyse_numbers("Manshoon created a third simulacrum. [ch 001 / 001.01]", passive_ev)
+    assert [f.code for f in wrong_passive.findings] == ["ordinal-inconsistency"]
+    right_passive = noise.analyse_numbers("Borin created a 3rd simulacrum. [ch 001 / 001.01]", passive_ev)
+    assert right_passive.findings == ()
+
+
+def test_review_edge_cases_for_polarity_actors_and_history_matching():
+    from pipelines.summary_native import npc_check
+
+    # Curly apostrophe negation
+    curly_ev = npc_check.EvidenceIndex.of(npc_check.split_chapters(_scenes_ev(**{
+        "01": "Manshoon didn\u2019t create a third simulacrum.",
+    })))
+    curly_res = noise.analyse_numbers("Manshoon created a third simulacrum. [ch 001 / 001.01]", curly_ev)
+    assert [f.code for f in curly_res.findings] == ["ordinal-inconsistency"]
+    assert "matching polarity" in curly_res.findings[0].detail
+
+    # Leading intro phrase with comma
+    intro_ev = npc_check.EvidenceIndex.of(npc_check.split_chapters(_scenes_ev(**{
+        "01": "After the ambush, Borin created a third simulacrum.",
+    })))
+    assert [f.code for f in noise.analyse_numbers(
+        "Manshoon created a third simulacrum. [ch 001 / 001.01]", intro_ev,
+    ).findings] == ["ordinal-inconsistency"]
+
+    # Per-token mismatch reasons must not leak from matched tokens to unrelated unsupported tokens
+    leak_ev = npc_check.EvidenceIndex.of(npc_check.split_chapters(_scenes_ev(**{
+        "01": "Manshoon never created a second simulacrum.",
+        "02": "Manshoon created a second simulacrum.",
+    })))
+    leak_res = noise.analyse_numbers(
+        "Manshoon created a second simulacrum and stole 50 gold. [ch 001 / 001.01] [ch 001 / 001.02]",
+        leak_ev,
+    )
+    assert [f.code for f in leak_res.findings] == ["number-inconsistency"]
+    assert "matching polarity" not in leak_res.findings[0].detail
+
+    # Cardinal number with negation and wrong actor
+    card_ev = npc_check.EvidenceIndex.of(npc_check.split_chapters(_scenes_ev(**{
+        "01": "Borin carried 7 keys. Manshoon never carried 7 keys.",
+    })))
+    card_res = noise.analyse_numbers("Manshoon carried 7 keys. [ch 001 / 001.01]", card_ev)
+    assert [f.code for f in card_res.findings] == ["number-inconsistency"]
+
+    # Checked History comparison retains 3rd vs third, multi-word actors, and "did not create"
+    for ev_text, claim, bullet in (
+        (
+            "Borin created a third simulacrum.",
+            "Manshoon created a 3rd simulacrum. [ch 001 / 001.01]",
+            "- Borin created a third simulacrum. [ch 001 / 001.01]",
+        ),
+        (
+            "Laeral Silverhand created a third simulacrum.",
+            "Lord Manshoon created a third simulacrum. [ch 001 / 001.01]",
+            "- Laeral Silverhand created a third simulacrum. [ch 001 / 001.01]",
+        ),
+        (
+            "Manshoon did not create a third simulacrum.",
+            "Manshoon created a 3rd simulacrum. [ch 001 / 001.01]",
+            "- Manshoon did not create a third simulacrum. [ch 001 / 001.01]",
+        ),
+    ):
+        ev = npc_check.EvidenceIndex.of(npc_check.split_chapters(_scenes_ev(**{"01": ev_text})))
+        draft = f"## Identity\n\n{claim}\n\n## History with the Party\n\n{bullet}\n"
+        res = noise.analyse_claims(draft, ev)
+        assert [f.code for f in res.findings] == ["ordinal-inconsistency"], (ev_text, claim)
+        assert res.findings[0].checked_bullet == bullet, (ev_text, claim)
+
+    # Multi-clause splitting, leading subordinator, locative "by", connectors, appositives, double neg, pronouns
+    complex_ev = npc_check.EvidenceIndex.of(npc_check.split_chapters(_scenes_ev(**{
+        "01": (
+            "Although Manshoon never created a third simulacrum, Borin created a third simulacrum. "
+            "The third simulacrum waited by Castle Waterdeep. "
+            "The second simulacrum did not attack the party. "
+            "Manshoon, not Borin, created a fourth simulacrum. "
+            "Without hesitation, Manshoon created a fifth simulacrum. "
+            "Manshoon had no fewer than 6 scrolls. "
+            "Manshoon never failed to create a seventh simulacrum. "
+            "Manshoon never created an eighth simulacrum and kept his ninth simulacrum. "
+            "Silas' tenth simulacrum hid in the vault."
+        ),
+    })))
+    for ok_claim in (
+        "Borin created a third simulacrum. [ch 001 / 001.01]",
+        "Manshoon's third simulacrum waited by Castle Waterdeep. [ch 001 / 001.01]",
+        "The second simulacrum waited in the vault. [ch 001 / 001.01]",
+        "Manshoon created a fourth simulacrum. [ch 001 / 001.01]",
+        "Manshoon created a fifth simulacrum. [ch 001 / 001.01]",
+        "Manshoon had 6 scrolls. [ch 001 / 001.01]",
+        "Manshoon created a seventh simulacrum. [ch 001 / 001.01]",
+        "Manshoon kept his ninth simulacrum. [ch 001 / 001.01]",
+        "Someone created a third simulacrum. [ch 001 / 001.01]",
+        "He created a third simulacrum. [ch 001 / 001.01]",
+        "- No, Borin created a third simulacrum. [ch 001 / 001.01]",
+    ):
+        assert noise.analyse_numbers(ok_claim, complex_ev).findings == (), ok_claim
+    for bad_claim in (
+        "Manshoon created a tenth simulacrum. [ch 001 / 001.01]",
+    ):
+        assert [f.code for f in noise.analyse_numbers(bad_claim, complex_ev).findings] == ["ordinal-inconsistency"]
+
+    # Connector-joined titles/places must not cross-match unrelated actors
+    title_ev = npc_check.EvidenceIndex.of(npc_check.split_chapters(_scenes_ev(**{
+        "01": "Lord of Waterdeep created a third simulacrum. Borin of Waterdeep created a fourth simulacrum.",
+    })))
+    assert [f.code for f in noise.analyse_numbers(
+        "Lord Manshoon created a third simulacrum. [ch 001 / 001.01]", title_ev,
+    ).findings] == ["ordinal-inconsistency"]
+    assert [f.code for f in noise.analyse_numbers(
+        "Manshoon of Waterdeep created a fourth simulacrum. [ch 001 / 001.01]", title_ev,
+    ).findings] == ["ordinal-inconsistency"]
+
+    # Nobody negation
+    nobody_ev = npc_check.EvidenceIndex.of(npc_check.split_chapters(_scenes_ev(**{
+        "01": "Nobody created a third simulacrum.",
+    })))
+    assert [f.code for f in noise.analyse_numbers(
+        "A third simulacrum was created. [ch 001 / 001.01]", nobody_ev,
+    ).findings] == ["ordinal-inconsistency"]

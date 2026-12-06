@@ -447,3 +447,48 @@ def test_manshoon_replay_cli_report_and_review_share_the_same_two_findings():
 
     corrected = npc_verify.verify(draft.replace("third simulacrum", "2nd simulacrum"), evidence, corpus, "", [])
     assert corrected.passed and corrected.advisories == []
+
+
+@pytest.mark.parametrize(("scene_text", "history_bullet", "expected_reason"), [
+    (
+        "Manshoon never created a third simulacrum.",
+        "- Manshoon never created a third simulacrum. [ch 068 / 068.05]",
+        "matching polarity",
+    ),
+    (
+        "Borin created a third simulacrum. Manshoon has a second.",
+        "- Borin created a third simulacrum. [ch 068 / 068.05]",
+        "same actor",
+    ),
+])
+def test_negated_and_other_actor_ordinals_keep_review_adapter_parity(
+    scene_text, history_bullet, expected_reason,
+):
+    from dataclasses import replace
+
+    from pipelines.summary_native import npc_verify
+
+    draft = (
+        "## Identity\n\n"
+        "Manshoon created a third simulacrum. [ch 068 / 068.05]\n\n"
+        "## History with the Party\n\n"
+        f"{history_bullet}\n"
+    )
+    evidence = f"## Chapter 068\n\n### Scene 068.05\n\n{scene_text}\n"
+    corpus = npc_verify.CorpusIndex(frozenset({68}), frozenset({"068.05"}))
+    result = npc_verify.verify(draft, evidence, corpus, "", [])
+    assert result.passed and len(result.advisories) == 1
+    finding = result.advisories[0]
+    assert finding.code == "ordinal-inconsistency"
+    assert expected_reason in finding.detail
+    assert finding.checked_bullet == history_bullet
+
+    selection = replace(_noise_selection(draft, evidence), result=result)
+    items = adapt_selected_verifications(campaign_id=CAMPAIGN_ID, review_id="npc-review", selected=[selection])
+    assert len(items) == 1
+    diagnostic, = items[0].diagnostics
+    assert not diagnostic.blocking
+    assert diagnostic.legacy_code == "ordinal-inconsistency"
+    assert diagnostic.details["checked_bullet"] == history_bullet
+    assert diagnostic.details["comparisons"] == ["ordinal-inconsistency", "same-citation-inconsistency"]
+    assert diagnostic.message == finding.detail
