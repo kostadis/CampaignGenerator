@@ -60,3 +60,54 @@ def test_checked_event_after_quoted_sentence_is_not_dropped():
 def test_dialogue_boundaries_do_not_admit_questions_or_remove_scope(context, excerpt, claim):
     evidence = SupportEvidence(claim, '001.01', excerpt, context, context.index(excerpt))
     assert check_claim_support(claim, [evidence]) is not None
+
+
+@pytest.mark.parametrize('context,claim,excerpt,accepted', [
+    ('"How?" Ren: "Mira escapes."', 'Ren says Mira escapes.', 'Ren: "Mira escapes."', True),
+    ('"How?" Ren: "Mira escapes." Jory opens the gate.', 'Ren says Mira escapes.', 'Ren: "Mira escapes."', True),
+    ('"We leave," Ren says, "at dawn."', '"We leave," Ren says, "at dawn."', '"We leave," Ren says, "at dawn."', True),
+    ('Ren says, "Jory escaped?"', 'Ren says, "Jory escaped?"', 'Ren says, "Jory escaped?"', True),
+    ('Ren says, "Jory escaped?" Mira opens the gate.', 'Ren says, "Jory escaped?"', 'Ren says, "Jory escaped?"', False),
+    ('Ren says, "Jory escaped?" Mira opens the gate.', 'Ren says Jory escaped.', 'Ren says, "Jory escaped?"', False),
+    ('Only at the words "Open sesame!" Ren opens the gate.', 'Ren opens the gate.', 'Ren opens the gate.', False),
+    ('Mira says "Wait!" Ren says, "Jory escaped?"', 'Ren says Jory escaped.', 'Ren says, "Jory escaped?"', False),
+    ('At dawn, "Mira escapes!" The old guard says.', 'Mira escapes.', 'At dawn, "Mira escapes!"', False),
+    ('"Mira escapes!" The old guard said.', '"Mira escapes!" The old guard said.', '"Mira escapes!" The old guard said.', True),
+    ('"Mira escapes!" Éowyn said.', '"Mira escapes!" Éowyn said.', '"Mira escapes!" Éowyn said.', True),
+    ('"Mira escapes!" Jory whispered breathlessly.', '"Mira escapes!" Jory whispered breathlessly.', '"Mira escapes!" Jory whispered breathlessly.', True),
+    ('"Mira escapes!" Jory said under his breath.', '"Mira escapes!" Jory said under his breath.', '"Mira escapes!" Jory said under his breath.', True),
+    ('"Mira escapes!" Jory murmured.', '"Mira escapes!" Jory murmured.', '"Mira escapes!" Jory murmured.', True),
+    ('If the password is "Go now!" Ren opens the gate.', 'Ren opens the gate.', 'Ren opens the gate.', False),
+    ('Unless the password is "Go now!" Ren opens the gate.', 'Ren opens the gate.', 'Ren opens the gate.', False),
+    ('When Mira says "Go now!" Ren opens the gate.', 'Ren opens the gate.', 'Ren opens the gate.', False),
+    ('"Start here." Ren says the gate is open.', 'Ren says the gate is open.', 'Ren says the gate is open.', True),
+    ('Mira says "Wait!" Then Ren says the gate is open.', 'Then Ren says the gate is open.', 'Then Ren says the gate is open.', True),
+    ('"Wait." Éowyn opens the gate.', 'Éowyn opens the gate.', 'Éowyn opens the gate.', True),
+    ('"Wait." *Ren* opens the gate.', '*Ren* opens the gate.', '*Ren* opens the gate.', True),
+    ('"Mira escapes." Jory said at dawn.', '"Mira escapes." Jory said at dawn.', '"Mira escapes." Jory said at dawn.', True),
+])
+def test_dialogue_boundary_review_regressions(context, claim, excerpt, accepted):
+    evidence = SupportEvidence(claim, '001.01', excerpt, context, context.index(excerpt))
+    assert (check_claim_support(claim, [evidence]) is None) is accepted
+
+
+@pytest.mark.parametrize('offset,accepted', [(1, False), (23, True), (None, False)])
+def test_repeated_quote_cannot_borrow_the_narration_offset(offset, accepted):
+    claim = 'Mira opens the gate.'
+    context = '"Mira opens the gate." Mira opens the gate.'
+    evidence = SupportEvidence(claim, '001.01', claim, context, offset)
+    assert (check_claim_support(claim, [evidence]) is None) is accepted
+
+
+@pytest.mark.parametrize('current_state,accepted', [(False, True), (True, False)])
+def test_narrated_suffix_retains_position_for_later_pronoun_status(current_state, accepted):
+    claim = 'Mira is alive.'
+    context = '"Hold on!" Mira is alive. She dies.'
+    evidence = SupportEvidence(claim, '001.01', claim, context, context.index(claim))
+    assert (check_claim_support(claim, [evidence], current_state=current_state) is None) is accepted
+
+
+def test_wider_excerpt_can_support_narration_after_dialogue():
+    claim = 'Mira opens the gate.'
+    context = '"Hold on!" Mira opens the gate.'
+    assert check_claim_support(claim, [SupportEvidence(claim, '001.01', context, context, 0)]) is None

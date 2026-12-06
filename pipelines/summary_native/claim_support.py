@@ -77,12 +77,6 @@ _SOURCE_ANCHOR = re.compile(r"^[ \t]*<!--\s*anchor:[^\n]+?-->[ \t]*(?:\n|$)", re
 _HEADING_LINE = re.compile(r"^[ \t]*#{1,6}[ \t]+[^\n]+\n", re.M)
 _NAME = r"[A-Z][\w’'-]*(?:\s+(?:(?:of|the|and)\s+)?[A-Z][\w’'-]*)*"
 _SPEAKER = re.compile(rf"(?:^|(?<=\s))(?P<actor>(?:The )?{_NAME})\s*:\s*\"(?P<speech>[^\"]+)\"")
-# A capitalized attribution after a quote still scopes the quoted assertion.
-_POST_QUOTE_ATTRIBUTION = re.compile(
-    rf'\s+(?:(?:[Tt]he|[Aa]n?) \w+|{_NAME}|[Hh]e|[Ss]he|[Tt]hey)(?:\s*[:]|\s+'
-    r'(?:said|says?|asked|asks?|replied|replies|answered|answers?|reported|reports?|'
-    r'added|adds?|shouted|shouts?|whispered|whispers?|exclaimed|exclaims?)\b)'
-)
 _ENTITY_HEADING = re.compile(rf"### ((?:The )?{_NAME})$")
 _PASSIVE = re.compile(
     r"^(?P<object>.+?) be (?P<action>hit|trap|raise|free|heal|kill|attack) by (?P<actor>.+)$"
@@ -107,16 +101,6 @@ def _sentences(text: str) -> list[tuple[int, int, str]]:
     result = []
     start = 0
     boundaries = [(match.start(), match.end()) for match in _BOUNDARY.finditer(masked)]
-    # Keep dialogue intact, but do not let its masked punctuation swallow a
-    # following narrated sentence. A postposed speaker tag belongs to the quote.
-    for quote in _QUOTED.finditer(text):
-        following = text[quote.end():]
-        if (
-            quote[0][-2:-1] in {".", "!", "?"}
-            and re.match(r"\s+[A-Z]", following)
-            and not _POST_QUOTE_ATTRIBUTION.match(following)
-        ):
-            boundaries.append((quote.end(), quote.end()))
     boundaries.extend(match.span() for match in _SOURCE_ANCHOR.finditer(text))
     boundaries.extend((match.end() - 1, match.end()) for match in _HEADING_LINE.finditer(masked))
     for left, right in sorted(boundaries):
@@ -259,6 +243,7 @@ def _source_clauses(item: SupportEvidence, aliases: Mapping[str, str]) -> list[t
         if start < offset + len(excerpt) and offset < stop and context[stop:stop + 1] != "?":
             fragment = context[max(start, offset):min(stop, offset + len(excerpt))]
             excerpts.extend((variant, start, stop) for variant in _source_variants(sentence, previous, fragment, aliases))
+            excerpts.extend(_quoted_suffix_variants(context, start, stop, offset, len(excerpt)))
             if heading and _tokens(sentence, aliases) == _tokens(fragment, aliases):
                 if re.match(r"^(?:A|An)\s", sentence):
                     excerpts.append((f"{heading} is {sentence}", start, stop))
@@ -269,18 +254,52 @@ def _source_clauses(item: SupportEvidence, aliases: Mapping[str, str]) -> list[t
     return excerpts
 
 
+def _quoted_suffix_variants(
+    context: str, start: int, stop: int, offset: int, excerpt_length: int,
+) -> list[tuple[str, int, int]]:
+    """Admit a complete narrated suffix inside the actual excerpt, retaining scope and position.
+
+    Keep sentence segmentation unchanged: postposed attribution and adjacent
+    dialogue still need the full containing sentence for their interpretation.
+    """
+    sentence = context[start:stop]
+    masked = _QUOTED.sub(lambda match: " " * len(match[0]), sentence)
+    for quote in _QUOTED.finditer(sentence):
+        if quote[0][-2:-1] not in {".", "!", "?"}:
+            continue
+        suffix_start = start + quote.end()
+        while suffix_start < stop and context[suffix_start].isspace():
+            suffix_start += 1
+        if suffix_start < offset or stop > offset + excerpt_length:
+            continue
+        suffix = context[suffix_start:stop]
+        first = re.match(r"[*_]*([^\W\d_])", suffix)
+        if not first or not first[1].isupper():
+            continue
+        # Leave question-bearing reports to the existing dialogue matcher;
+        # token equality alone cannot distinguish them from an affirmation.
+        if any("?" in quoted[0] for quoted in _QUOTED.finditer(suffix)):
+            continue
+        # Completed reported speech may precede independent narration. Other
+        # qualifications still govern the enclosing sentence and cannot be lost.
+        reports = {"say", "says", "said", "report", "reports", "reported",
+                   "relay", "relays", "relayed", "claim", "claims", "claimed"}
+        if any(match[0].casefold() not in reports
+               for match in _SCOPE.finditer(masked, 0, quote.start())):
+            continue
+        if re.search(r"\b(?:when|while|because|although|whether|whenever|provided|assuming|before|after)\b",
+                     masked[:quote.start()], re.I):
+            continue
+        return [(variant, suffix_start, stop)
+                for variant in (suffix, *_clauses(suffix), *_speech_clauses(suffix))]
+    return []
+
+
 def _source_variants(
     sentence: str, previous: str, fragment: str, aliases: Mapping[str, str],
 ) -> list[str]:
     sentence_tokens = _tokens(sentence, aliases)
     fragment_tokens = _tokens(fragment, aliases)
-    # An unattributed quotation is speech, not a narrated observation.
-    if sentence.startswith('"') and sentence.endswith('"'):
-        return []
-    # A boundary after a dialogue question must not make the question a fact.
-    # Speaker-bound declarative sentences earlier in that same quote may stand.
-    if sentence.endswith('?"'):
-        return _speech_clauses(sentence if sentence_tokens == fragment_tokens else fragment)
     if sentence_tokens == fragment_tokens:
         options = [sentence, *_speech_clauses(sentence)]
         if _DAWN_DUSK.match(sentence):
