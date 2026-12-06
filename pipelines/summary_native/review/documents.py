@@ -130,10 +130,18 @@ def _check_document(root:Path,item:ReviewItem)->tuple[Path,bytes,dict,dict[str,s
     if "thread_registry_sha256" in inputs:
         threads=root/"docs/thread_registry.yaml"
         if inputs["thread_registry_sha256"]!=sha256_bytes(threads.read_bytes()): raise DocumentReviewError("REVIEW_DOCUMENT_STALE: thread registry changed")
+    if "party_sha256" in inputs:
+        party_file=root/"config/party.yaml"
+        if inputs["party_sha256"] is None:
+            if party_file.exists() or party_file.is_symlink(): raise DocumentReviewError("REVIEW_DOCUMENT_STALE: party roster changed")
+        elif not party_file.is_file() or inputs["party_sha256"]!=sha256_bytes(party_file.read_bytes()):
+            raise DocumentReviewError("REVIEW_DOCUMENT_STALE: party roster changed")
     for dependency in (record_path,notes_path,registry,corpus_path,players):
         dependencies[str(dependency.relative_to(root))]=sha256_bytes(dependency.read_bytes())
     if "thread_registry_sha256" in inputs:
         dependencies[str(threads.relative_to(root))]=sha256_bytes(threads.read_bytes())
+    if inputs.get("party_sha256") is not None:
+        dependencies[str(party_file.relative_to(root))]=sha256_bytes(party_file.read_bytes())
     return path,data,record,dependencies
 
 def prepare_document_promotion(campaign_dir:Path,review_id:str,*,document_ids:list[str]):

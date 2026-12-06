@@ -16,6 +16,7 @@ from pathlib import Path
 import yaml
 
 from campaignlib.config import ConfigLocationError, campaign_root_for_config, find_default_config
+from campaignlib.party_config import PARTY_CONFIG_FILENAME
 from campaignlib.players_config import PLAYERS_CONFIG_FILENAME, load_players_config
 from campaignlib.projection_config import PROJECTION_CONFIG_FILENAME, ProjectionConfig, load_projection_config
 from campaignlib.registry import load_registry
@@ -500,7 +501,7 @@ def _after_scan(args, root, config_path, cfg, report, range_dir, summaries_dir, 
     if args.command == "annotate":
         return annotate.run_annotate(
             args, range_dir=range_dir, summaries_dir=summaries_dir, registry_path=registry_path,
-            players_path=_players_path(config_path),
+            players_path=_players_path(config_path), party_path=_party_path(config_path),
         )
     if args.command == "compare":
         return _compare(args, root, range_dir)
@@ -1079,6 +1080,11 @@ def _npc_compose(args, root: Path, report, npc_range_dir: Path, registry_npcs) -
 
 def _players_path(config_path: Path) -> Path:
     return config_path.expanduser().resolve().parent / PLAYERS_CONFIG_FILENAME
+
+
+def _party_path(config_path: Path) -> Path | None:
+    candidate = config_path.expanduser().resolve().parent / PARTY_CONFIG_FILENAME
+    return candidate if candidate.is_file() else None
 
 
 def _extract(args, root: Path, config_path: Path, cfg: dict, report, range_dir: Path, summaries_dir: Path,

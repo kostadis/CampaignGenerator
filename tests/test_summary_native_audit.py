@@ -49,7 +49,7 @@ def _chapters(camp):
 
 
 def _forms_and_words(camp):
-    forms, _, _ = state_sections.load_identity(camp / "docs" / "entity_registry.yaml", camp / "config" / "players.yaml")
+    forms, _, _ = state_sections.load_identity(camp / "docs" / "entity_registry.yaml", camp / "config" / "party.yaml")
     words, _ = npc_forms.load_wordlist()
     return set(forms), words
 

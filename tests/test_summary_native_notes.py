@@ -547,6 +547,12 @@ class TestPartyGrammarFreshness:
         self._write(tmp_path, system_sha256="88b7df8f652c89943c49971bb721b9e721ec9f46a3fc787ed44518fdc2af217c")
         assert freshness.check_party_grammar(tmp_path) is None
 
+    def test_the_pre_637_prompt_retains_party_grammar_compatibility(self, tmp_path):
+        from pipelines.summary_native import freshness
+
+        self._write(tmp_path, system_sha256="d2aa016b3d68fccb6eae7be8a6349e4f5dbe8f1816c3744773c6556627c57455")
+        assert freshness.check_party_grammar(tmp_path) is None
+
     def test_an_older_prompt_is_refused_with_the_extract_command(self, tmp_path):
         from pipelines.summary_native import freshness
 

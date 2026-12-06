@@ -33,7 +33,7 @@ def _check(raw, lo=2, hi=5):
 
 def _identity():
     return state_sections.load_identity(
-        FIXTURE / "docs" / "entity_registry.yaml", FIXTURE / "config" / "players.yaml")
+        FIXTURE / "docs" / "entity_registry.yaml", FIXTURE / "config" / "party.yaml")
 
 
 def _rows(*lines):
@@ -163,6 +163,128 @@ class TestNpcStatusTable:
     def test_pipes_in_a_cell_cannot_break_the_table(self):
         r = _check("## NPC Status\n- Kalan | Alive | the hall / the stair | fine [ch 004 / 004.01]\n")
         assert all(ln.count("|") == 6 for ln in _data_rows(_table(r)[0]))
+
+
+class TestNpcStatusFreshnessAndPartyAuthority:
+    """#637: cross-section ⚠ later surfacing, (max_chapter, max_scene_id) ordering, and party.yaml PC authority."""
+
+    def test_later_concluded_death_surfaces_inline_and_in_report_preserving_five_columns(self):
+        r = _check(
+            "## NPC Status\n"
+            "- Sarith Kzekarit | Alive | the gate | Hostile [ch 002 / 002.01]\n"
+            "## Concluded\n"
+            "- The fight at the gate ends with Sarith's death [ch 004 / 004.01]\n"
+        )
+        table, report = _table(r)
+        (row,) = _data_rows(table)
+        assert row.count("|") == 6  # 5 columns preserved for delta TABLE_WIDTH compatibility
+        assert "| Alive |" in row  # Status cell is NEVER mutated by heuristics
+        assert "; ⚠ later: The fight at the gate ends with Sarith's death [ch 004 / 004.01]" in row
+        assert "## Rows with later notes (1)" in report
+        assert "**Sarith Kzekarit** (Alive, [ch 002 / 002.01]):" in report
+        assert "[concluded] The fight at the gate ends with Sarith's death [ch 004 / 004.01]" in report
+
+    def test_dead_to_alive_transition_orders_by_max_chapter_and_scene_id(self):
+        # Same-chapter Dead -> Alive (004.01 -> 004.02), e.g., dispelled/re-summoned or resurrected creature.
+        r_same = _rows(
+            "- Ilvara | Alive | the doorway | Re-summoned [ch 004 / 004.02]",
+            "- Ilvara | Dead | the doorway | — [ch 004 / 004.01]",
+        )
+        (row_same,) = _data_rows(_table(r_same)[0])
+        assert "| Alive |" in row_same and "[ch 004 / 004.02]" in row_same
+
+        # Cross-chapter Dead -> Alive and `end` ordering after scene ids within a chapter.
+        r_end = _rows(
+            "- Sarith | Alive | the stair | Returned [ch 004 / end]",
+            "- Sarith | Dead | the stair | — [ch 004 / 004.02]",
+        )
+        (row_end,) = _data_rows(_table(r_end)[0])
+        assert "| Alive |" in row_end and "[ch 004 / end]" in row_end
+
+    def test_chronological_first_later_note_selection_and_same_scene_tiebreak(self):
+        # Later event (005.01) beats older concluded (004.01) in the inline cell; both appear in report.
+        r = _check(
+            "## NPC Status\n"
+            "- Sarith | Alive | the gate | Hostile [ch 002 / 002.01]\n"
+            "## Concluded\n"
+            "- Sarith falls at the gate [ch 004 / 004.01]\n"
+            "## Events\n"
+            "- Sarith is raised and seen again at the stair [ch 005 / 005.01]\n"
+        )
+        table, report = _table(r)
+        (row,) = _data_rows(table)
+        assert "; ⚠ later: Sarith is raised and seen again at the stair [ch 005 / 005.01]" in row
+        assert "[concluded] Sarith falls at the gate [ch 004 / 004.01]" in report
+        assert "[event] Sarith is raised and seen again at the stair [ch 005 / 005.01]" in report
+        assert report.index("[concluded]") < report.index("[event]")
+
+        # Exact same (chapter, scene) tie: concluded (2) > world (1) > event (0).
+        r_tie = _check(
+            "## NPC Status\n"
+            "- Sarith | Alive | the gate | Hostile [ch 002 / 002.01]\n"
+            "## Events\n"
+            "- Sarith shouts at the gate [ch 004 / 004.01]\n"
+            "## World\n"
+            "- [NPC] **Sarith** — Sarith guards the gate alone [ch 004 / 004.01]\n"
+            "## Concluded\n"
+            "- The battle ends with Sarith captured [ch 004 / 004.01]\n"
+        )
+        (row_tie,) = _data_rows(_table(r_tie)[0])
+        assert "; ⚠ later: The battle ends with Sarith captured [ch 004 / 004.01]" in row_tie
+
+    def test_lowercase_common_word_does_not_false_match_npc_name(self):
+        ident = state_sections.build_identity([("Stone", [])], [])
+        r = _check(
+            "## NPC Status\n"
+            "- Stone | Alive | the gate | Neutral [ch 002 / 002.01]\n"
+            "## Events\n"
+            "- The party crosses a stone bridge [ch 004 / 004.01]\n"
+        )
+        (row,) = _data_rows(_table(r, identity=ident)[0])
+        assert "⚠ later" not in row
+
+    def test_party_yaml_is_sole_pc_exclusion_authority_and_former_pcs_stay_as_npcs(self, tmp_path):
+        reg = tmp_path / "entity_registry.yaml"
+        reg.write_text(yaml.safe_dump({
+            "version": 1,
+            "entities": [
+                {"name": "Thistle", "type": "npc"},
+                {"name": "Orsik", "type": "npc"},
+            ],
+        }), encoding="utf-8")
+        # players.yaml retains retired player's former PC Orsik (active: false), while party.yaml only lists Thistle.
+        players = tmp_path / "players.yaml"
+        players.write_text(yaml.safe_dump({
+            "players": [
+                {"id": "p1", "name": "Alice", "active": True, "plays": ["Thistle"]},
+                {"id": "p2", "name": "Bob", "active": False, "plays": ["Orsik"]},
+            ],
+        }), encoding="utf-8")
+        party = tmp_path / "party.yaml"
+        party.write_text(yaml.safe_dump({
+            "characters": [{"name": "Thistle", "sheet": "docs/sheets/thistle.pdf"}],
+        }), encoding="utf-8")
+        forms, pcs, amb = state_sections.load_identity(reg, party)
+        assert pcs == {"Thistle"}  # Orsik was removed from party.yaml -> now eligible as an NPC
+        # Active-player helper for `party` attribution also excludes inactive (active: false) players.
+        from pipelines.summary_native import party_notes
+        assert party_notes.active_player_pcs(players, forms) == {"Thistle"}
+        r = _rows(
+            "- Thistle | Alive | the camp | — [ch 002 / 002.01]",
+            "- Orsik | Alive | the forge | Friendly [ch 002 / 002.01]",
+        )
+        table, report = state_sections.npc_status_table([r], forms, pcs, amb)
+        names = [ln.split("|")[1].strip() for ln in _data_rows(table)]
+        assert names == ["Orsik"]
+        assert "Thistle" not in table and "Player-character rows dropped (1)" in report
+
+    def test_missing_party_yaml_skips_pc_exclusion_and_reports_explicitly(self, tmp_path):
+        forms, pcs, amb = state_sections.load_identity(FIXTURE / "docs" / "entity_registry.yaml", tmp_path / "missing.yaml")
+        assert pcs == set()
+        r = _rows("- Thorin Giantfriend | Alive | the stair | Leads [ch 003 / 003.01]")
+        table, report = state_sections.npc_status_table([r], forms, pcs, amb, party_loaded=False)
+        assert "Thorin" in table
+        assert "No config/party.yaml loaded — PC exclusion skipped." in report
 
 
 class TestDeterminism:

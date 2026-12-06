@@ -494,10 +494,12 @@ def check_party_grammar(range_dir: Path) -> str | None:
         return None
     if not isinstance(m, dict):
         return None
-    # The support-attachment revision retained the previous party subject grammar.
+    # The support-attachment revision and the #637 NPC Status guidance revision both retained the
+    # same party subject grammar.
     if m.get("system_sha256") in (
         sha_file(context.PROMPT_DIR / extract.SYSTEM_PROMPT),
         "88b7df8f652c89943c49971bb721b9e721ec9f46a3fc787ed44518fdc2af217c",
+        "d2aa016b3d68fccb6eae7be8a6349e4f5dbe8f1816c3744773c6556627c57455",
     ):
         return None
     rng = m.get("range") or {}
