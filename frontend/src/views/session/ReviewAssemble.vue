@@ -34,10 +34,12 @@ interface Knobs {
   // mattered — did these two scenes use the same rulebook? — and catches a
   // file edited between two renders, which a path alone cannot.
   narration_genre_file?: string | null
-  narration_genre_sha?: string | null
+  narration_genre_sha256?: string | null
   narration_genre_lines?: number | null
   backend?: 'anthropic' | 'dgx' | 'openrouter' | 'claude-code' | 'codex-cli'
 }
+
+type KnobsStatus = 'fresh' | 'stale' | 'legacy' | 'absent'
 
 interface RosterRow {
   index: number
@@ -46,6 +48,7 @@ interface RosterRow {
   tokens: number | null
   lifecycle: { extract: boolean; reviewed: boolean; narrate: boolean; scrub: boolean }
   applied_knobs: Knobs | null
+  knobs_status?: KnobsStatus
   preview: string
 }
 
@@ -108,6 +111,11 @@ const blockReason = computed(() => {
   return `blocked: ${blockingScenes.value.length} scenes not narrated`
 })
 
+function shortSha(digest?: string | null): string {
+  if (!digest) return ''
+  return digest.replace(/^sha256:/, '').slice(0, 12)
+}
+
 // ── Knobs rollup (footer) ─────────────────────────────────────────
 const knobsRollup = computed(() => {
   const counts: Record<string, Record<string, number>> = {
@@ -117,7 +125,12 @@ const knobsRollup = computed(() => {
     backend: {},
   }
   const genres = new Set<string>()
+  let staleCount = 0
   for (const r of roster.value) {
+    if (r.knobs_status === 'stale') {
+      staleCount++
+      continue
+    }
     const k = r.applied_knobs
     if (!k) continue
     counts.prose_mode[k.prose_mode ? 'on' : 'off']++
@@ -128,12 +141,12 @@ const knobsRollup = computed(() => {
     if (k.narration_genre_file) {
       // Group by file+digest: the same path with two digests means the rulebook
       // changed mid-session, which is exactly what this summary should surface.
-      genres.add(k.narration_genre_sha
-        ? `${k.narration_genre_file} @${k.narration_genre_sha}`
+      genres.add(k.narration_genre_sha256
+        ? `${k.narration_genre_file} @${shortSha(k.narration_genre_sha256)}`
         : k.narration_genre_file)
     }
   }
-  return { counts, genres: Array.from(genres) }
+  return { counts, genres: Array.from(genres), staleCount }
 })
 
 // ── Assemble ──────────────────────────────────────────────────────
@@ -299,20 +312,24 @@ onMounted(loadAll)
               <span class="dot" :class="{ ok: r.lifecycle.narrate }">N</span>
               <span class="dot" :class="{ ok: r.lifecycle.scrub }">S</span>
             </div>
-            <div v-if="r.applied_knobs" class="r-chips">
-              <span v-if="r.applied_knobs.prose_mode" class="chip">prose</span>
-              <span v-if="r.applied_knobs.gap_marking" class="chip">gaps</span>
-              <span v-if="r.applied_knobs.reflections" class="chip">reflections</span>
-              <span v-if="r.applied_knobs.backend" class="chip">{{ r.applied_knobs.backend }}</span>
-              <span
-                v-if="r.applied_knobs.narration_genre_file"
-                class="chip wide"
-                :title="`${r.applied_knobs.narration_genre_file}`
-                  + (r.applied_knobs.narration_genre_lines ? ` — ${r.applied_knobs.narration_genre_lines} lines` : '')
-                  + (r.applied_knobs.narration_genre_sha ? ` @${r.applied_knobs.narration_genre_sha}` : '')"
-              >
-                genre
-              </span>
+            <div v-if="r.applied_knobs || r.knobs_status === 'stale'" class="r-chips">
+              <span v-if="r.knobs_status === 'stale'" class="chip warn" title="Narration changed since its .knobs.json was written">knobs stale ⚠</span>
+              <span v-if="r.knobs_status === 'legacy'" class="chip" title="Pre-#370 sidecar without narration_sha256">legacy</span>
+              <template v-if="r.applied_knobs">
+                <span v-if="r.applied_knobs.prose_mode" class="chip">prose</span>
+                <span v-if="r.applied_knobs.gap_marking" class="chip">gaps</span>
+                <span v-if="r.applied_knobs.reflections" class="chip">reflections</span>
+                <span v-if="r.applied_knobs.backend" class="chip">{{ r.applied_knobs.backend }}</span>
+                <span
+                  v-if="r.applied_knobs.narration_genre_file"
+                  class="chip wide"
+                  :title="`${r.applied_knobs.narration_genre_file}`
+                    + (r.applied_knobs.narration_genre_lines ? ` — ${r.applied_knobs.narration_genre_lines} lines` : '')
+                    + (r.applied_knobs.narration_genre_sha256 ? ` @${shortSha(r.applied_knobs.narration_genre_sha256)}` : '')"
+                >
+                  genre
+                </span>
+              </template>
             </div>
             <div v-if="r.preview" class="r-preview">{{ r.preview }}</div>
             <div v-if="!r.lifecycle.narrate" class="r-callout">Not narrated yet — Assemble is blocked.</div>
@@ -333,6 +350,7 @@ onMounted(loadAll)
         </span>
         <span v-if="knobsRollup.genres.length === 1">genre: {{ knobsRollup.genres[0] }}</span>
         <span v-else-if="knobsRollup.genres.length > 1">{{ knobsRollup.genres.length }} different genres ⚠</span>
+        <span v-if="knobsRollup.staleCount > 0" class="warn-msg">{{ knobsRollup.staleCount }} scene(s) knobs stale ⚠</span>
       </div>
 
       <div class="footer-actions">
@@ -545,6 +563,8 @@ onMounted(loadAll)
   color: var(--text-sub);
 }
 .chip.wide { background: #2a2540; color: var(--mauve); }
+.chip.warn { background: #422b1e; color: var(--peach, #fab387); }
+.warn-msg { color: var(--peach, #fab387); font-weight: 600; }
 
 .r-preview {
   font-size: 11px;

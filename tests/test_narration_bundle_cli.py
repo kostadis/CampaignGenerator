@@ -107,6 +107,17 @@ def test_bundle_default_selects_full_plan_and_makes_one_live_exchange(
     assert "content mode: bundle" in out
     assert "provider batch: off" in out
     assert "Model exchanges: 1" in out
+    # #370 review: verify bundled .knobs.json carries real bundle_ceiling and fresh narration_sha256.
+    from session_doc.render_record import read_render_record
+    for path in files:
+        status = read_render_record(path)
+        assert status.status == "fresh" and status.record is not None
+        assert status.record["mode"] == "bundle"
+        assert status.record["bundle_ceiling"] == 32000
+        assert status.record["requested_count"] == 3
+        assert status.record["written_count"] == 3
+        assert status.record["status"] == "success"
+        assert status.record["narration_sha256"].startswith("sha256:")
 
 
 def test_bundle_provider_batch_is_one_item_not_one_item_per_scene(monkeypatch, campaign):

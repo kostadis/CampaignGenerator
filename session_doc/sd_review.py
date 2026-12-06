@@ -172,7 +172,8 @@ def main() -> None:
         for r in rows:
             print(f"{r['scene']:<42} {r['gaps']:>5} {r['ruled']:>6} "
                   f"{r['written']:>8}  {'yes' if r['composed'] else '-'}"
-                  + ("   REVIEW STALE" if r["stale"] else ""))
+                  + ("   REVIEW STALE" if r["stale"] else "")
+                  + ("   KNOBS STALE" if r.get("knobs_status") == "stale" else ""))
         outstanding = [r for r in rows if r["gaps"] and r["written"] < r["gaps"]]
         print()
         if outstanding:
@@ -192,12 +193,18 @@ def main() -> None:
                       "description to write. Nothing to review; "
                       "assemble --require-composed will pass.")
             else:
+                stale = [r["scene"] for r in unmarked if r.get("knobs_status") == "stale"]
+                reason = (
+                    "those narrations have stale .knobs.json sidecars (edited after rendering), "
+                    "predate gap marking, or were rendered without it."
+                    if stale else
+                    "those narrations predate gap marking, or were rendered without it."
+                )
                 print(f"No scene here has gap markers, and {len(unmarked)} of "
                       f"{len(rows)} do not record having been rendered with "
                       f"--gap-marking: "
                       + ", ".join(r["scene"] for r in unmarked) + "\n"
-                      "There is nothing to review yet — those narrations predate "
-                      "gap marking, or were rendered without it.\n"
+                      f"There is nothing to review yet — {reason}\n"
                       "  Re-render with: sd_narrate --gap-marking ...")
         else:
             print("Every gap is written or cut — assemble --require-composed will pass.")

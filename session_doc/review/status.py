@@ -7,12 +7,12 @@ call rather than reimplementing the arithmetic in prose (Principle VI).
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 from campaignlib.textproc import split_frontmatter
 from session_doc.authored import AuthoredError, load_record_for, record_path
 from session_doc.blocks import parse_blocks
+from session_doc.render_record import read_render_record
 from session_doc.review.export import digest
 
 
@@ -32,13 +32,15 @@ def scene_status(narration: Path) -> dict:
     written = sum(1 for g in gaps if g.id in entries
                   and entries[g.id].disposition in ("authored", "cut"))
     composed = narration.with_name(narration.stem + ".composed.md")
+    rec_status = read_render_record(narration)
     return {
         # Zero gaps means two completely different things, and conflating them
         # is an Optimistic Lie: a scene that was never rendered with
         # --gap-marking has nothing to review, while a scene that WAS and came
         # back clean genuinely has none. Reported as "you are done" the first
         # case would tell a GM their review was finished before it had started.
-        "gap_marked": _gap_marked(narration, bool(gaps)),
+        "gap_marked": _gap_marked(narration, bool(gaps), rec_status=rec_status),
+        "knobs_status": rec_status.status,
         "scene": narration.stem,
         "narration": narration.name,
         "gaps": len(gaps),
@@ -56,21 +58,16 @@ def scene_status(narration: Path) -> dict:
     }
 
 
-def _gap_marked(narration: Path, has_markers: bool) -> bool | None:
+def _gap_marked(narration: Path, has_markers: bool, *, rec_status=None) -> bool | None:
     """Was this scene rendered with gap marking on?
 
-    ``True``/``False`` when it can be known, ``None`` when it cannot. The
-    per-scene ``.knobs.json`` records the mode (#454); narrations rendered
-    before that feature carry a sidecar with no such key, which is exactly the
-    unknown case rather than a false one.
+    ``True``/``False`` when it can be known, ``None`` when it cannot (absent,
+    stale, or legacy sidecar lacking ``gap_marking``).
     """
     if has_markers:
         return True
-    sidecar = narration.with_name(narration.stem + ".knobs.json")
-    if not sidecar.is_file():
+    status = rec_status if rec_status is not None else read_render_record(narration)
+    if status.record is None:
         return None
-    try:
-        recorded = json.loads(sidecar.read_text(encoding="utf-8")).get("gap_marking")
-    except (OSError, ValueError):
-        return None
+    recorded = status.record.get("gap_marking")
     return None if recorded is None else bool(recorded)

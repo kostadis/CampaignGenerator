@@ -232,10 +232,9 @@ def _describe_genre_file(resolved_path: str | None) -> ResolvedGenre:
         lines=len(stripped.splitlines()),
         chars=len(stripped),
         preview=stripped[:_GENRE_PREVIEW_CHARS],
-        # Provenance for the per-run knobs snapshot: two runs used the same
-        # rulebook iff these match, and a file edited between runs is visible
-        # without storing 16K of prose in every per-scene sidecar.
-        sha256=hashlib.sha256(stripped.encode("utf-8")).hexdigest()[:12],
+        # Provenance for the per-run knobs snapshot: full 64-hex SHA-256 matching
+        # session_doc/render_record.py (#370); display surfaces slice to 12 chars.
+        sha256=hashlib.sha256(stripped.encode("utf-8")).hexdigest(),
     )
 
 

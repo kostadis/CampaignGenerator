@@ -218,7 +218,7 @@ On success the button is replaced by an **Open in Typora** affordance.
 | Endpoint | What it returns |
 |---|---|
 | `GET /api/editor/pipeline-status` | `{enhance, extract, plan, narrate}` stage status (ok / warn / cold) with ago + counts |
-| `GET /api/editor/scene-roster` | `{scenes: [{index, narrator, scene, tokens, lifecycle, applied_knobs, preview}]}` |
+| `GET /api/editor/scene-roster` | `{scenes: [{index, narrator, scene, tokens, lifecycle, applied_knobs, knobs_status, preview}]}` |
 | `GET /api/editor/activity?limit=N` | `{entries: [...]}` from `activity.jsonl`, newest entries last |
 | `GET /api/editor/narrate/{n}` | Existing one-scene SSE narration route |
 | `GET /api/editor/narrate-bundle?scene=1&scene=2...` | Explicit bundled SSE route with a report-derived terminal result |

@@ -109,7 +109,7 @@ def test_resolved_config_summarises_the_rulebook(tmp_path):
     assert genre.lines == 4
     assert genre.chars == len(RULEBOOK.strip())
     assert genre.preview.startswith("GENRE & REGISTER")
-    assert len(genre.sha256) == 12
+    assert len(genre.sha256) == 64
     assert genre.error is None
 
 
@@ -191,13 +191,20 @@ def test_knobs_snapshot_records_identity_not_text():
     from server.routers.scene_editor import _narrate_knobs_snapshot
     from server.session_editor_config_service import ResolvedGenre
 
+    full_sha = "a" * 64
     genre = ResolvedGenre(path="/c/voice/_genre.md", exists=True, lines=61,
-                          chars=7351, preview="GENRE…", sha256="abc123abc123")
+                          chars=7351, preview="GENRE…", sha256=full_sha)
     snap = _narrate_knobs_snapshot(_cfg_stub("/c/voice/_genre.md", genre))
 
     assert snap["narration_genre_file"] == "/c/voice/_genre.md"
-    assert snap["narration_genre_sha"] == "abc123abc123"
+    assert snap["narration_genre_sha256"] == f"sha256:{full_sha}"
+    assert "narration_genre_sha" not in snap
     assert snap["narration_genre_lines"] == 61
+    # Empty sha256 on an existing genre stub does not emit a malformed "sha256:" prefix.
+    empty_sha = _narrate_knobs_snapshot(
+        _cfg_stub("/c/voice/_genre.md", ResolvedGenre(path="/c/voice/_genre.md", exists=True, lines=1))
+    )
+    assert "narration_genre_sha256" not in empty_sha
     # The old key carried the whole document into every per-scene sidecar.
     assert "narration_genre" not in snap
 
@@ -210,7 +217,8 @@ def test_knobs_snapshot_omits_digest_when_the_file_is_gone():
     snap = _narrate_knobs_snapshot(_cfg_stub("/c/voice/_gone.md", genre))
 
     assert snap["narration_genre_file"] == "/c/voice/_gone.md"
-    assert "narration_genre_sha" not in snap  # nothing was read, so claim nothing
+    assert "narration_genre_sha256" not in snap  # nothing was read, so claim nothing
+    assert "narration_genre_sha" not in snap
 
 
 # ── #303: an empty relocated field is not a relocation ──────────────────────

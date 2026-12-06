@@ -81,7 +81,20 @@ def test_a_sidecar_without_the_key_is_unknown(tmp_path):
 def test_an_unreadable_sidecar_is_unknown_rather_than_an_error(tmp_path):
     n = scene(tmp_path)
     n.with_name(n.stem + ".knobs.json").write_text("{not json", encoding="utf-8")
-    assert scene_status(n)["gap_marked"] is None
+    row = scene_status(n)
+    assert row["gap_marked"] is None
+    assert row["knobs_status"] == "stale"
+
+
+def test_a_stale_sidecar_is_not_trusted_and_flagged_in_status(tmp_path):
+    d = tmp_path / "narration"
+    n = scene(d, 1, knobs={"gap_marking": True, "narration_sha256": "sha256:" + "0" * 64})
+    row = scene_status(n)
+    assert row["gap_marked"] is None
+    assert row["knobs_status"] == "stale"
+    out = status(d)
+    assert "KNOBS STALE" in out
+    assert "will pass" not in out
 
 
 # ── what the CLI says about it ──────────────────────────────────────────────

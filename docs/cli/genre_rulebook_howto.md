@@ -166,13 +166,13 @@ and by content digest:
 
 ```json
 { "narration_genre_file": "…/voice/_genre.md",
-  "narration_genre_sha": "a1b2c3d4e5f6",
+  "narration_genre_sha256": "sha256:a1b2c3d4e5f6…",
   "narration_genre_lines": 61 }
 ```
 
 Two scenes used the same rulebook if and only if the digests match. A differing digest on the
 same path means the file was edited between the two renders — which a path alone could never
-have told you. If `narration_genre_sha` is absent, the file did not resolve and that scene has
+have told you. If `narration_genre_sha256` is absent or `null`, the file did not resolve and that scene has
 no genre rules in it.
 
 ## Verifying a rulebook rule is really being followed
@@ -228,7 +228,7 @@ worthless one in out-of-the-abyss.
 | `REFUSING: profiles carry genre text but there is no rulebook at <p>` | Nothing to seed a file from | Write the file first |
 | `--prefer-file and --prefer-yaml are mutually exclusive` | Both flags passed | Pick one |
 | `nothing to migrate — paths.genre_file is already set to …` | Already migrated | Nothing to do |
-| Renders read generic, no warnings you noticed | Most likely an unmigrated campaign or a bad path | Check the drawer's status line, then a scene's `.knobs.json` for `narration_genre_sha` |
+| Renders read generic, no warnings you noticed | Most likely an unmigrated campaign or a bad path | Check the drawer's status line, then a scene's `.knobs.json` for `narration_genre_sha256` |
 | The rulebook's rule is ignored but everything else looks right | The rule may never have arrived — or the rule agrees with the model's default and you cannot tell | Test with a rule that contradicts the default (see above) |
 
 ## Reference
@@ -238,6 +238,6 @@ worthless one in out-of-the-abyss.
 - CLI flag: `sd_narrate --narration-genre-file PATH`.
 - Inline-vs-block threshold: `session_doc/narrate.py::GENRE_INLINE_MAX_CHARS` (200).
 - Migration: `python -m server.migrate_narrate_genre --campaign-dir DIR`.
-- Run record keys: `narration_genre_file`, `narration_genre_sha`, `narration_genre_lines`.
+- Run record keys: `narration_genre_file`, `narration_genre_sha256`, `narration_genre_lines`.
 - Tests: `tests/test_narrate_genre.py`, `tests/test_narrate_genre_file.py`,
   `tests/test_migrate_narrate_genre.py`, `tests/test_editor_config_genre_multiline.py`.
