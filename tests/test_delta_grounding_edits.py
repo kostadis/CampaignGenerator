@@ -16,7 +16,7 @@ WORLD = (
     "The Lantern Guild buys blades. [ch 001 / 001.01]\r\n"
     "\r\n"
     "## Threads\n"
-    "The forge is cold. [ch 002 / entry]\n"
+    "The forge is cold. [ch 002 / 002.01]\n"
     "| Thread | Status |\n"
     "|---|---|\n"
     "| Forge | cold |\n"
@@ -91,7 +91,7 @@ def test_support_must_be_an_exact_selected_source_span():
 def test_reconstruction_applies_only_approved_and_keeps_untouched_bytes():
     a = prop("party", 3, "Ruck is a mason.\n")
     b = prop("world_state", 4, "The Lantern Guild buys blades and plate. [ch 001 / 001.01]")  # CRLF line, no ending
-    c = prop("world_state", 7, "The forge is lit. [ch 002 / entry]")
+    c = prop("world_state", 7, "The forge is lit. [ch 002 / 002.01]")
     decisions = {a.proposal_id: ge.DecisionEntry(decision="approve"),
                  b.proposal_id: ge.DecisionEntry(decision="approve"),
                  c.proposal_id: ge.DecisionEntry(decision="reject")}
@@ -217,12 +217,35 @@ def test_table_width_checks_rows_and_baseline():
 
 def test_citations_must_resolve_to_baseline_or_selected_sources():
     base = {"world_state": WORLD}
-    new_targets = gc.new_targets_for_sources({3: "### 003.01 The New Fire\n"})
-    assert (3, "003.01") in new_targets and (3, "entry") in new_targets
-    cand = WORLD + b"\nNew fact. [ch 003 / 003.01]\nInherited. [ch 001 / 001.01]\nBogus. [ch 003 / 003.09]\nFar. [ch 074 / entry]\n"
+    new_targets = gc.new_targets_for_sources({
+        3: "## Scenes\n\n### 003.01 The New Fire\n\n## NPCs\n\n### Ruck\n",
+    })
+    assert (3, "003.01") in new_targets and (3, "npcs") in new_targets
+    assert (3, "spells") not in new_targets and (3, "entry") not in new_targets
+    cand = (
+        WORLD
+        + b"\nNew fact. [ch 003 / 003.01]\n"
+        + b"Section alias. [ch 003 / NPCs]\n"
+        + b"Inherited. [ch 001 / 001.01]\n"
+        + b"Missing section. [ch 003 / spells]\n"
+        + b"Bogus. [ch 003 / 003.09]\n"
+        + b"Far. [ch 074 / entry]\n"
+    )
     report = gc.check_documents(base, {"world_state": cand}, new_targets=new_targets)
     bad = sorted(f.detail.split("]")[0] for f in report.blocking if f.code == gc.CITATION_UNRESOLVED)
-    assert bad == ["[ch 003 / 003.09", "[ch 074 / entry"]
+    assert bad == ["[ch 003 / 003.09", "[ch 003 / spells", "[ch 074 / entry"]
+    # A selected source with zero valid targets still reports CITATION_UNRESOLVED (not CITATION_CUSTODY).
+    empty_targets = gc.new_targets_for_sources({3: "# Chapter 3\n\nJust prose, no recognized headings.\n"})
+    assert empty_targets == frozenset()
+    rep = gc.check_documents(
+        base,
+        {"world_state": WORLD + b"\nMissing target. [ch 003 / 003.01]\n"},
+        new_targets=empty_targets,
+        new_chapters=frozenset({3}),
+        custody=lambda c, _e: object() if c in (1, 2) else None,
+    )
+    assert [f.code for f in rep.blocking] == [gc.CITATION_UNRESOLVED]
+    assert "[ch 003 / 003.01]" in rep.blocking[0].detail
 
 
 def test_consistency_call_returns_findings_and_never_approves(monkeypatch):

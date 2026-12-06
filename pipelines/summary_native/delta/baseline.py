@@ -476,7 +476,6 @@ def baseline_documents(baseline: GroundingBaseline, campaign_dir: Path | str) ->
 # --------------------------------------------------------------------------- claims custody
 
 _CHAPTER_FILE = re.compile(r"^(\d{3,})-.*\.md$")
-_SCENE_ENTRY = re.compile(r"^\d{3}\.\d{2}$")
 
 
 def _custody_rows(campaign_dir: Path, manifest: GenerationManifest,
@@ -543,7 +542,8 @@ def custody_resolver(baseline: GroundingBaseline, campaign_dir: Path | str):
 
     ``(chapter, entry)`` resolves to the ``ContentIdentity`` of the baseline's summary for that chapter,
     or ``None`` when the baseline does not hold it (its support was removed or never inherited) or when
-    a scene-id entry no longer appears in that chapter's text.  Unreviewed drift refuses first.
+    ``entry`` does not resolve to a real heading target in that chapter's text (``notes.chapter_targets_of``).
+    Unreviewed drift refuses first.
     """
     if not baseline.usable:
         raise DeltaRefusal("the baseline has unreviewed drift; adopt it before resolving custody", EXIT_REFUSAL)
@@ -553,6 +553,7 @@ def custody_resolver(baseline: GroundingBaseline, campaign_dir: Path | str):
 def custody_resolver_for_generation(campaign_dir: Path | str, generation_id: str):
     """The same resolver, keyed by the generation a delta lineage record names (used by the claims
     selection, which only has the lineage record)."""
+    from pipelines.summary_native import notes
     from pipelines.summary_native.promotion.models import ContentIdentity
 
     root = Path(campaign_dir).absolute()
@@ -561,17 +562,27 @@ def custody_resolver_for_generation(campaign_dir: Path | str, generation_id: str
     except (PromotionError, OSError, ValueError) as exc:
         raise _refuse_promotion(exc) from exc
 
+    cache: dict[int, tuple[ContentIdentity, set[str]] | None] = {}
+
     def resolve(chapter: int, entry: str) -> ContentIdentity | None:
-        found = rows.get(chapter)
-        if found is None:
+        if chapter not in cache:
+            found = rows.get(chapter)
+            if found is None:
+                cache[chapter] = None
+            else:
+                rel, digest = found
+                try:
+                    data = (root / rel).read_bytes()
+                except OSError:
+                    cache[chapter] = None
+                else:
+                    targets = notes.chapter_targets_of(data.decode("utf-8", "replace"), chapter)
+                    cache[chapter] = (ContentIdentity(path=rel, sha256=digest, size=len(data)), targets)
+        cached = cache[chapter]
+        if cached is None:
             return None
-        rel, digest = found
-        try:
-            data = (root / rel).read_bytes()
-        except OSError:
-            return None
-        if _SCENE_ENTRY.match(entry.strip()) and entry.strip().encode("utf-8") not in data:
-            return None
-        return ContentIdentity(path=rel, sha256=digest, size=len(data))
+        identity, targets = cached
+        target = notes.normalize_target(entry)
+        return identity if target and target in targets else None
 
     return resolve

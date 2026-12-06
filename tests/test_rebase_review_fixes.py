@@ -116,3 +116,14 @@ def test_a_rejected_chapter_whose_cited_scene_was_removed_does_not_block_the_che
     code = cli.main(["delta", "grounding", "check", "--plan", plan_id, "--campaign-dir", str(fx.root), "--json"])
     out = capsys.readouterr().out
     assert code == 0 and "has no baseline custody" not in out, out[-1500:]
+    # #597: rejected_custody_resolver enforces notes.chapter_targets_of against the retained old snapshot.
+    from pipelines.summary_native.delta import baseline as bl
+    state = rebase.load_state(fx.root, plan_id)
+    resolve = rebase.rejected_custody_resolver(state, bl.custody_resolver(bl.bind(fx.root), fx.root), {4})
+    assert resolve(5, "005.01") is not None  # retained in old snapshot
+    assert resolve(5, "locations") is not None and resolve(5, "Locations") is not None
+    assert resolve(5, "no-such-target") is None
+    assert resolve(5, "entry") is None
+    assert resolve(5, "spells") is None
+    assert resolve(5, "004.01") is None  # wrong chapter prefix
+    assert resolve(5, "005.09") is None  # only on disk, not in retained old snapshot

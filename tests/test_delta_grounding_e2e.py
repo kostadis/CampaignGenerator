@@ -224,6 +224,112 @@ def test_quickstart_step_12_removed_inherited_support_blocks_with_targeted_messa
     assert code == 1
 
 
+def test_custody_blocks_unsupported_non_scene_target_on_held_chapter(campaign, capsys, monkeypatch):
+    """#597: a nonexistent non-scene target like [ch 001 / no-such-target] must produce CITATION_CUSTODY."""
+    root, source = campaign
+    pid, _ = prepare(
+        capsys, root, source, monkeypatch,
+        "{line}\n" + NEW_LINE + "\nBogus inherited target. [ch 001 / no-such-target]",
+    )
+    code = cli.main(["delta", "grounding", "check", "--plan", pid, "--campaign-dir", str(root), "--json"])
+    captured = capsys.readouterr()
+    assert code == 1
+    report = json.loads(captured.out)["data"]
+    custody = [f for f in report["findings"] if f["code"] == "CITATION_CUSTODY"]
+    assert custody and report["passed"] is False
+    assert "[ch 001 / no-such-target]" in custody[0]["detail"]
+
+
+def test_custody_rejects_scene_substring_in_prose_and_missing_section_while_accepting_present_section(
+    campaign, capsys, monkeypatch,
+):
+    """#597: scene ids must be real ### headings, and section keys must match actual ## headings."""
+    from pipelines.summary_native import notes
+    from pipelines.summary_native.delta import baseline as bl
+
+    root, _source = campaign
+    # Chapter 1 has ### 001.01, ## NPCs, ## Locations, ## Memorable Moments, ## Session-End State
+    # (no ## Spells, no ### 001.99 heading).
+    ch1 = root / "docs/summaries/001-fixture.md"
+    original = ch1.read_text(encoding="utf-8")
+    assert "### 001.01" in original and "## NPCs" in original and "## Spells" not in original
+    resolve = bl.custody_resolver(bl.bind(root), root)
+    assert resolve(1, "001.01") is not None
+    assert resolve(1, "no-such-target") is None
+    assert resolve(1, "forge") is None
+    assert resolve(1, "entry") is None
+    assert resolve(1, "spells") is None
+    assert resolve(1, "002.01") is None  # wrong chapter prefix
+    # Present section headings resolve by canonical key AND heading alias.
+    assert resolve(1, "npcs") is not None
+    assert resolve(1, "NPCs") is not None
+    assert resolve(1, "Memorable Moments") is not None
+    assert resolve(1, "moment") is not None
+    assert resolve(1, "Session-End State") is not None
+    assert resolve(1, "end") is not None
+    # A scene id that only appears in prose (not as a ### heading) must NOT resolve.
+    prose_with_id = original + "\nSee also 001.99 in the margins.\n"
+    assert notes.chapter_target_exists(prose_with_id, 1, "001.99") is False
+    assert notes.chapter_target_exists(prose_with_id, 1, "001.01") is True
+
+
+def test_multipart_inherited_citations_resolve_through_claims_custody_and_reject_bad_part(
+    campaign, capsys, monkeypatch,
+):
+    """#597: semicolon-delimited multi-part inherited citations must pass claims selection when valid and fail when any part is bogus."""
+    from campaignlib.grounding_config import promotion_config_from_summary_native
+    from pipelines.summary_native.claims.selection import mandatory_source_closure
+    from pipelines.summary_native.promotion.errors import PromotionError
+    from pipelines.summary_native.promotion.manifest import build_bundle_selection
+    from pipelines.summary_native.promotion.settings import load_settings
+    from pipelines.summary_native.review.store import load_campaign_identity
+
+    root, source = campaign
+    pid, _ = prepare(
+        capsys, root, source, monkeypatch,
+        "{line}\n" + NEW_LINE + "\nCombined inherited beat. [ch 001 / 001.01; ch 002 / npcs]",
+    )
+    checked = run(capsys, root, "grounding", "check", "--plan", pid)
+    assert checked["passed"] is True
+    staged = run(capsys, root, "grounding", "preview", "--plan", pid)["staged"]
+    rules = promotion_config_from_summary_native(
+        load_settings(str(root / "config/config.yaml")).summary_native
+    ).rule_versions
+    bundle = build_bundle_selection(
+        root, out_root=staged["request"]["out_root"], since=4, until=4,
+        campaign_id=str(load_campaign_identity(root).campaign_id),
+        review_id="mp-check", rule_versions=rules,
+        config_path=root / "config/grounding.yaml",
+    )
+    selection = mandatory_source_closure(
+        root, bundle, effective_horizon="through-chapter-4", audience="gm", rule_versions=rules,
+    )
+    cited_paths = {src.path for src in selection.sources}
+    assert "docs/summaries/001-fixture.md" in cited_paths
+    assert "docs/summaries/002-fixture.md" in cited_paths
+
+    # Corrupt one part of the multi-part citation in the staged draft -> claims selection must reject it.
+    staged_ws = root / staged["request"]["out_root"] / "ch004-004/state/drafts/world_state.draft.md"
+    staged_ws.write_text(
+        staged_ws.read_text(encoding="utf-8").replace(
+            "[ch 001 / 001.01; ch 002 / npcs]",
+            "[ch 001 / 001.01; ch 002 / no-such-target]",
+        ),
+        encoding="utf-8",
+    )
+    bundle_bad = build_bundle_selection(
+        root, out_root=staged["request"]["out_root"], since=4, until=4,
+        campaign_id=str(load_campaign_identity(root).campaign_id),
+        review_id="mp-check-bad", rule_versions=rules,
+        config_path=root / "config/grounding.yaml",
+    )
+    with pytest.raises(PromotionError, match="no-such-target") as err:
+        mandatory_source_closure(
+            root, bundle_bad, effective_horizon="through-chapter-4", audience="gm", rule_versions=rules,
+        )
+    assert err.value.code == "CLAIMS_SOURCE_MISSING"
+
+
 def _record_approval(root, pid):
     """An explicit GM approval recorded against the current hashes (the record `apply` requires)."""
     from pipelines.summary_native.delta import review_binding as rb

@@ -23,6 +23,8 @@ from pipelines.summary_native.authority import NoteRecord, RulingRecord, load_le
 
 
 _CITATION = re.compile(r"\[ch\s+(\d+)\s*/\s*([^\]]+)\]", re.IGNORECASE)
+_CITATION_BRACKET = re.compile(r"\[ch\s+\d+\s*/[^\]]*\]", re.IGNORECASE)
+_CITATION_PART = re.compile(r"ch\s+(\d+)\s*/\s*([^;\]]+)", re.IGNORECASE)
 _MARKDOWN_LINK = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
 
 
@@ -108,44 +110,46 @@ def _discovered_rows(root: Path, bundle: BundleSelection, inherited: InheritedCu
             text = (root / identity.path).read_text(encoding="utf-8")
         except (OSError, UnicodeError):
             continue
-        for match in _CITATION.finditer(text):
-            chapter = int(match.group(1))
-            entry = chapters.get(chapter)
-            inherited_entry = False
-            if not entry and inherited is not None:
-                custody = inherited(chapter, match.group(2).strip())
-                if custody is None:
-                    raise PromotionError(
-                        f"inherited citation [ch {chapter:03d} / {match.group(2).strip()}] has no baseline custody: "
-                        f"chapter {chapter} is not in the selected corpus and the baseline does not hold it "
-                        "(its support was removed or never inherited)",
-                        code="CLAIMS_SOURCE_MISSING",
-                    )
-                entry = {"path": custody.path, "sha256": custody.sha256}
-                inherited_entry = True
-            if not entry:
-                raise PromotionError(f"cited chapter {chapter} is absent from the selected corpus inventory", code="CLAIMS_SOURCE_MISSING")
-            path = root / entry["path"]
-            actual = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else "missing"
-            if actual != entry.get("sha256"):
-                raise PromotionError(_stale_message(f"chapter {chapter}", entry["path"], entry.get("sha256"), actual),
-                                     code="CLAIMS_SOURCE_STALE")
-            key = (entry["path"], f"ch {chapter} / {match.group(2).strip()}", "citation")
-            if key in seen:
-                continue
-            seen.add(key)
-            found_identity = _identity(root, path)
-            row = (found_identity, SourceKind.SUMMARY, SourceRole.COUNTERPART,
-                   AuthorityClass.TABLE, "mapping_evidence", key[1], (), {}, "gm")
-            discovered.append(row)
-            linked_paths.add(found_identity.path)
-            # A delta's baseline vouches for this exact inherited dependency.
-            # Keep it in custody and verify its bytes, but do not reinterpret its
-            # prose/links and recursively reopen historical chapters. Selected
-            # sources still traverse normally, including missing-link refusals.
-            if not inherited_entry and found_identity.path not in queued:
-                queued.add(found_identity.path)
-                queue.append(found_identity)
+        for bracket in _CITATION_BRACKET.finditer(text):
+            for match in _CITATION_PART.finditer(bracket.group(0)):
+                chapter = int(match.group(1))
+                raw_target = match.group(2).strip()
+                entry = chapters.get(chapter)
+                inherited_entry = False
+                if not entry and inherited is not None:
+                    custody = inherited(chapter, raw_target)
+                    if custody is None:
+                        raise PromotionError(
+                            f"inherited citation [ch {chapter:03d} / {raw_target}] has no baseline custody: "
+                            f"chapter {chapter} is not in the selected corpus and the baseline does not hold this target "
+                            "(its support was removed or never inherited)",
+                            code="CLAIMS_SOURCE_MISSING",
+                        )
+                    entry = {"path": custody.path, "sha256": custody.sha256}
+                    inherited_entry = True
+                if not entry:
+                    raise PromotionError(f"cited chapter {chapter} is absent from the selected corpus inventory", code="CLAIMS_SOURCE_MISSING")
+                path = root / entry["path"]
+                actual = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else "missing"
+                if actual != entry.get("sha256"):
+                    raise PromotionError(_stale_message(f"chapter {chapter}", entry["path"], entry.get("sha256"), actual),
+                                         code="CLAIMS_SOURCE_STALE")
+                key = (entry["path"], f"ch {chapter} / {raw_target}", "citation")
+                if key in seen:
+                    continue
+                seen.add(key)
+                found_identity = _identity(root, path)
+                row = (found_identity, SourceKind.SUMMARY, SourceRole.COUNTERPART,
+                       AuthorityClass.TABLE, "mapping_evidence", key[1], (), {}, "gm")
+                discovered.append(row)
+                linked_paths.add(found_identity.path)
+                # A delta's baseline vouches for this exact inherited dependency.
+                # Keep it in custody and verify its bytes, but do not reinterpret its
+                # prose/links and recursively reopen historical chapters. Selected
+                # sources still traverse normally, including missing-link refusals.
+                if not inherited_entry and found_identity.path not in queued:
+                    queued.add(found_identity.path)
+                    queue.append(found_identity)
         for match in _MARKDOWN_LINK.finditer(text):
             raw_link = match.group(1).split("#", 1)[0]
             if not raw_link or "://" in raw_link:

@@ -28,6 +28,7 @@ from pipelines.summary_native.npc_chunked import INVALID, OUTSIDE_CHUNK, SPAN_NO
 NO_CHAPTER = 9999
 
 _SCENE_HEADING_RE = re.compile(r"^### (\d{3}\.\d{2})\b", re.M)
+_SCENE_ID_RE = re.compile(r"^\d{3}\.\d{2}$")
 #: The target part of a citation, when it is words (a section's heading text), not a scene id.
 _WORD_TARGET_RE = re.compile(r"(ch \d{3} / )([A-Za-z][A-Za-z -]*[A-Za-z])(?=[;\]])")
 
@@ -83,6 +84,42 @@ def targets_of(text: str) -> set[str]:
         if m and m.group(1) in _H2_TO_KEY:
             targets.add(_H2_TO_KEY[m.group(1)])
     return targets
+
+
+def normalize_target(raw_target: str) -> str:
+    """Normalise a citation target to its canonical scene id or section key.
+
+    Section heading text (and aliases in ``HEADING_KEYS``) maps case-insensitively to its
+    canonical key (e.g. ``"NPCs"`` -> ``"npcs"``, ``"Memorable Moments"`` -> ``"moment"``).
+    Any other string is returned stripped, unchanged.
+    """
+    target = raw_target.strip()
+    if _SCENE_ID_RE.fullmatch(target):
+        return target
+    return HEADING_KEYS.get(target.casefold(), target)
+
+
+def chapter_targets_of(text: str, chapter: int) -> set[str]:
+    """All valid full-mode citation targets present in ``chapter``'s text.
+
+    Scene ids (``NNN.SS``) must match ``### NNN.SS`` with ``int(NNN) == chapter``; section keys
+    come from recognized ``##`` headings present in ``text``.
+    """
+    return {
+        t for t in targets_of(text)
+        if not _SCENE_ID_RE.fullmatch(t) or int(t[:3]) == chapter
+    }
+
+
+def chapter_target_exists(text: str, chapter: int, raw_target: str) -> bool:
+    """Return True iff ``raw_target`` resolves to a real heading target in ``chapter``'s text.
+
+    Scene ids (``NNN.SS``) must belong to ``chapter`` and match an actual ``### NNN.SS`` heading
+    (not a raw substring in prose). Section targets must normalise via ``HEADING_KEYS`` to a
+    ``schema.SECTION_TARGETS`` key whose ``##`` heading is present in ``text``.
+    """
+    target = normalize_target(raw_target)
+    return bool(target) and target in chapter_targets_of(text, chapter)
 
 
 # ── Citations ───────────────────────────────────────────────────────────────
