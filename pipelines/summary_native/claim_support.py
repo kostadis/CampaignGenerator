@@ -77,6 +77,12 @@ _SOURCE_ANCHOR = re.compile(r"^[ \t]*<!--\s*anchor:[^\n]+?-->[ \t]*(?:\n|$)", re
 _HEADING_LINE = re.compile(r"^[ \t]*#{1,6}[ \t]+[^\n]+\n", re.M)
 _NAME = r"[A-Z][\w’'-]*(?:\s+(?:(?:of|the|and)\s+)?[A-Z][\w’'-]*)*"
 _SPEAKER = re.compile(rf"(?:^|(?<=\s))(?P<actor>(?:The )?{_NAME})\s*:\s*\"(?P<speech>[^\"]+)\"")
+# A capitalized attribution after a quote still scopes the quoted assertion.
+_POST_QUOTE_ATTRIBUTION = re.compile(
+    rf'\s+(?:(?:[Tt]he|[Aa]n?) \w+|{_NAME}|[Hh]e|[Ss]he|[Tt]hey)(?:\s*[:]|\s+'
+    r'(?:said|says?|asked|asks?|replied|replies|answered|answers?|reported|reports?|'
+    r'added|adds?|shouted|shouts?|whispered|whispers?|exclaimed|exclaims?)\b)'
+)
 _ENTITY_HEADING = re.compile(rf"### ((?:The )?{_NAME})$")
 _PASSIVE = re.compile(
     r"^(?P<object>.+?) be (?P<action>hit|trap|raise|free|heal|kill|attack) by (?P<actor>.+)$"
@@ -101,6 +107,16 @@ def _sentences(text: str) -> list[tuple[int, int, str]]:
     result = []
     start = 0
     boundaries = [(match.start(), match.end()) for match in _BOUNDARY.finditer(masked)]
+    # Keep dialogue intact, but do not let its masked punctuation swallow a
+    # following narrated sentence. A postposed speaker tag belongs to the quote.
+    for quote in _QUOTED.finditer(text):
+        following = text[quote.end():]
+        if (
+            quote[0][-2:-1] in {".", "!", "?"}
+            and re.match(r"\s+[A-Z]", following)
+            and not _POST_QUOTE_ATTRIBUTION.match(following)
+        ):
+            boundaries.append((quote.end(), quote.end()))
     boundaries.extend(match.span() for match in _SOURCE_ANCHOR.finditer(text))
     boundaries.extend((match.end() - 1, match.end()) for match in _HEADING_LINE.finditer(masked))
     for left, right in sorted(boundaries):
@@ -258,6 +274,13 @@ def _source_variants(
 ) -> list[str]:
     sentence_tokens = _tokens(sentence, aliases)
     fragment_tokens = _tokens(fragment, aliases)
+    # An unattributed quotation is speech, not a narrated observation.
+    if sentence.startswith('"') and sentence.endswith('"'):
+        return []
+    # A boundary after a dialogue question must not make the question a fact.
+    # Speaker-bound declarative sentences earlier in that same quote may stand.
+    if sentence.endswith('?"'):
+        return _speech_clauses(sentence if sentence_tokens == fragment_tokens else fragment)
     if sentence_tokens == fragment_tokens:
         options = [sentence, *_speech_clauses(sentence)]
         if _DAWN_DUSK.match(sentence):
