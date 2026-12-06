@@ -72,6 +72,7 @@ Everything is a file under the campaign (nothing is held only in a page or a pro
 | `docs/summaries/delta/grounding/<plan>/` | `proposals-rN.json`, `decisions-rN.json`, `check-rN.json`, `candidates/<doc>.md`, `lineage.json`, `publish_request.json`, `preview.json`. Managed coverage also records `preflight.json` and the checked files under `generated/`. |
 | `docs/npcs/summary_native/delta/attestations/` | Unchanged-NPC attestations. |
 | `docs/summaries/delta/transfer/binding-N.json` | A worktree's transfer binding. |
+| `<canonical>/docs/summaries/delta/transfer/grants/<hash>.json` | Canonical-side transfer grant counter-record authorizing a bound worktree (`#598`). |
 
 ## The steps, in order
 
@@ -569,12 +570,18 @@ summary_native delta transfer bind   --canonical /path/to/canonical --campaign-d
 ```
 
 `verify` compares the worktree's `docs/reviews/campaign.json` and every plan in it with the canonical
-campaign's, and changes nothing. `bind` verifies and then writes `docs/summaries/delta/transfer/binding-N.json`
-in the worktree (never `campaign.json`); after that, delta commands in the worktree accept the canonical
-identity, including native review handoff and subsequent review operations. Review rechecks the
-binding, the canonical identity and plan identities. The designated branch can supply the identity
-and baseline proof for NPC publication workflows while the canonical checkout is unreachable.
-Re-binding an identical transfer returns the existing file. A tampered or stale binding is refused.
+campaign's, and changes nothing. `bind` verifies and then writes both
+`docs/summaries/delta/transfer/binding-N.json` in the worktree and a matching canonical grant at
+`<canonical>/docs/summaries/delta/transfer/grants/<sha256(worktree_root)[:16]>.json` (never
+`campaign.json`); after that, delta commands in the worktree accept the canonical identity, including
+native review handoff and subsequent review operations. Review rechecks the worktree binding, the
+canonical grant counter-record, the canonical identity and plan identities, so a standalone copy cannot
+self-forge a transfer binding. The designated branch can supply the identity and baseline proof for NPC
+publication workflows while the canonical checkout is unreachable. Re-binding an identical latest
+transfer returns the existing file and ensures its canonical grant exists. Previously bound worktrees
+without a canonical grant must run `summary_native delta transfer bind --canonical DIR --campaign-dir
+WORKTREE` once to record the grant (see `specs/039-incremental-campaign-updates/migration.md`). A
+tampered, mismatched, symlinked, or stale binding is refused.
 
 | Message | Exit |
 |---|---|
@@ -590,6 +597,11 @@ Re-binding an identical transfer returns the existing file. A tampered or stale 
 | `the transfer binding record was altered after it was written; re-run delta transfer bind` | 1 |
 | `the binding was made for A, not B` | 1 |
 | `the campaign identity changed since the transfer was bound; re-verify with delta transfer verify --canonical DIR` | 3 |
+| `no canonical transfer grant for WORKTREE; run summary_native delta transfer bind --campaign-dir WORKTREE --canonical CANONICAL` | 1 |
+| `the worktree transfer binding does not match the canonical transfer grant; re-run summary_native delta transfer bind --campaign-dir WORKTREE --canonical CANONICAL` | 1 |
+| `canonical transfer grant is unreadable (...)` | 1 |
+| `canonical transfer grant cannot be or traverse a symlink: PATH` (also `canonical transfer grant path ...`, `worktree transfer binding ...`) | 1 |
+| `cannot write canonical transfer grant PATH: ...` (also `cannot write worktree transfer binding ...`) | 1 |
 
 ## The web page and HTTP routes
 

@@ -1,10 +1,14 @@
-"""Verified canonical -> worktree/artifact transfer (T080, FR-022).
+"""Verified canonical -> worktree/artifact transfer (T080, FR-022, #598).
 
 The review store refuses a campaign whose ``docs/reviews/campaign.json`` names another root
-(``REVIEW_CAMPAIGN_MOVED``). A transfer is made usable by a
-*separate* binding record, written in the worktree, that says "this copy was verified to carry the
-canonical campaign's identity". Review storage revalidates this proof before accepting
-a moved root. Nothing here writes ``campaign.json``; identity bytes are read only. No model call.
+(``REVIEW_CAMPAIGN_MOVED``). A transfer is made usable by a paired proof:
+- ``docs/summaries/delta/transfer/binding-<n>.json`` in the worktree, and
+- a matching canonical-side counter-record grant at
+  ``<canonical>/docs/summaries/delta/transfer/grants/<sha256(worktree_root)[:16]>.json``.
+
+Review storage revalidates both sides before accepting a moved root, so a standalone copy cannot
+self-forge a valid transfer binding. Nothing here writes ``campaign.json``; identity bytes are
+read only. No model call.
 """
 
 from __future__ import annotations
@@ -13,6 +17,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -26,6 +31,9 @@ from .records_io import read_json, write_json
 TRANSFER_REL = f"{DELTA_ROOT_REL}/transfer"
 IDENTITY_REL = "docs/reviews/campaign.json"
 BINDING_VERSION = 1
+_BINDING_KEYS = frozenset({
+    "version", "campaign_id", "canonical_root", "worktree_root", "identity_sha256", "record_sha256",
+})
 _BINDING_RE = re.compile(r"^binding-(\d+)\.json$")
 _REVIEW_PROOF: ContextVar[tuple[Path, str] | None] = ContextVar("npc_publication_review_proof", default=None)
 
@@ -126,6 +134,26 @@ def transfer_dir(worktree_dir: Path | str) -> Path:
     return Path(worktree_dir).resolve() / TRANSFER_REL
 
 
+def grant_path(canonical_dir: Path | str, worktree_dir: Path | str) -> Path:
+    """Canonical-side counter-record path authorizing ``worktree_dir`` (#598)."""
+    canonical = Path(canonical_dir).resolve()
+    worktree = Path(worktree_dir).resolve()
+    key = _sha(str(worktree).encode("utf-8"))[:16]
+    return canonical / TRANSFER_REL / "grants" / f"{key}.json"
+
+
+def _grant_record(v: TransferVerification, binding_file: str, record_sha256: str) -> dict:
+    return {
+        "version": BINDING_VERSION,
+        "campaign_id": v.campaign_id,
+        "canonical_root": v.canonical_root,
+        "worktree_root": v.worktree_root,
+        "identity_sha256": v.identity_sha256,
+        "binding_file": binding_file,
+        "record_sha256": record_sha256,
+    }
+
+
 def _record_digest(rec: dict) -> str:
     body = {k: v for k, v in rec.items() if k != "record_sha256"}
     return _sha(json.dumps(body, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode())
@@ -137,24 +165,113 @@ def _binding_files(worktree: Path) -> list[tuple[int, Path]]:
     return sorted(found)
 
 
+def _reject_symlinks(root: Path, path: Path, label: str) -> None:
+    """Refuse if ``path`` or any ancestor below ``root`` is a symlink."""
+    cur = root
+    for part in path.relative_to(root).parts:
+        cur = cur / part
+        if cur.is_symlink():
+            raise DeltaRefusal(f"{label} cannot be or traverse a symlink: {cur}", EXIT_REFUSAL)
+
+
+def _bind_command(worktree: Path, canonical: Path) -> str:
+    return (
+        f"summary_native delta transfer bind --campaign-dir {shlex.quote(str(worktree))} "
+        f"--canonical {shlex.quote(str(canonical))}"
+    )
+
+
+def _write_canonical_grant(canonical: Path, worktree: Path, grant: dict) -> Path:
+    path = grant_path(canonical, worktree)
+    _reject_symlinks(canonical, path, "canonical transfer grant path")
+    try:
+        if path.is_file() and read_json(path) == grant:
+            return path
+    except (OSError, ValueError):
+        pass
+    try:
+        return write_json(path, grant)
+    except OSError as exc:
+        raise DeltaRefusal(f"cannot write canonical transfer grant {path}: {exc}", EXIT_REFUSAL) from exc
+
+
+def _verify_canonical_grant(canonical: Path, worktree: Path, binding_file: str, rec: dict) -> None:
+    path = grant_path(canonical, worktree)
+    _reject_symlinks(canonical, path, "canonical transfer grant")
+    cmd = _bind_command(worktree, canonical)
+    if not path.is_file():
+        raise DeltaRefusal(
+            f"no canonical transfer grant for {worktree}; run `{cmd}`",
+            EXIT_REFUSAL,
+        )
+    try:
+        grant = read_json(path)
+    except (OSError, ValueError) as exc:
+        raise DeltaRefusal(f"canonical transfer grant is unreadable ({exc})", EXIT_REFUSAL) from exc
+    expected = {
+        "version": BINDING_VERSION,
+        "campaign_id": rec["campaign_id"],
+        "canonical_root": rec["canonical_root"],
+        "worktree_root": rec["worktree_root"],
+        "identity_sha256": rec["identity_sha256"],
+        "binding_file": binding_file,
+        "record_sha256": rec["record_sha256"],
+    }
+    if not isinstance(grant, dict) or grant != expected:
+        raise DeltaRefusal(
+            f"the worktree transfer binding does not match the canonical transfer grant; re-run `{cmd}`",
+            EXIT_REFUSAL,
+        )
+
+
+def _matches_latest_binding(worktree: Path, p: Path, v: TransferVerification) -> dict | None:
+    """Return the parsed record if ``p`` is a valid, non-symlinked binding matching ``v``, else None."""
+    try:
+        _reject_symlinks(worktree, p, "worktree transfer binding")
+        rec = read_json(p)
+    except (DeltaRefusal, OSError, ValueError):
+        return None
+    if not isinstance(rec, dict) or set(rec) != _BINDING_KEYS:
+        return None
+    if type(rec.get("version")) is not int or rec["version"] != BINDING_VERSION:
+        return None
+    if (rec["campaign_id"], rec["canonical_root"], rec["worktree_root"], rec["identity_sha256"]) != (
+        v.campaign_id, v.canonical_root, v.worktree_root, v.identity_sha256
+    ):
+        return None
+    if rec["record_sha256"] != _record_digest(rec):
+        return None
+    return rec
+
+
 def bind(canonical_dir: Path | str, worktree_dir: Path | str) -> Path:
-    """Verify, then write ``binding-<n>.json`` in the worktree.  Never writes ``campaign.json``."""
+    """Verify, write ``binding-<n>.json`` in the worktree, and record the matching canonical grant.
+
+    Validates and writes the canonical grant before mutating the worktree so a canonical refusal
+    never leaves an orphaned ``binding-<n>.json`` behind. Never writes ``campaign.json`` in either
+    checkout.
+    """
     v = verify(canonical_dir, worktree_dir)
-    worktree = Path(worktree_dir).resolve()
+    canonical, worktree = Path(canonical_dir).resolve(), Path(worktree_dir).resolve()
     existing = _binding_files(worktree)
-    for _, p in existing:
-        try:
-            rec = read_json(p)
-        except (OSError, ValueError):
-            continue
-        if (rec.get("campaign_id"), rec.get("canonical_root"), rec.get("worktree_root"), rec.get("identity_sha256")) == \
-                (v.campaign_id, v.canonical_root, v.worktree_root, v.identity_sha256) and rec.get("record_sha256") == _record_digest(rec):
-            return p
+    # Only reuse the LATEST binding file (existing[-1]), because bound_identity() reads files[-1].
+    if existing:
+        latest_path = existing[-1][1]
+        matched = _matches_latest_binding(worktree, latest_path, v)
+        if matched is not None:
+            _write_canonical_grant(canonical, worktree, _grant_record(v, latest_path.name, matched["record_sha256"]))
+            return latest_path
     n = (existing[-1][0] + 1) if existing else 1
+    target_path = transfer_dir(worktree) / f"binding-{n}.json"
+    _reject_symlinks(worktree, target_path, "worktree transfer binding path")
     rec = {"version": BINDING_VERSION, "campaign_id": v.campaign_id, "canonical_root": v.canonical_root,
            "worktree_root": v.worktree_root, "identity_sha256": v.identity_sha256}
     rec["record_sha256"] = _record_digest(rec)
-    return write_json(transfer_dir(worktree) / f"binding-{n}.json", rec)
+    _write_canonical_grant(canonical, worktree, _grant_record(v, target_path.name, rec["record_sha256"]))
+    try:
+        return write_json(target_path, rec)
+    except OSError as exc:
+        raise DeltaRefusal(f"cannot write worktree transfer binding {target_path}: {exc}", EXIT_REFUSAL) from exc
 
 
 def bound_identity(worktree_dir: Path | str) -> str:
@@ -167,11 +284,13 @@ def bound_identity(worktree_dir: Path | str) -> str:
     if not files:
         raise UnboundTransfer(f"{worktree} is not bound to a canonical campaign; run `summary_native delta transfer bind "
                            "--canonical DIR`", EXIT_REFUSAL)
+    binding_path = files[-1][1]
+    _reject_symlinks(worktree, binding_path, "worktree transfer binding")
     try:
-        rec = read_json(files[-1][1])
+        rec = read_json(binding_path)
     except (OSError, ValueError) as exc:
         raise DeltaRefusal(f"binding record is unreadable ({exc})", EXIT_REFUSAL) from exc
-    if rec.get("record_sha256") != _record_digest(rec) or rec.get("version") != BINDING_VERSION:
+    if not isinstance(rec, dict) or rec.get("record_sha256") != _record_digest(rec) or rec.get("version") != BINDING_VERSION:
         raise DeltaRefusal("the transfer binding record was altered after it was written; re-run `delta transfer bind`",
                            EXIT_REFUSAL)
     if rec.get("worktree_root") != str(worktree):
@@ -183,6 +302,7 @@ def bound_identity(worktree_dir: Path | str) -> str:
     proof = verify(rec["canonical_root"], worktree)
     if croot != rec["canonical_root"] or proof.campaign_id != cid:
         raise DeltaRefusal("the transfer no longer matches the canonical campaign", EXIT_REFUSAL)
+    _verify_canonical_grant(Path(rec["canonical_root"]), worktree, binding_path.name, rec)
     return cid
 
 

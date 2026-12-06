@@ -25,8 +25,12 @@ def _verify(args) -> int:
 
 @guarded
 def _bind(args) -> int:
-    path = transfer_mod.bind(_canonical(args), campaign_root(args))
-    return emit(args, {"bound": True, "binding": str(path)}, f"bound: {path}")
+    canonical = _canonical(args)
+    worktree = campaign_root(args)
+    path = transfer_mod.bind(canonical, worktree)
+    grant = transfer_mod.grant_path(canonical, worktree)
+    return emit(args, {"bound": True, "binding": str(path), "grant": str(grant)},
+                f"bound: {path} (grant: {grant})")
 
 
 DELTA_HANDLERS["transfer verify"] = _verify
