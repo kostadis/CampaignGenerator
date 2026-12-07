@@ -113,6 +113,8 @@ class ResolvedScope:
     roots: dict[str, ResolvedRoot]
     refs_path: Path
     local_path: Path | None  # None if refs.local.yaml didn't exist
+    # Module playbooks in scope: folder name -> <homebrew_private>/playbooks/<name>.
+    playbooks: dict[str, Path] = field(default_factory=dict)
 
 
 # ── Loading ──────────────────────────────────────────────────────────────
@@ -431,6 +433,48 @@ def _required_roots(refs_list: list[dict], canonical_mode: str) -> set[str]:
     return required
 
 
+PLAYBOOKS_SUBDIR = "playbooks"
+
+
+def _validate_playbooks(raw: Any) -> list[str]:
+    """``playbooks:`` is a list of module folder names under homebrew-private/playbooks/.
+
+    Every campaign uses ``canonical: all``, so the source scope can't say which modules
+    a campaign runs; the playbooks it may read are declared by name instead.
+    """
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or not all(isinstance(n, str) and n.strip() for n in raw):
+        raise SystemExit("resolve_refs: 'playbooks:' must be a list of module folder names")
+    names = [n.strip() for n in raw]
+    for n in names:
+        if "/" in n or n.startswith("."):
+            raise SystemExit(f"resolve_refs: playbooks entry {n!r} must be a plain folder name")
+    dupes = sorted({n for n in names if names.count(n) > 1})
+    if dupes:
+        raise SystemExit(f"resolve_refs: playbooks listed twice: {dupes}")
+    return names
+
+
+def _resolve_playbooks(names: list[str], roots: dict[str, ResolvedRoot]) -> dict[str, Path]:
+    if not names:
+        return {}
+    base = roots["homebrew_private"].path / PLAYBOOKS_SUBDIR
+    out: dict[str, Path] = {}
+    missing = []
+    for n in names:
+        d = base / n
+        if d.is_dir():
+            out[n] = d
+        else:
+            missing.append(n)
+    if missing:
+        raise SystemExit(
+            f"resolve_refs: playbooks folder(s) not found under {base}: {missing}"
+        )
+    return out
+
+
 def _validate_refs_list(refs_list: Any) -> list[dict]:
     if refs_list is None:
         return []
@@ -518,9 +562,12 @@ def resolve(campaign_dir: Path) -> ResolvedScope:
     local_doc, local_path = load_local(campaign_dir)
 
     refs_list = _validate_refs_list(refs_doc.get("refs"))
+    playbook_names = _validate_playbooks(refs_doc.get("playbooks"))
 
     # Determine which roots we actually need before resolving them.
     required = _required_roots(refs_list, refs_doc.get("canonical", "all"))
+    if playbook_names:
+        required.add("homebrew_private")
     roots = resolve_roots(local_doc, required)
 
     # Canonical first, then refs.
@@ -538,6 +585,7 @@ def resolve(campaign_dir: Path) -> ResolvedScope:
             resolved_refs.append(_resolve_path_entry(entry, campaign_dir))
 
     _detect_collisions(canonical_sources, resolved_refs)
+    playbooks = _resolve_playbooks(playbook_names, roots)
 
     return ResolvedScope(
         canonical_mode=canonical_mode,
@@ -547,4 +595,5 @@ def resolve(campaign_dir: Path) -> ResolvedScope:
         roots=roots,
         refs_path=refs_path,
         local_path=local_path,
+        playbooks=playbooks,
     )

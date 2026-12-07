@@ -56,6 +56,7 @@ from campaignlib import wiring_path  # noqa: E402
 from campaignlib.constants import config_path  # noqa: E402  (5etools MCP index is EXTERNAL — mneme-owned)
 DEFAULT_MCP_INDEX = wiring_path("fivetools_mcp_index")
 SHA_FILENAME = ".sources.sha256"
+PLAYBOOKS_DIRNAME = "playbooks"
 
 
 # ── Runtime tree location ────────────────────────────────────────────────
@@ -408,7 +409,20 @@ def build_runtime_tree(runtime: Path, scope: rr.ResolvedScope) -> None:
     (runtime / REFS_INDEX_FILENAME).write_text(
         json.dumps(refs_index, indent="\t"), encoding="utf-8"
     )
+    _build_playbooks(runtime / PLAYBOOKS_DIRNAME, scope.playbooks)
     _write_sidecar(runtime, scope)
+
+
+def _build_playbooks(pb_dir: Path, playbooks: dict[str, Path]) -> None:
+    """Symlink each in-scope module's playbook folder into ``<runtime>/playbooks/``.
+
+    Symlinks, not copies: a playbook edited in homebrew-private is current without a
+    rebuild. Only the declared modules appear, so a campaign can't read another
+    module's playbooks by mistake.
+    """
+    pb_dir.mkdir()
+    for name, path in sorted(playbooks.items()):
+        (pb_dir / name).symlink_to(path, target_is_directory=True)
 
 
 # ── Subcommands ──────────────────────────────────────────────────────────
@@ -431,6 +445,10 @@ def cmd_status(scope: rr.ResolvedScope, runtime: Path) -> int:
     for i, ref in enumerate(scope.refs, start=1):
         note = f"  ({ref.note})" if ref.note else ""
         print(f"  [{i}] {ref.kind:18s} {ref.json_path}{note}")
+    print()
+    print(f"# Playbooks: {len(scope.playbooks)} module(s)")
+    for name, path in sorted(scope.playbooks.items()):
+        print(f"  {name:18s} {path}")
     return 0
 
 
@@ -484,11 +502,13 @@ def cmd_apply(
     env["DATA_DIRS"] = f"{runtime / 'data'}:{runtime / 'homebrew'}"
     env["CAMPAIGN_DIR"] = str(scope.refs_path.parent)
     env["REFS_INDEX"] = str(runtime / REFS_INDEX_FILENAME)
+    env["PLAYBOOKS_DIR"] = str(runtime / PLAYBOOKS_DIRNAME)
     env.update(extra_env)
     if no_exec:
         print(f"# Runtime built at {runtime}")
         print(f"# DATA_DIRS={env['DATA_DIRS']}")
         print(f"# CAMPAIGN_DIR={env['CAMPAIGN_DIR']}")
+        print(f"# PLAYBOOKS_DIR={env['PLAYBOOKS_DIR']}")
         print(f"# Would exec: node {mcp_index}")
         return 0
     if not mcp_index.is_file():
