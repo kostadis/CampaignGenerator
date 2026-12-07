@@ -476,3 +476,32 @@ def test_launcher_status_discovers_default_host_wiring(campaign, fivetools_root,
     )
     assert result.returncode == 0, result.stderr
     assert str(fivetools_root) in result.stdout
+
+
+# ── Playbooks ────────────────────────────────────────────────────────────
+
+
+class TestPlaybooks:
+    def test_only_declared_modules_are_linked(
+        self, campaign: Path, fivetools_root: Path, homebrew_root: Path, setup_local: Path, runtime: Path
+    ):
+        for m in ("PaBTSO", "OotA"):
+            d = homebrew_root / "playbooks" / m
+            d.mkdir(parents=True)
+            (d / f"{m}-001-x.md").write_text("# x\n", encoding="utf-8")
+        _write_yaml(campaign / "config" / rr.REFS_FILENAME, {"canonical": "all", "playbooks": ["PaBTSO"]})
+        scope = rr.resolve(campaign)
+        rt = launcher.runtime_dir_for(campaign)
+        launcher.build_runtime_tree(rt, scope)
+        pb = rt / launcher.PLAYBOOKS_DIRNAME
+        assert sorted(p.name for p in pb.iterdir()) == ["PaBTSO"]
+        assert (pb / "PaBTSO").is_symlink()
+        assert (pb / "PaBTSO" / "PaBTSO-001-x.md").is_file()
+
+    def test_no_playbooks_gives_empty_dir(
+        self, campaign: Path, fivetools_root: Path, setup_local: Path, runtime: Path
+    ):
+        _write_yaml(campaign / "config" / rr.REFS_FILENAME, {"canonical": "all"})
+        rt = launcher.runtime_dir_for(campaign)
+        launcher.build_runtime_tree(rt, rr.resolve(campaign))
+        assert list((rt / launcher.PLAYBOOKS_DIRNAME).iterdir()) == []

@@ -651,3 +651,36 @@ class TestResolve:
         )
         with pytest.raises(SystemExit, match="rpg_library"):
             rr.resolve(campaign)
+
+
+# ── playbooks: scope ─────────────────────────────────────────────────────
+
+
+class TestPlaybooks:
+    def _hb(self, tmp_path: Path) -> Path:
+        return tmp_path / "homebrew-private"
+
+    def test_absent_means_none(self, campaign: Path, local_with_roots: Path):
+        _write_yaml(campaign / "config" / rr.REFS_FILENAME, {"canonical": "all"})
+        assert rr.resolve(campaign).playbooks == {}
+
+    def test_declared_folders_resolve(self, campaign: Path, local_with_roots: Path, tmp_path: Path):
+        for m in ("PaBTSO", "OotA", "T14"):
+            (self._hb(tmp_path) / "playbooks" / m).mkdir(parents=True)
+        _write_yaml(campaign / "config" / rr.REFS_FILENAME,
+                    {"canonical": "all", "playbooks": ["PaBTSO", "T14"]})
+        pb = rr.resolve(campaign).playbooks
+        assert sorted(pb) == ["PaBTSO", "T14"]
+        assert pb["PaBTSO"] == (self._hb(tmp_path) / "playbooks" / "PaBTSO").resolve()
+
+    def test_missing_folder_raises(self, campaign: Path, local_with_roots: Path):
+        _write_yaml(campaign / "config" / rr.REFS_FILENAME,
+                    {"canonical": "all", "playbooks": ["Nope"]})
+        with pytest.raises(SystemExit, match="not found.*Nope"):
+            rr.resolve(campaign)
+
+    @pytest.mark.parametrize("bad", ["PaBTSO", [""], [1], ["a/b"], ["..x"], ["A", "A"]])
+    def test_malformed_raises(self, campaign: Path, local_with_roots: Path, bad):
+        _write_yaml(campaign / "config" / rr.REFS_FILENAME, {"canonical": "all", "playbooks": bad})
+        with pytest.raises(SystemExit, match="playbooks"):
+            rr.resolve(campaign)
