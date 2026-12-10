@@ -803,7 +803,10 @@ def build_candidate(root: Path | str, plan: DeltaPlan, docs: Mapping[str, bytes]
     try:
         candidate = grounding_edits.reconstruct_for_plan(state.root, plan.plan_id, docs)
     except DeltaRefusal as exc:
-        raise _refuse("REBASE_UNRULED_IMPACT", exc.message) from exc
+        if "no grounding proposals" in exc.message and not _line_chapters(state, origin="baseline"):
+            candidate = dict(docs)
+        else:
+            raise _refuse("REBASE_UNRULED_IMPACT", exc.message) from exc
     line_state = _line_states(state)
     chapters = sorted(int(c) for c, v in decisions["sources"].items() if v["decision"] != "reject")
     # only a line citing at least one KEPT chapter is repaired or held by this rebase (check_rulings refuses the rest)
