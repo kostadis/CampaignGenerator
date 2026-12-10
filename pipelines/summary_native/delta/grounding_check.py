@@ -265,7 +265,7 @@ def _changed_view(baseline: Mapping[str, bytes], candidate: Mapping[str, bytes])
 
 def propose_consistency_findings(baseline: Mapping[str, bytes], candidate: Mapping[str, bytes],
                                  source_texts: Mapping[str, str], *, backend: str | None = None,
-                                 model: str, client=None, max_tokens: int = 4000,
+                                 model: str, client=None, max_tokens: int = 16000,
                                  client_options: dict | None = None) -> list[Finding]:
     """Bounded model review of the changed lines.  Returns findings only; sets no approval."""
     view = _changed_view(baseline, candidate)
