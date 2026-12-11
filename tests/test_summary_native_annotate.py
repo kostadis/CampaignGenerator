@@ -603,6 +603,47 @@ class TestPartyProseSubject:
         assert [e.subject for e in es] == ["", ""]
         assert annotate.annotate_text(doc, evp).hits == []
 
+    def test_pc_status_rows_are_ignored_and_never_annotate_party_prose(self, tmp_path):
+        # Regression for #743: an extractor emitting a PC into ## NPC Status must not attach stale
+        # `⚠ later:` annotations to PC prose in party.md / world_state.md.
+        (tmp_path / "registry.yaml").write_text(yaml.safe_dump(REGISTRY), encoding="utf-8")
+        (tmp_path / "party.yaml").write_text(yaml.safe_dump(PARTY), encoding="utf-8")
+        chapters = [notes.Chapter(n, Path(f"{n:03d}-x.md"), t, {f"{n:03d}.01", "end"}) for n, t in PARTY_CHAPTERS.items()]
+        pc_status = notes.Note(
+            "status_row",
+            "- Thorin | Unknown | Falling into the well | Free-falling [ch 005 / 005.01]",
+            5,
+            "c",
+            subject="Thorin",
+            status="Unknown",
+            location="Falling into the well",
+            disposition="Free-falling",
+            cite="[ch 005 / 005.01]",
+        )
+        pc_alias_status = notes.Note(
+            "status_row",
+            "- Thorin Giantfriend | Unknown | Falling into the well | Free-falling [ch 005 / 005.01]",
+            5,
+            "c",
+            subject="Thorin Giantfriend",
+            status="Unknown",
+            location="Falling into the well",
+            disposition="Free-falling",
+            cite="[ch 005 / 005.01]",
+        )
+        ev = annotate.load_evidence(
+            [notes.CheckedChunk("002-005", [pc_status, pc_alias_status])],
+            chapters,
+            tmp_path / "registry.yaml",
+            tmp_path / "party.yaml",
+        )
+        assert ev.facts("Thorin") == []
+        assert ev.facts("Thorin Giantfriend") == []
+        doc = "## Characters\n### Thorin Giantfriend\n\nLevel: 9\n\nThorin holds the gate. [ch 002 / 002.01]\n"
+        r = annotate.annotate_text(doc, ev)
+        assert r.hits == []
+        assert "Falling into the well" not in r.text
+
 
 class SimpleNamespaceEv:
     @staticmethod

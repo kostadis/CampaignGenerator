@@ -163,6 +163,7 @@ def load_evidence(
     for a registry or party roster that does not load (as ``state_sections.load_identity`` does).
     """
     forms, pcs, ambiguous = state_sections.load_identity(registry_path, party_path)
+    pc_keys = {p.casefold() for p in pcs}
     ev = Evidence({c.number: c for c in chapters}, forms, pcs)
     seen: set[tuple[str, str]] = set()
     for r in results:
@@ -170,6 +171,10 @@ def load_evidence(
             if n.kind == "world" and n.subject:
                 fact = Fact(n.first_chapter, "world", _world_text(n))
             elif n.kind == "status_row" and n.subject:
+                # PCs are not NPCs: drop PC status_rows here just as state_sections.npc_status_table() does (#743).
+                if (ev.canon(n.subject).casefold() in pc_keys
+                        or n.subject.strip().strip("*").strip().casefold() in pc_keys):
+                    continue
                 fact = Fact(n.first_chapter, "status_row", _status_text(n), n.status)
             elif (n.kind == "party" and n.tag != schema.LEVEL_TAG and n.subject
                   and n.subject.strip().casefold() == schema.PARTY_SUBJECT.casefold()):
