@@ -710,6 +710,12 @@ dropped 3,623 notes, almost all of them correct. So a kept note is **located, no
 reviewed**: the run prints `kept K (located, not reviewed), dropped D`, and the
 Summary-native page says the same.
 
+That is deliberate, and no reviewer is coming (#749 was dropped). A grounding line
+is a search key: you follow its citation, or search mempalace with it, to reach
+the summary, and the summary is the authority. A kept note's pointer is always
+right, because its excerpt is in the scene it cites; its claim may not be. Trust
+the scene, not the line.
+
 What "located" means:
 
 - The excerpt is compared exactly first, then after folding curly versus straight

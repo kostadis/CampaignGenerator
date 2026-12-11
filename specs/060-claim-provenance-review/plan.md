@@ -4,6 +4,8 @@
 
 **Input**: Feature specification from `specs/060-claim-provenance-review/spec.md`
 
+> **Status (2026-12-11):** Stage 1 shipped in PR #752. Stage 2 (#749) was dropped and will not be built; see the spec's [Outcome](spec.md#outcome-2026-12-11). Sections about `note-review`, verdicts, rulings and held notes are kept as a record of the design.
+
 ## Summary
 
 **Stage 1 (#748)** makes extraction check provenance only:

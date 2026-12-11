@@ -18,8 +18,8 @@ description: "Task list for spec 060: provenance-only extraction gate and a revi
 
 **Organization**: by user story. Delivery is two PRs on one branch and worktree:
 
-- **PR 1**: Phases 1–3 (US1, stage 1, #748). Ships alone.
-- **PR 2**: Phases 4–8 (US2–US4, stage 2, #749).
+- **PR 1**: Phases 1–3 (US1, stage 1, #748). Ships alone. **Shipped in PR #752.**
+- **PR 2**: Phases 4–8 (US2–US4, stage 2, #749). **Dropped on 2026-12-11; will not be built.** See the spec's [Outcome](spec.md#outcome-2026-12-11). Tasks T026–T061 stay unticked as a record. Nobody should pick them up.
 
 ## Format: `[ID] [P?] [Story] Description`
 
