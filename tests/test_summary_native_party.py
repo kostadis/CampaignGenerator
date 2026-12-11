@@ -135,43 +135,32 @@ def level_of(name, ns, sheet=None, *, plays=("Daz", "Zalthir")):
 
 
 class TestLevelLine:
-    def test_the_latest_row_wins_with_its_citation(self):
-        line = level_of("Daz", [pnote("Party", level=8, chapter=2), pnote("Party", level=9, chapter=4)])
-        assert line == "Level: 9 [ch 004 / 004.01]"
+    def test_the_character_sheet_is_the_sole_authority(self):
+        assert level_of("Daz", [], "# Daz\n\nClass: Wizard\nLevel: 8\n") == "Level: 8"
 
-    def test_a_later_party_row_beats_an_earlier_character_row(self):
-        line = level_of("Daz", [pnote("Daz", level=8, chapter=2), pnote("Party", level=9, chapter=3)])
-        assert line == "Level: 9 [ch 003 / 003.01]"
+    def test_summary_level_rows_never_override_the_sheet(self):
+        line = level_of(
+            "Daz",
+            [pnote("Party", level=9, chapter=2), pnote("Daz", level=10, chapter=4)],
+            "Level: 8\n",
+        )
+        assert line == "Level: 8"
 
-    def test_a_character_row_beats_a_party_row_in_the_same_chapter(self):
-        line = level_of("Daz", [pnote("Party", level=9, chapter=3), pnote("Daz", level=10, chapter=3)])
-        assert line == "Level: 10 [ch 003 / 003.01]"
-        line = level_of("Daz", [pnote("Daz", level=10, chapter=3), pnote("Party", level=9, chapter=3)])
-        assert line == "Level: 10 [ch 003 / 003.01]"  # not an artifact of row order
-
-    def test_another_characters_row_is_not_this_characters_level(self):
-        line = level_of("Daz", [pnote("Zalthir", level=5)], "Level: 8\n")
-        assert line == "Level: not recorded in the summaries (sheet says 8)"
-
-    def test_a_joint_subject_row_counts_for_each_character(self):
-        assert level_of("Zalthir", [pnote("Daz and Zalthir", level=6)]).startswith("Level: 6 ")
-
-    def test_no_row_shows_the_sheets_figure_as_the_sheets(self):
-        assert level_of("Daz", [], "# Daz\n\nClass: Wizard\nLevel: 8\n") == (
-            "Level: not recorded in the summaries (sheet says 8)")
-
-    def test_no_row_and_no_sheet_level_says_the_sheet_gives_none(self):
-        assert level_of("Daz", [], "# Daz\n\nClass: Wizard\n") == "Level: not recorded in the summaries (sheet gives none)"
-        assert level_of("Daz", [], None) == "Level: not recorded in the summaries (sheet gives none)"
-
-    def test_a_row_ignores_the_sheet(self):
-        assert level_of("Daz", [pnote("Party", level=9)], "Level: 8\n") == "Level: 9 [ch 002 / 002.01]"
+    def test_missing_or_unreadable_sheet_never_falls_back_to_summaries(self):
+        ns = [pnote("Party", level=9, chapter=2), pnote("Daz", level=10, chapter=4)]
+        assert level_of("Daz", ns, None) == "Level: not recorded on character sheet"
+        assert level_of("Daz", ns, "# Daz\n\nClass: Wizard\n") == "Level: not recorded on character sheet"
+        assert level_of("Daz", ns, "Level: 8\nLevel: 9\n") == "Level: not recorded on character sheet"
 
     def test_the_source_is_reported_for_party_report(self):
         results = chunk(pnote("Party", level=9, chapter=3))
         attrs = party_notes.attribute(results, identity(ENTITIES, ["Daz"]), NAMES)
         lv = party_notes.level_for("Daz", results, attrs, "Level: 8\n")
-        assert lv.level == 9 and "Party" in lv.source and "ch 003" in lv.source
+        assert lv.level == 8 and lv.line == "Level: 8" and lv.source == "character sheet"
+        missing = party_notes.level_for("Daz", results, attrs, None)
+        assert missing.level is None and missing.line == "Level: not recorded on character sheet" and "no character sheet" in missing.source
+        unreadable = party_notes.level_for("Daz", results, attrs, "# Daz\nClass: Wizard\n")
+        assert unreadable.level is None and "no unambiguous level" in unreadable.source
 
 
 class TestSheetLevel:
@@ -301,9 +290,9 @@ class TestSynthParty:
         chars = text.split("## Characters\n")[1].split("\n## Party Dynamics")[0]
         assert re.findall(r"^### (.+)$", chars, re.M) == ["Daz", "Zalthir"]
         daz = chars.split("### Daz\n")[1].split("\n### ")[0]
-        assert daz.lstrip().startswith("Level: 9 [ch 002 / 002.01]")
+        assert daz.lstrip().startswith("Level: 8\n")
         assert "Body for Daz" in daz  # the model's text sits under the code-built heading and level line
-        assert daz.index("Level: 9") < daz.index("Body for Daz")
+        assert daz.index("Level: 8") < daz.index("Body for Daz")
         assert "_Full notes: reference/party.md_" in daz
         assert "Body for Zalthir" in chars.split("### Zalthir\n")[1]
 
@@ -381,7 +370,7 @@ class TestSynthParty:
         text = (drafts(root) / "party.draft.md").read_text(encoding="utf-8")
         nobody = text.split("### Nobody\n")[1].split("\n## ")[0]
         assert "The summaries in this range record nothing for Nobody." in nobody
-        assert "Level: 9 [ch 002 / 002.01]" in nobody  # the level line is still the code's
+        assert "Level: not recorded on character sheet" in nobody  # the level line is still the code's
         assert "Body for" not in nobody and "_Full notes: reference/party.md_" in nobody
         assert "Nobody" not in [c["character"] for c in fm.party_calls]
         assert re.findall(r"^### (.+)$", text, re.M) == ["Daz", "Zalthir", "Nobody"]
@@ -684,7 +673,7 @@ class TestAnnotation:
     def test_the_level_line_the_candidates_and_the_pointer_carry_no_annotation(self, acamp):
         root, out, text = self._built(acamp)
         daz = text.split("### Daz\n")[1].split("\n### ")[0]
-        assert daz.lstrip().startswith("Level: 9 [ch 002 / 002.01]\n\n")
+        assert daz.lstrip().startswith("Level: 8\n\n")
         assert f"{schema.ARC_HEADING}\n\n{GOOD_DAZ}\n\n_Full notes: reference/party.md_" in daz
 
     def test_the_counts_are_printed_recorded_and_reported(self, acamp):

@@ -313,8 +313,8 @@ docs/summary_native/ch<since>-<until>/
 
 - **Party attribution and level.** `extract` makes every `## Party` bullet name its subject; code attributes
   each note to a player character, `Party`, a companion or nobody (exact name or alias through the registry and
-  `players.yaml`), and builds each character's `Level:` line from a checked `[LEVEL]` row or the sheet's
-  disclaimed figure. Companions have no section but are seen by the overview and dynamics.
+  `players.yaml`), and builds each character's `Level:` line solely from the character sheet (never
+  falling back to summary `[LEVEL]` rows). Companions have no section but are seen by the overview and dynamics.
 - **Thread identity comes from the registry.** `thread_attach` attaches a thread note to a ratified thread of
   `docs/thread_registry.yaml` by exact title or alias, and decides open or dormant; Active Plots is built from
   that, with the dormant notes in a code-built block of their own and the unratified notes in `reference/threads_unratified.md` (Active Plots carries only their count and a pointer). The extractor's own thread
