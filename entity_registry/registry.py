@@ -1953,7 +1953,7 @@ def _campaign_locked(*, exclusive: bool):
 for _name in (
     "cmd_init", "cmd_add", "cmd_project", "cmd_import_inventory",
     "cmd_import_dedup", "cmd_import_frontmatter", "cmd_import_alias_decisions",
-    "cmd_mark_distinct", "cmd_mark_rejected", "cmd_alias", "cmd_merge",
+    "cmd_mark_not_entity", "cmd_mark_distinct", "cmd_mark_rejected", "cmd_alias", "cmd_merge",
 ):
     globals()[_name]=_campaign_locked(exclusive=True)(globals()[_name])
 for _name in ("cmd_check", "cmd_triage_candidates", "cmd_resolve"):
@@ -2136,8 +2136,8 @@ def main(argv: "list[str] | None" = None) -> int:
     from pipelines.summary_native.authority_apply import campaign_lock_if_enabled
     writers = {
         "init", "add", "project", "import-inventory", "import-dedup",
-        "import-frontmatter", "import-alias-decisions", "mark-distinct",
-        "mark-rejected", "alias", "merge", "unalias", "rename",
+        "import-frontmatter", "import-alias-decisions", "mark-not-entity",
+        "mark-distinct", "mark-rejected", "alias", "merge", "unalias", "rename",
     }
     if args.cmd == "init":
         # init creates the campaign; the lock lives inside it.

@@ -27,3 +27,20 @@ def test_registry_check_reports_hand_edited_entity_conflict(tmp_path, capsys):
                     "not_entities:\n  Ghosts: {reason: group}\n")
     assert main(["check", str(tmp_path)]) == 1
     assert "ruled not an entity and registered as 'Gray Ghosts'" in capsys.readouterr().err
+
+
+def test_mark_not_entity_acquires_exclusive_lock_with_authority_enabled(tmp_path):
+    # Regression for #745: mark-not-entity must be in writers / exclusive lock list
+    # so authority-enabled campaigns do not fail with AUTH_LOCK_UPGRADE.
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "authority.yaml").write_text("schema_version: 1\n", encoding="utf-8")
+    (docs / "authority").mkdir()
+    path = docs / "entity_registry.yaml"
+    path.write_text("entities:\n- name: Gray Ghosts\n  type: faction\n", encoding="utf-8")
+    assert main([
+        "mark-not-entity", str(tmp_path), "Crazed Earth Elemental", "Basilisk",
+        "--reason", "monster-type", "--note", "Generic combat encounter",
+    ]) == 0
+    registry = load_registry(path)
+    assert set(registry.not_entities) == {"Crazed Earth Elemental", "Basilisk"}
