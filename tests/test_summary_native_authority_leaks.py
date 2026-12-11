@@ -439,8 +439,10 @@ def test_withheld_claim_support_cannot_change_player_findings_or_draft(tmp_path,
         def reply(client, system, user, model, max_tokens):
             assert "GM_ONLY_MARSHAL" not in user
             lines = []
+            # The second claim cites its own words as the excerpt: they occur only in the withheld scene
+            # of the second run, so a "found at [ch 002 / 002.02]" hint would differ between the runs.
             for claim in ("Mara opens the gate.", "Mara steals a crown."):
-                ref = dict(chapter=2, target="002.01", assertion=claim, excerpt="Mara opens the gate.")
+                ref = dict(chapter=2, target="002.01", assertion=claim, excerpt=claim)
                 lines.extend([f"- {claim} [ch 002 / 002.01]", "  @support " + json.dumps(ref)])
             return "\n".join(h + "\n" + ("\n".join(lines) if h == "## Concluded" else "- (none)")
                              for h in schema.STATE_MAP_SECTIONS)
@@ -513,10 +515,11 @@ def test_withheld_later_scene_does_not_supersede_player_npc_status(tmp_path: Pat
         gm_results[label] = g_checked
 
     assert player_results[0] == player_results[1]
-    assert gm_results["quiet"]["notes"] and not gm_results["quiet"]["drops"]
-    assert not gm_results["dead"]["notes"]
-    assert any("002.02" in d["reason"] and "a later observation changes this status" in d["reason"]
-               for d in gm_results["dead"]["drops"])
+    # The GM's extraction is provenance-only (spec 060): the status note's excerpt is located in both runs,
+    # so both keep it. That a later death makes "Alive" stale is the reviewer's question (#749), and the
+    # players' result above must still not depend on the withheld scene.
+    for label in ("quiet", "dead"):
+        assert gm_results[label]["notes"] and not gm_results[label]["drops"], label
 
 
 def test_withheld_session_end_state_does_not_supersede_player_npc_status(tmp_path: Path, monkeypatch):
@@ -568,7 +571,7 @@ def test_withheld_session_end_state_does_not_supersede_player_npc_status(tmp_pat
         gm_results[label] = g_checked
 
     assert player_results[0] == player_results[1]
-    assert gm_results["quiet"]["notes"] and not gm_results["quiet"]["drops"]
-    assert not gm_results["dead"]["notes"]
-    assert any("[ch 002 / end]" in d["reason"] and "a later observation changes this status" in d["reason"]
-               for d in gm_results["dead"]["drops"])
+    # Provenance-only (spec 060): both GM runs keep the located status note. That a Session-End death makes
+    # "Alive" stale is the reviewer's question (#749); the players' result above must not depend on it.
+    for label in ("quiet", "dead"):
+        assert gm_results[label]["notes"] and not gm_results[label]["drops"], label

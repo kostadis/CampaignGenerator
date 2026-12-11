@@ -21,7 +21,7 @@ from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
-from pipelines.summary_native import claim_support, freshness, npc_check, npc_chunked, schema
+from pipelines.summary_native import freshness, npc_check, npc_chunked, schema
 from pipelines.summary_native.npc_chunked import INVALID, OUTSIDE_CHUNK, SPAN_NOT_FOUND, UNCITED
 
 #: Sorts a note whose citations cannot be read after every note that has one.
@@ -261,13 +261,20 @@ MISSING_PARTY_SUBJECT = "missing-party-subject"
 LEVEL_NOT_IN_CITED_TEXT = "level-not-in-cited-text"
 MALFORMED_LEVEL_ROW = "malformed-level-row"
 UNSUPPORTED_CLAIM = "unsupported-claim"
+#: The output grammar the model is asked to produce (indented ``@support`` JSON lines). It stays in
+#: ``cache_key``, so a model call is keyed by what the model was asked for (spec 060, research R1).
 SUPPORT_REVISION = 3
+#: The rules the code applied when it checked a chunk (spec 060, research R1). Written to every
+#: ``*.checked.json`` and manifest chunk entry, and never part of ``cache_key``: a change here is a
+#: re-check of cached raw output with no model call (``extract --dump-only``), not a re-extraction.
+#: Revision 4 is provenance only: the excerpt is located at its cited target; whether it means what
+#: the note says is not decided here.
+CHECK_REVISION = 4
 _MISSING_SUPPORT = "missing support attachment"
 _INVALID_SUPPORT = "invalid support attachment"
 
 _BULLET_START_RE = re.compile(r"^\s*[-*] ")
 _SUPPORT_LINE_RE = re.compile(r"^([ \t]*)@support(?:\s+(.*)|$)")
-_SELF_REFERENCE_RE = re.compile(r"^(?:he|she|it|they)\b", re.I)
 _LABEL_RE = re.compile(r"^(?:\[[A-Z]+\]\s*)?\*\*(.+?)\*\*\s*[—–:-]\s*")
 
 # ── Levels (research R1) ────────────────────────────────────────────────────
@@ -434,6 +441,8 @@ class CheckedChunk:
     #: saved, so a ``checked.json`` carries the key only if one was written by hand.
     missing: list[str] = field(default_factory=list)
     support_revision: int | None = None
+    #: The check rules this result was produced under (``CHECK_REVISION``); ``None`` on a legacy chunk.
+    check_revision: int | None = None
 
     def kept(self, kind: str) -> list[Note]:
         return [n for n in self.notes if n.kind == kind]
@@ -445,14 +454,20 @@ class CheckedChunk:
             return f"{uncited}/{total} bullets uncited (at least half)"
         return None
 
-    def support_failure(self) -> str | None:
-        """Distinguish a whole response without usable metadata from individual content drops."""
-        candidates = [drop for drop in self.drops if drop.reason.startswith(f"{UNSUPPORTED_CLAIM} [ch ")]
-        if not self.notes and candidates and all(
-            drop.reason.endswith((f": {_MISSING_SUPPORT}", f": {_INVALID_SUPPORT}")) for drop in candidates
-        ):
-            return f"no candidate supplied usable support metadata ({len(candidates)} missing or invalid attachments)"
-        return None
+    def nothing_kept(self) -> str | None:
+        """A problem when the chunk has candidates and none was kept (research R5), else ``None``.
+
+        A candidate is a kept note or a drop other than an orphan attachment. A chunk that wrote
+        ``- (none)`` under every heading has no candidates, so it is not a problem."""
+        dropped = [drop for drop in self.drops if drop.kind != "attachment"]
+        if self.notes or not dropped:
+            return None
+        counts: dict[str, int] = {}
+        for drop in dropped:
+            counts[_reason_label(drop.reason)] = counts.get(_reason_label(drop.reason), 0) + 1
+        top = sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:3]
+        return (f"none of the {len(dropped)} candidate notes could be kept; most common reasons: "
+                + "; ".join(f"{reason} ({n})" for reason, n in top))
 
     def gaps(self, chapters: Sequence[Chapter]) -> list[str]:
         kept_kinds = {note.kind for note in self.notes}
@@ -490,6 +505,8 @@ class CheckedChunk:
             d["missing"] = list(self.missing)
         if self.support_revision is not None:
             d["support_revision"] = self.support_revision
+        if self.check_revision is not None:
+            d["check_revision"] = self.check_revision
         return d
 
     @classmethod
@@ -500,6 +517,7 @@ class CheckedChunk:
             [Drop(x["chunk"], x["kind"], x["reason"], x["text"]) for x in d.get("drops", [])],
             list(d.get("missing", [])),
             d.get("support_revision"),
+            d.get("check_revision"),
         )
 
 
@@ -543,7 +561,11 @@ def _attachment_lines(lines: list[str], first: int) -> tuple[list[str], dict[int
 
 
 def _note_assertions(note: Note) -> str:
-    """Convert structured rows to assertions while keeping support prompts outside the note."""
+    """The note's words for a drop message, and for the "no material assertion" check.
+
+    A status row is rendered as the clauses its values state, a level row as ``<name> reached level N``;
+    any other note is its text with citations and its ``**label** —`` removed. Nothing here compares the
+    words to the note's evidence (spec 060, research R3)."""
     if note.kind == "status_row":
         clauses = []
         if note.status != "Unknown":
@@ -562,73 +584,84 @@ def _note_assertions(note: Note) -> str:
         return f"{note.subject} reached level {note.level}"
     prose = schema.STATE_CITE_RE.sub("", note.text[2:]).strip()
     label = _LABEL_RE.match(prose)
-    if not label:
-        return prose
-    prose = prose[label.end():].strip()
-    if not prose:
-        return ""
-    if note.kind not in {"party", "world", "thread"}:
-        return prose
-    subject = label.group(1)
-    if re.match(r"^it (?:is|was|remains) (?:unknown|unclear|certain|uncertain|possible|likely|unlikely)"
-                r" (?:that|whether)\b", prose, re.I):
-        return prose
-    if _SELF_REFERENCE_RE.match(prose):
-        return _SELF_REFERENCE_RE.sub(lambda _: subject, prose, count=1)
-    if re.match(r"^(?:its|his|her|their)\b", prose, re.I):
-        return re.sub(r"^(?:its|his|her|their)\b", lambda _: f"{subject}'s", prose, count=1, flags=re.I)
-    if note.kind == "thread":
-        # A thread name can be a topic rather than a participant.
-        return prose
-    if note.tag == "THREAT":
-        # An explicit actor can describe part of a broader threat. A
-        # subjectless predicate instead inherits the threat named in its label.
-        return f"{subject} {prose}" if claim_support.starts_with_predicate(prose) else prose
-    if re.search(rf"(?<!\w){re.escape(subject)}(?!\w)", prose, re.I):
-        return prose
-    if note.kind == "world" and re.match(r"^(?:The\s+)?[A-Z][\w'-]*\s", prose):
-        related = re.sub(r"\bits\b", lambda _: f"{subject}'s", prose)
-        related = re.sub(r"\b(for|of) it\b", lambda match: f"{match[1]} {subject}", related)
-        if related != prose:
-            return related
-    if re.match(r"^(?:a|an|the)\b", prose, re.I):
-        return f"{subject} is {prose}"
-    return f"{subject} {prose}"
+    return prose[label.end():].strip() if label else prose
 
 
 def _support_problem(assertion: str, target: str, detail: str) -> str:
     return f"{UNSUPPORTED_CLAIM} {target} — {assertion}: {detail}"
 
 
-_SCENE_TARGET_RE = re.compile(r"^\d{3}\.(\d{2})$")
+def _reason_label(reason: str) -> str:
+    """A drop reason without its note-specific words: the detail of an unsupported-claim reason (without
+    any ``; found at`` suffix), otherwise the reason's first word."""
+    if reason.startswith(f"{UNSUPPORTED_CLAIM} [ch "):
+        return reason.rsplit(": ", 1)[-1].split("; found at ")[0]
+    return reason.split(" ")[0]
 
 
-def _target_order(chapter: int, target: str) -> tuple[int, int, int]:
-    match = _SCENE_TARGET_RE.fullmatch(target)
-    if match:
-        return (chapter, 0, int(match.group(1)))
-    if target == "end":
-        return (chapter, 2, 0)
-    return (chapter, 1, 0)
+EXCERPT_NOT_AT_TARGET = "verbatim excerpt does not occur at the cited target"
+_AMBIGUOUS = "ambiguous excerpt ({how}); include its source offset"
+_FOUND_AT_LIMIT = 3
 
 
-def _chronological_targets(
-    targets: dict[tuple[int, str], list[str]],
-) -> list[tuple[tuple[int, int, int], str, str]]:
-    ordered = [
-        (_target_order(chapter, target), f"[ch {chapter:03d} / {target}]", contexts[0])
-        for (chapter, target), contexts in targets.items()
-        if len(contexts) == 1 and (_SCENE_TARGET_RE.fullmatch(target) or target == "end")
-    ]
-    ordered.sort(key=lambda row: row[0])
-    return ordered
+@dataclass(frozen=True)
+class Located:
+    """An excerpt found in a target: ``excerpt`` is the *summary's own* text at ``[start, end)``."""
+
+    start: int
+    end: int
+    excerpt: str
+
+
+def locate_excerpt(context: str, excerpt: str, offset: int | None = None) -> "Located | str":
+    """Find ``excerpt`` in ``context``, exactly first and then after folding quotation marks and
+    apostrophes (``npc_check.fold_typography``, one character for one, so a folded position is an
+    original position). Case, whitespace, ``*emphasis*`` and ``...`` elisions are not folded: those are
+    edits, not typography.
+
+    With ``offset`` the excerpt must match at that position. Without it, a single occurrence is used
+    and more than one is ambiguous; folded occurrences are looked for only when there is no exact one.
+    Returns a :class:`Located` (the stored excerpt is the source's slice, never the model's string), or
+    the problem as a string."""
+    if offset is not None:
+        if offset >= 0:
+            if context.startswith(excerpt, offset):
+                return Located(offset, offset + len(excerpt), context[offset:offset + len(excerpt)])
+            folded = npc_check.fold_typography(context)
+            if folded.startswith(npc_check.fold_typography(excerpt), offset):
+                return Located(offset, offset + len(excerpt), context[offset:offset + len(excerpt)])
+        return EXCERPT_NOT_AT_TARGET
+    for how, haystack, needle in (
+        ("exact", context, excerpt),
+        ("after folding quotation marks", npc_check.fold_typography(context), npc_check.fold_typography(excerpt)),
+    ):
+        start = haystack.find(needle)
+        if start < 0:
+            continue
+        if haystack.find(needle, start + 1) >= 0:
+            return _AMBIGUOUS.format(how=how)
+        return Located(start, start + len(excerpt), context[start:start + len(excerpt)])
+    return EXCERPT_NOT_AT_TARGET
+
+
+def _found_elsewhere(excerpt: str, here: tuple[int, str], targets: dict[tuple[int, str], list[str]]) -> str:
+    """``; found at [ch NNN / target]`` for up to three other targets of the chunk that contain
+    ``excerpt`` (research R4), or ``""``. A misplaced excerpt is the right fact in the wrong scene."""
+    found = []
+    for (chapter, target), contexts in sorted(targets.items()):
+        if (chapter, target) == here:
+            continue
+        if any(locate_excerpt(context, excerpt) != EXCERPT_NOT_AT_TARGET for context in contexts):
+            found.append(f"[ch {chapter:03d} / {target}]")
+    return f"; found at {', '.join(found[:_FOUND_AT_LIMIT])}" if found else ""
 
 
 def _check_support(
     note: Note, lines: Sequence[str | None], targets: dict[tuple[int, str], list[str]],
     aliases: dict[str, str] | None,
-    chronological: Sequence[tuple[tuple[int, int, int], str, str]] = (),
 ) -> tuple[tuple[SupportRef, ...], str | None]:
+    """Provenance only (spec 060): every excerpt must be located at a cited target. Whether the
+    excerpt means what the note says is not decided here; that is the reviewer's question."""
     citation = cites(note.text)
     cited = {(chapter, target) for _, chapter, target in citation}
     default_target = " ".join(dict.fromkeys(bracket for bracket, _, _ in citation))
@@ -637,7 +670,7 @@ def _check_support(
         return (), _support_problem(note.text, default_target, "no material assertion")
     if not lines:
         return (), _support_problem(prose, default_target, _MISSING_SUPPORT)
-    refs, evidence = [], []
+    refs = []
     for line in lines:
         try:
             ref = json.loads(line) if line is not None else None
@@ -661,51 +694,20 @@ def _check_support(
         contexts = targets.get((chapter, target), [])
         if len(contexts) != 1:
             return (), _support_problem(prose, anchor, "cited target is ambiguous")
-        context = contexts[0]
-        offset = ref.get("offset")
-        if offset is None:
-            offset = context.find(excerpt)
-            if offset >= 0 and context.find(excerpt, offset + 1) >= 0:
-                return (), _support_problem(prose, anchor, "ambiguous excerpt; include its source offset")
-        if offset < 0 or not context.startswith(excerpt, offset):
-            return (), _support_problem(prose, anchor, "verbatim excerpt does not occur at the cited target")
-        refs.append(SupportRef(assertion, chapter, target, excerpt, offset))
-        evidence.append(claim_support.SupportEvidence(assertion, anchor, excerpt, context, offset=offset))
+        located = locate_excerpt(contexts[0], excerpt, ref.get("offset"))
+        if isinstance(located, str):
+            if located == EXCERPT_NOT_AT_TARGET:
+                located += _found_elsewhere(excerpt, (chapter, target), targets)
+            return (), _support_problem(prose, anchor, located)
+        refs.append(SupportRef(assertion, chapter, target, located.excerpt, located.start))
     # With no known values, a status row asserts only the NPC's mention. Its
     # name (or an admitted alias) must occur in the quoted excerpt itself.
-    mention_only = note.kind == "status_row" and prose == note.subject
-    if mention_only:
+    if note.kind == "status_row" and prose == note.subject:
         canonical = (aliases or {}).get(prose.casefold(), prose)
         names = {prose, canonical, *(name for name, entity in (aliases or {}).items() if entity == canonical)}
-        issue = None if all(any(re.search(rf"(?<!\w){re.escape(name)}(?!\w)", ref.excerpt, re.I)
-                                for name in names) for ref in refs) else claim_support.SupportIssue(
-                                prose, default_target, "the excerpt does not mention this NPC")
-    else:
-        later_contexts = None
-        if note.kind == "status_row" and chronological:
-            later_contexts = {
-                f"[ch {ref.chapter:03d} / {ref.target}]": [
-                    (later_anchor, later_ctx)
-                    for later_order, later_anchor, later_ctx in chronological
-                    if later_order > _target_order(ref.chapter, ref.target)
-                ]
-                for ref in refs
-            }
-        closure_tag = note.tag if note.kind == "thread" and note.tag in {"RESOLVED", "ABANDONED"} else None
-        issue = claim_support.check_claim_support(
-            prose, evidence, aliases=aliases, current_state=note.kind == "status_row",
-            later_contexts=later_contexts, closure_tag=closure_tag,
-        )
-    if issue is not None:
-        return (), _support_problem(issue.assertion, issue.target or default_target, issue.detail)
-    for item in evidence:
-        # The complete note can have evidence at several targets. Each saved
-        # assertion must also be independently traceable to its own target.
-        if item.assertion == prose and (len(evidence) == 1 or mention_only):
-            continue
-        issue = claim_support.check_claim_support(item.assertion, [item], aliases=aliases)
-        if issue is not None:
-            return (), _support_problem(issue.assertion, item.target, issue.detail)
+        if not all(any(re.search(rf"(?<!\w){re.escape(name)}(?!\w)", ref.excerpt, re.I)
+                       for name in names) for ref in refs):
+            return (), _support_problem(prose, default_target, "the excerpt does not mention this NPC")
     return tuple(refs), None
 
 
@@ -719,8 +721,9 @@ def check_chunk(
     but empty (or ``- (none)``) is a legitimate empty answer.
 
     Order of checks, first failure wins: nested bullet, citation (uncited / invalid / outside the
-    chunk), quoted span, then the tag or row format of the section. A drop keeps the note's text and
-    the reason, so nothing disappears without a record. Historical fixture parsing can omit
+    chunk), quoted span, then the tag or row format of the section, then the support lines (spec 060:
+    provenance only; every excerpt must be located at its cited target, and what it means is not
+    decided here). A drop keeps the note's text and the reason, so nothing disappears without a record. Historical fixture parsing can omit
     the support gate with ``require_support=False``, producing a result with no support revision.
     """
     label = label or npc_chunked.chunk_range(chunk)
@@ -734,10 +737,10 @@ def check_chunk(
                 contexts = targets.setdefault((chapter.number, target), [])
                 if context not in contexts:
                     contexts.append(context)
-    chronological = _chronological_targets(targets)
     hay = npc_chunked.chunk_text(chunk)
     secs = _note_sections(raw)
-    res = CheckedChunk(label, support_revision=SUPPORT_REVISION if require_support else None)
+    res = CheckedChunk(label, support_revision=SUPPORT_REVISION if require_support else None,
+                       check_revision=CHECK_REVISION if require_support else None)
     for heading, blocks in secs.items():
         if heading in _KIND_OF:
             continue
@@ -829,7 +832,7 @@ def check_chunk(
             else:
                 note = Note(kind, text, fc, label)
             if require_support:
-                support, why = _check_support(note, attachments.get(b.line, ()), targets, aliases, chronological)
+                support, why = _check_support(note, attachments.get(b.line, ()), targets, aliases)
                 if why:
                     drop(why)
                     continue
@@ -908,7 +911,7 @@ def outlier_chunks(results: Sequence[CheckedChunk]) -> list[str]:
 def render_drops_md(results: Sequence[CheckedChunk], incomplete: Sequence[tuple[str, Sequence[str]]] = (),
                     *, gaps: dict[str, list[str]] | None = None,
                     citation_failures: dict[str, str] | None = None,
-                    unusable_support: Sequence[CheckedChunk] = ()) -> str:
+                    nothing_kept: Sequence[CheckedChunk] = ()) -> str:
     """``drops.md``: counts per chunk and per reason, outliers flagged, then every drop with its text.
 
     ``incomplete`` is ``(chunk, missing headings)`` for each chunk that failed for want of a section;
@@ -938,12 +941,12 @@ def render_drops_md(results: Sequence[CheckedChunk], incomplete: Sequence[tuple[
     if citation_failures:
         lines += ["", "## Incomplete chunks (citation coverage)", ""]
         lines += [f"- {chunk}: {error}" for chunk, error in citation_failures.items()]
-    if unusable_support:
-        lines += ["", "## Incomplete chunks (unusable support metadata)", ""]
-        for chunk in unusable_support:
-            lines.append(f"- {chunk.chunk}: {chunk.support_failure()}")
-            lines.extend(f"  - [{drop.kind}] {drop.reason}: {drop.text}" for drop in chunk.drops
-                         if drop.reason.startswith(UNSUPPORTED_CLAIM))
+    if nothing_kept:
+        lines += ["", "## Failed chunks (nothing could be kept)", ""]
+        for chunk in nothing_kept:
+            lines.append(f"- {chunk.chunk}: {chunk.nothing_kept()}")
+            lines.extend(f"  - [{drop.kind}] {drop.reason}: {drop.text.replace(chr(10), ' // ')}"
+                         for drop in chunk.drops if drop.kind != "attachment")
     if gaps is not None:
         lines += ["", "## Coverage gaps", ""]
         lines += [f"- {chunk}: {', '.join(found)}" for chunk, found in gaps.items()] or ["- (none)"]
@@ -978,6 +981,7 @@ def load_checked(range_dir: Path, *, audience: str = "gm") -> tuple[dict, list[C
     manifest = json.loads((nd / freshness.NOTES_MANIFEST).read_text(encoding="utf-8"))
     results: list[CheckedChunk] = []
     missing: list[str] = []
+    retired: list[str] = []
     for c in manifest.get("chunks", []):
         p = nd / f"{chunk_stem(c['index'], c['chapters'])}.checked.json"
         try:
@@ -996,7 +1000,18 @@ def load_checked(range_dir: Path, *, audience: str = "gm") -> tuple[dict, list[C
         if checked.support_revision is not None and any(not note.support for note in checked.notes):
             missing.append(c["chapters"])
             continue
+        if checked.support_revision is not None and checked.check_revision != CHECK_REVISION:
+            retired.append(c["chapters"])  # a legacy chunk (no support_revision) has no check revision
+            continue
         results.append(checked)
+    if retired:
+        rng = manifest.get("range") or {}
+        since, until = rng.get("since", "N"), rng.get("until", "M")
+        raise NotesIncomplete(
+            f"chunk(s) {', '.join(retired)} were checked under rules that have been retired "
+            f"(check_revision is not {CHECK_REVISION}); re-check them with no model call: "
+            f"summary_native extract --since {since} --until {until} --dump-only"
+        )
     if missing or not manifest.get("complete"):
         raise NotesIncomplete(
             "the extraction is incomplete" + (f" (no checked notes for chunk(s) {', '.join(missing)})" if missing else "")

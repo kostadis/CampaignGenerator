@@ -636,21 +636,25 @@ class TestClaimSupport:
         assert not old.notes[0].support
         assert old.notes[0].note_id == note.note_id
 
-    @pytest.mark.parametrize("swapped", [True, False])
-    def test_compound_note_requires_each_attachment_to_support_its_own_assertion(self, swapped):
+    def test_compound_note_keeps_each_attachment_located_at_its_own_target(self):
         left, right = "Mira escaped.", "Borin opened the gate."
         bullet = "- Mira escaped and Borin opened the gate. [ch 002 / 002.01; ch 002 / 002.02]"
         raw = _raw(Events="\n".join([
-            bullet,
-            self.attachment(right if swapped else left, left),
-            self.attachment(left if swapped else right, right, target="002.02"),
+            bullet, self.attachment(left, left), self.attachment(right, right, target="002.02"),
         ]))
         result = notes.check_chunk(raw, [_lvl_chapter(left, right)])
-        if swapped:
-            assert not result.notes
-            assert right.rstrip(".") in result.drops[0].reason and "002.01" in result.drops[0].reason
-        else:
-            assert [ref.assertion for ref in result.notes[0].support] == [left, right]
+        assert [ref.assertion for ref in result.notes[0].support] == [left, right]
+
+    def test_an_attachment_whose_excerpt_is_in_the_other_target_is_dropped_naming_it(self):
+        # The model swapped the excerpts: each is real, but at the other scene (#641's wrong scene).
+        left, right = "Mira escaped.", "Borin opened the gate."
+        bullet = "- Mira escaped and Borin opened the gate. [ch 002 / 002.01; ch 002 / 002.02]"
+        raw = _raw(Events="\n".join([
+            bullet, self.attachment(left, right), self.attachment(right, left, target="002.02"),
+        ]))
+        result = notes.check_chunk(raw, [_lvl_chapter(left, right)])
+        assert not result.notes
+        assert "002.01" in result.drops[0].reason and result.drops[0].reason.endswith("found at [ch 002 / 002.02]")
 
     def test_orphan_and_malformed_attachments_do_not_support_next_bullet(self):
         bullet = "- Mira opens the gate. [ch 002 / 002.01]"
@@ -702,19 +706,18 @@ class TestClaimSupport:
         ("World", "- [NPC] **Mira** — A prisoner."),
         ("Party", "- **Mira** — Believes the door is trapped."),
     ])
-    def test_labeled_assertion_remains_bound_to_its_subject(self, section, bullet):
+    def test_a_note_about_another_subject_is_kept_if_its_excerpt_is_located(self, section, bullet):
+        # Whether "Ellis is a prisoner" supports a note about Mira is the reviewer's question (#749).
         source = "Ellis is a prisoner." if section == "World" else "Ellis believes the door is trapped."
         raw = _raw(**{section: f"{bullet} [ch 002 / 002.01]\n" + self.attachment(source)})
         cc = notes.check_chunk(raw, [_lvl_chapter(source)])
-        assert not cc.notes
-        assert cc.drops[0].reason.startswith("unsupported-claim")
+        assert len(cc.notes) == 1 and not cc.drops
 
-    def test_admitted_alias_references_the_same_person(self):
-        source = "Mira Swift opens the gate."
-        raw = _raw(Events="- The Keeper opens the gate. [ch 002 / 002.01]\n" + self.attachment(source))
-        ch = _lvl_chapter(source)
-        assert not notes.check_chunk(raw, [ch]).notes
-        assert len(notes.check_chunk(raw, [ch], aliases={"the keeper": "Mira Swift"}).notes) == 1
+    def test_an_alias_is_still_used_where_the_gate_needs_a_name(self):
+        row = "- Kalan | Unknown | — | — [ch 002 / 002.01]\n" + self.attachment("Kalan", "The Keeper waits.")
+        ch = _lvl_chapter("The Keeper waits.")
+        assert not notes.check_chunk(_raw(Status=row), [ch]).notes
+        assert len(notes.check_chunk(_raw(Status=row), [ch], aliases={"kalan": "Kalan", "the keeper": "Kalan"}).notes) == 1
 
     def test_orphan_report_omits_unvalidated_excerpt(self):
         raw = _raw(Events=self.attachment("Mira leaves", excerpt="a model supplied unverified excerpt"))

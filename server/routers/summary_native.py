@@ -935,9 +935,10 @@ def _extract_block(request: Request, run: SummaryNativeRun, lo: int, hi: int) ->
     range_dir = _range_dir(run, lo, hi)
     mp = freshness.notes_dir(range_dir) / freshness.NOTES_MANIFEST
     m = _read_json(mp)
+    # A kept note was located at its cited target; whether it means what it says has not been checked.
     block: dict = {"present": False, "complete": False, "stale": False, "stale_reason": None,
                    "chunks": [], "totals": {"chunks": 0, "checked": 0, "kept": 0, "dropped": 0},
-                   "outliers": [], "drops_file": None}
+                   "kept_label": "kept (located, not reviewed)", "outliers": [], "drops_file": None}
     if not (isinstance(m, dict) and m.get("kind") == "state_notes"):
         return block
     chunks = [c for c in m.get("chunks", []) if isinstance(c, dict)]
