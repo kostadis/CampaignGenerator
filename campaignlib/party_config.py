@@ -38,7 +38,7 @@ from typing import Annotated, Any
 
 import yaml
 from campaignlib.selection import ModelSelection
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, ValidationInfo, model_validator
 
 from campaignlib.util import atomic_write_text
 
@@ -140,6 +140,7 @@ class PartyCharacter(BaseModel):
     name: str
     sheet: Annotated[str, BeforeValidator(_as_authored)]
     sheet_name: DeclaredName = None
+    aliases: list[str] = Field(default_factory=list)
     pronouns: DeclaredName = None
     backstory: AuthoredPath = None
     dossier: AuthoredPath = None
@@ -147,6 +148,84 @@ class PartyCharacter(BaseModel):
     voice: AuthoredPath = None
     examples: AuthoredPath = None
     trackless: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def _validate_raw_entry(cls, data: Any, info: ValidationInfo) -> Any:
+        if not isinstance(data, dict):
+            raise ValueError("each character entry must be a mapping")
+        entry = dict(data)
+        ctx = info.context or {}
+        from_yaml = bool(ctx.get("from_yaml"))
+        path = ctx.get("path")
+        prefix = f"{path}: " if path else ""
+
+        if "player" in entry:
+            name = entry.get("name")
+            raise ValueError(
+                f"{prefix}character {name!r} still carries the retired 'player' "
+                f"field. Who plays a character is recorded in players.yaml now.\n"
+                f"  Fix: python -m server.migrate_players_config "
+                f"--campaign-dir <campaign>"
+            )
+        name = entry.get("name")
+        sheet = entry.get("sheet")
+        if not name or not sheet:
+            raise ValueError(
+                f"{prefix}character entry missing 'name' or 'sheet': {entry}"
+            )
+        if from_yaml:
+            entry["name"] = str(name)
+            entry["sheet"] = str(sheet)
+            if "arc_score" in entry:
+                if entry["arc_score"] is None:
+                    entry["trackless"] = True
+                else:
+                    entry["trackless"] = False
+                    entry["arc_score"] = str(entry["arc_score"])
+            if "sheet_name" in entry and entry["sheet_name"] is not None:
+                sn = entry["sheet_name"]
+                if not isinstance(sn, str) or not sn.strip():
+                    raise ValueError(
+                        f"{prefix}character {name!r} has an invalid 'sheet_name'. "
+                        f"Give it a nonempty quoted string with the spelling the "
+                        f"downloaded PDF prints, or remove the key."
+                    )
+            for opt_path in ("backstory", "dossier", "voice", "examples"):
+                if opt_path in entry:
+                    val = entry[opt_path]
+                    entry[opt_path] = str(val) if val else None
+
+        if "aliases" in entry:
+            raw_aliases = entry["aliases"]
+            if not isinstance(raw_aliases, list):
+                raise ValueError(
+                    f"{prefix}character {name!r} 'aliases' must be a list of non-empty strings"
+                )
+            cleaned: list[str] = []
+            seen: set[str] = set()
+            own_key = str(name).strip().casefold()
+            for item in raw_aliases:
+                if not isinstance(item, str) or not item.strip():
+                    raise ValueError(
+                        f"{prefix}character {name!r} has an invalid entry in 'aliases': "
+                        f"every alias must be a non-empty string"
+                    )
+                text = item.strip()
+                key = text.casefold()
+                if key == own_key:
+                    raise ValueError(
+                        f"{prefix}character {name!r} 'aliases' entry {text!r} duplicates its own name"
+                    )
+                if key in seen:
+                    raise ValueError(
+                        f"{prefix}character {name!r} has duplicate entry {text!r} in 'aliases'"
+                    )
+                seen.add(key)
+                cleaned.append(text)
+            entry["aliases"] = cleaned
+
+        return entry
 
 
 class PartyConfig(BaseModel):
@@ -174,10 +253,36 @@ class PartyConfig(BaseModel):
     selection: ModelSelection = Field(default_factory=ModelSelection)
 
 
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce_root(cls, data: Any, info: ValidationInfo) -> Any:
+        if not isinstance(data, dict):
+            raise ValueError("top level must be a mapping")
+        raw = dict(data)
+        ctx = info.context or {}
+        path = ctx.get("path")
+        prefix = f"{path}: " if path else ""
+        if "characters" in raw:
+            if raw["characters"] is None:
+                raw["characters"] = []
+            elif not isinstance(raw["characters"], list):
+                raise ValueError(f"{prefix}'characters' must be a list")
+        if "shared_examples" in raw:
+            if raw["shared_examples"] is None:
+                raw["shared_examples"] = []
+            elif not isinstance(raw["shared_examples"], list):
+                raise ValueError(f"{prefix}'shared_examples' must be a list")
+            else:
+                raw["shared_examples"] = [str(s) for s in raw["shared_examples"] if s]
+        if "selection" in raw and raw["selection"] is None:
+            raw["selection"] = {}
+        return raw
+
     @model_validator(mode="after")
     def _validate_sheet_aliases(self):
-        names = {}
-        aliases = {}
+        names: dict[str, list[PartyCharacter]] = {}
+        sheet_aliases: dict[str, str] = {}
+        claimed: dict[str, str] = {}
         for pc in self.characters:
             names.setdefault(pc.name.strip().casefold(), []).append(pc)
         for pc in self.characters:
@@ -190,11 +295,26 @@ class PartyConfig(BaseModel):
                     f"{pc.name!r} sheet_name {pc.sheet_name!r} collides with "
                     f"the roster name {other.name!r}"
                 )
-            if key in aliases:
+            if key in sheet_aliases:
                 raise ValueError(
-                    f"{pc.name!r} sheet_name {pc.sheet_name!r} is also declared by {aliases[key]!r}"
+                    f"{pc.name!r} sheet_name {pc.sheet_name!r} is also declared by {sheet_aliases[key]!r}"
                 )
-            aliases[key] = pc.name
+            sheet_aliases[key] = pc.name
+            claimed[key] = pc.name
+        for pc in self.characters:
+            for alias in pc.aliases:
+                key = alias.strip().casefold()
+                other = next((entry for entry in names.get(key, ()) if entry is not pc), None)
+                if other is not None:
+                    raise ValueError(
+                        f"{pc.name!r} aliases {alias!r} collides with "
+                        f"the roster name {other.name!r}"
+                    )
+                if key in claimed and claimed[key] != pc.name:
+                    raise ValueError(
+                        f"{pc.name!r} aliases {alias!r} is also declared by {claimed[key]!r}"
+                    )
+                claimed[key] = pc.name
         return self
 
 
@@ -211,6 +331,7 @@ class ResolvedCharacter(BaseModel):
     name: str
     sheet: Path
     sheet_name: str | None = None
+    aliases: list[str] = Field(default_factory=list)
     backstory: Path | None = None
     dossier: Path | None = None
     arc_score: Path | None = None
@@ -259,71 +380,12 @@ def load_party_config(path: Path) -> PartyConfig:
         return PartyConfig()
     if not isinstance(raw, dict):
         raise ValueError(f"{path}: top level must be a mapping")
-
-    chars_raw = raw.get("characters") or []
-    if not isinstance(chars_raw, list):
-        raise ValueError(f"{path}: 'characters' must be a list")
-
-    characters: list[PartyCharacter] = []
-    for entry in chars_raw:
-        if not isinstance(entry, dict):
-            raise ValueError(f"each character entry in {path} must be a mapping")
-        name = entry.get("name")
-        sheet = entry.get("sheet")
-        if not name or not sheet:
-            raise ValueError(
-                f"character entry in {path} missing 'name' or 'sheet': {entry}"
-            )
-        # `player` was retired in feature 009. Refuse rather than ignore: a
-        # location that still parses is a split brain waiting to happen, and a
-        # value silently dropped here is a person the GM thinks is recorded.
-        if "player" in entry:
-            raise ValueError(
-                f"{path}: character {name!r} still carries the retired 'player' "
-                f"field. Who plays a character is recorded in players.yaml now.\n"
-                f"  Fix: python -m server.migrate_players_config "
-                f"--campaign-dir <campaign>"
-            )
-        # The three-state read: presence of the key is as meaningful as its
-        # value, so this cannot be expressed as a plain model field default.
-        if "arc_score" in entry:
-            trackless = entry["arc_score"] is None
-            arc_score = None if trackless else str(entry["arc_score"])
-        else:
-            trackless = False
-            arc_score = None
-        # A blank declaration would make the entry match nothing at all, which
-        # is worse than not declaring one — refuse rather than quietly orphan it.
-        sheet_name = entry.get("sheet_name")
-        if sheet_name is not None and (not isinstance(sheet_name, str) or not sheet_name.strip()):
-            raise ValueError(
-                f"{path}: character {name!r} has an invalid 'sheet_name'. Give it a nonempty quoted string with "
-                f"the spelling the downloaded PDF prints, or remove the key."
-            )
-        characters.append(
-            PartyCharacter(
-                name=str(name),
-                sheet=str(sheet),
-                sheet_name=sheet_name,
-                pronouns=entry.get("pronouns"),
-                backstory=str(entry["backstory"]) if entry.get("backstory") else None,
-                dossier=str(entry["dossier"]) if entry.get("dossier") else None,
-                arc_score=arc_score,
-                voice=str(entry["voice"]) if entry.get("voice") else None,
-                examples=str(entry["examples"]) if entry.get("examples") else None,
-                trackless=trackless,
-            )
+    try:
+        return PartyConfig.model_validate(
+            raw, context={"from_yaml": True, "path": path}
         )
-    shared_raw = raw.get("shared_examples") or []
-    if not isinstance(shared_raw, list):
-        raise ValueError(f"{path}: 'shared_examples' must be a list")
-    # See load_planning_config: loader and saver both hand-build, so a new
-    # field must be named in both or it round-trips to nothing.
-    return PartyConfig(
-        characters=characters,
-        shared_examples=[str(s) for s in shared_raw if s],
-        selection=ModelSelection.model_validate(raw.get("selection") or {}),
-    )
+    except ValidationError as exc:
+        raise ValueError(f"{path}: {exc}") from exc
 
 
 def save_party_config(path: Path, cfg: PartyConfig) -> None:
@@ -343,6 +405,8 @@ def save_party_config(path: Path, cfg: PartyConfig) -> None:
         entry: dict[str, Any] = {"name": pc.name, "sheet": pc.sheet}
         if pc.sheet_name:
             entry["sheet_name"] = pc.sheet_name
+        if pc.aliases:
+            entry["aliases"] = list(pc.aliases)
         if pc.pronouns:
             entry["pronouns"] = pc.pronouns
         if pc.backstory:
@@ -438,6 +502,7 @@ def resolve_party_config(
                 # but a resolved config that silently lost the alias would
                 # attribute sheets differently from the one on disk).
                 sheet_name=pc.sheet_name,
+                aliases=list(pc.aliases),
                 backstory=_resolve(pc.backstory, "backstory", pc.name),
                 dossier=_resolve(pc.dossier, "dossier", pc.name),
                 arc_score=_resolve(pc.arc_score, "arc_score", pc.name),

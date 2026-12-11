@@ -503,3 +503,27 @@ def test_registry_declared_alias_is_not_a_conflict(tmp_path):
     r = resolve.resolve_name(c, "Fembris")
     assert r["status"] == "resolved", "the registry says these are one entity"
     assert r["conflicts"] == []
+
+
+def test_party_yaml_alias_is_not_endorsed_as_canonical_in_tier1(tmp_path):
+    """#722 review: party.yaml aliases are for exclusion/safety-net, NOT
+    canonical Tier-1 names in resolve_name or canonical_catalog."""
+    c = _campaign(
+        tmp_path,
+        glossary="## PCs\n\n| Wrong | Right |\n|---|---|\n| Kenku | **Whistler** |\n",
+        known=None,
+        registry_entities=False,
+    )
+    (c / "config" / "party.yaml").write_text(
+        "characters:\n- name: Whistler\n  sheet: docs/Whistler.md\n  aliases: [Kenku]\n",
+        encoding="utf-8",
+    )
+    resolve.clear_cache()
+    r = resolve.resolve_name(c, "Kenku")
+    assert r["status"] == "resolved"
+    assert r["canonical"] == "Whistler"
+    assert r["conflicts"] == []
+    catalog_names = [name for name, _, _ in resolve.canonical_catalog(c)]
+    assert "Whistler" in catalog_names
+    assert "Kenku" not in catalog_names
+

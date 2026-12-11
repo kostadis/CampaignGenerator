@@ -968,6 +968,13 @@ def run_state_synth(
         except (ValueError, OSError) as e:
             return _refuse(f"cannot read players.yaml: {e}")
         attributions = party_notes.attribute(results, (forms, pcs | active_pcs, ambiguous), names)
+        alias_hits = [(raw, canon) for a in attributions for raw, canon in a.alias_hits]
+        if alias_hits:
+            pairs = ", ".join(sorted({f"{raw!r} -> {canon}" for raw, canon in alias_hits}))
+            print(
+                f"party: {len(alias_hits)} note(s) matched via PC alias ({pairs}); see party_report.md",
+                file=sys.stderr,
+            )
         levels = {c.name: party_notes.level_for(c.name, results, attributions, c.sheet_text) for c in party_chars}
         reference = {"party": party_notes.reference_md(results, attributions, names)}
     else:

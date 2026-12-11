@@ -255,6 +255,11 @@ def load_identity_with_npc_exclusions(registry_path: Path | None, party_path: Pa
                 handle.flush()
                 party = load_party_config(Path(handle.name))
         party_names = [c.name for c in party.characters]
+        reg_forms, _, _ = build_identity(entities, [])
+        for c in party.characters:
+            if c.aliases:
+                owner = reg_forms.get(c.name.strip().casefold(), c.name)
+                entities.append((owner, list(c.aliases)))
     return build_identity(entities, party_names), not_entities
 
 

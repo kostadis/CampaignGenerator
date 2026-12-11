@@ -231,3 +231,121 @@ def test_sheet_alias_cannot_collide_with_another_roster_name(tmp_path):
 """)
     with pytest.raises(ValueError, match="sheet_name.*DAIEN"):
         load_party_config(path)
+
+
+# ── per-character aliases & strict unknown-key rejection (#722) ──────────────
+
+
+def test_aliases_round_trip_and_resolve(tmp_path):
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "Whistler.md").write_text("x", encoding="utf-8")
+    path = tmp_path / "party.yaml"
+    save_party_config(path, PartyConfig(characters=[
+        PartyCharacter(name="Whistler", sheet="docs/Whistler.md", aliases=["Kenku"]),
+        PartyCharacter(name="Daz", sheet="docs/Whistler.md"),
+    ]))
+    written = path.read_text(encoding="utf-8")
+    assert "aliases:" in written
+    assert "Kenku" in written
+
+    reloaded = load_party_config(path)
+    assert reloaded.characters[0].aliases == ["Kenku"]
+    assert reloaded.characters[1].aliases == []
+    resolved = resolve_party_config(reloaded, tmp_path)
+    assert resolved.characters[0].aliases == ["Kenku"]
+    assert resolved.characters[1].aliases == []
+
+
+def test_empty_aliases_writes_no_key(tmp_path):
+    path = tmp_path / "party.yaml"
+    save_party_config(path, PartyConfig(characters=[
+        PartyCharacter(name="Daz", sheet="docs/Daz.md"),
+    ]))
+    assert "aliases" not in path.read_text(encoding="utf-8")
+
+
+def test_unknown_character_and_root_keys_fail_loudly(tmp_path):
+    path = tmp_path / "party.yaml"
+    path.write_text(
+        "characters:\n- name: Whistler\n  sheet: w.md\n  nickname: Bird\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="nickname"):
+        load_party_config(path)
+
+    path.write_text(
+        "characters:\n- name: Whistler\n  sheet: w.md\nrogue_root: true\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="rogue_root"):
+        load_party_config(path)
+
+
+@pytest.mark.parametrize("raw_aliases", ['"Kenku"', '[""]', '["  "]', "[No]", "[0]"])
+def test_invalid_aliases_rejected(tmp_path, raw_aliases):
+    path = tmp_path / "party.yaml"
+    path.write_text(
+        f"characters:\n- name: Whistler\n  sheet: w.md\n  aliases: {raw_aliases}\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="aliases"):
+        load_party_config(path)
+
+
+def test_alias_collisions_rejected(tmp_path):
+    # Collides with another PC's name (case-insensitive)
+    path = tmp_path / "party.yaml"
+    path.write_text(
+        "characters:\n"
+        "- name: Whistler\n  sheet: w.md\n  aliases: [daz]\n"
+        "- name: Daz\n  sheet: d.md\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Whistler.*Daz"):
+        load_party_config(path)
+
+    # Collides with another PC's alias
+    path.write_text(
+        "characters:\n"
+        "- name: Whistler\n  sheet: w.md\n  aliases: [Kenku]\n"
+        "- name: Daz\n  sheet: d.md\n  aliases: [kenku]\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Daz.*Whistler"):
+        load_party_config(path)
+
+    # Collides with another PC's sheet_name
+    path.write_text(
+        "characters:\n"
+        "- name: Daein\n  sheet: d.md\n  sheet_name: Daien\n"
+        "- name: Whistler\n  sheet: w.md\n  aliases: [daien]\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Whistler.*Daein"):
+        load_party_config(path)
+
+    # Collides with own name or duplicate within same PC
+    with pytest.raises(ValueError, match="aliases"):
+        PartyConfig(characters=[PartyCharacter(name="Whistler", sheet="w.md", aliases=["whistler"])])
+    with pytest.raises(ValueError, match="aliases"):
+        PartyConfig(characters=[PartyCharacter(name="Whistler", sheet="w.md", aliases=["Kenku", "kenku"])])
+
+
+def test_load_party_names_vs_load_pc_names_with_aliases(tmp_path):
+    from campaignlib.party import load_party_names, load_pc_names
+
+    cfg_dir = tmp_path / "config"
+    cfg_dir.mkdir()
+    party_yaml = cfg_dir / "party.yaml"
+    party_yaml.write_text(
+        "characters:\n"
+        "- name: Whistler\n  sheet: w.md\n  aliases: [Kenku, The Bird]\n"
+        "- name: Daz\n  sheet: d.md\n",
+        encoding="utf-8",
+    )
+    assert load_party_names(party_yaml) == ["Whistler", "Daz"]
+    assert load_party_names(party_yaml, include_aliases=True) == ["Whistler", "Kenku", "The Bird", "Daz"]
+    assert load_pc_names(tmp_path) == ["Whistler", "Kenku", "The Bird", "Daz"]
+    assert load_pc_names(tmp_path, include_aliases=False) == ["Whistler", "Daz"]
+
+
