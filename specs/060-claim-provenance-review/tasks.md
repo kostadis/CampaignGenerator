@@ -93,7 +93,7 @@ description: "Task list for spec 060: provenance-only extraction gate and a revi
 
 ### Tests for User Story 1
 
-- [ ] T008 [P] [US1] Create `tests/test_summary_native_extract_gate.py`.
+- [x] T008 [P] [US1] Create `tests/test_summary_native_extract_gate.py`.
   - **`notes.locate_excerpt`:**
     - an exact match;
     - a curly/straight quotation-mark or apostrophe difference is found, and the stored excerpt is the source's own slice with its offset;
@@ -111,55 +111,55 @@ description: "Task list for spec 060: provenance-only extraction gate and a revi
     - `check_revision: 4` is stamped in `checked.json` and the manifest;
     - `notes.load_checked` refuses a missing or old `check_revision` with a message naming `summary_native extract --since N --until M --dump-only`;
     - a legacy chunk with no `support_revision` is still accepted.
-- [ ] T009 [P] [US1] Rewrite `TestClaimSupport` in `tests/test_summary_native_notes.py` (about line 604) to assert the provenance reasons, not meaning reasons.
-- [ ] T010 [P] [US1] Rewrite `test_extract_launcher_exposes_cli_support_drops` in `tests/test_summary_native_routes.py` (about line 634) for the new drop reasons and the "kept (located, not reviewed)" label.
-- [ ] T011 [P] [US1] In `tests/test_summary_native_claim_support_replay.py`:
+- [x] T009 [P] [US1] Rewrite `TestClaimSupport` in `tests/test_summary_native_notes.py` (about line 604) to assert the provenance reasons, not meaning reasons.
+- [x] T010 [P] [US1] Rewrite `test_extract_launcher_exposes_cli_support_drops` in `tests/test_summary_native_routes.py` (about line 634) for the new drop reasons and the "kept (located, not reviewed)" label.
+- [x] T011 [P] [US1] In `tests/test_summary_native_claim_support_replay.py`:
   - add one test that extraction now **keeps** all 14 Storm Giants notes;
   - mark the existing assertions that the 7 bad notes are dropped `pytest.mark.xfail(reason="stage 2 reviewer (#749)", strict=True)`.
 
 ### Implementation for User Story 1
 
-- [ ] T012 [US1] In `pipelines/summary_native/notes.py`, add `CHECK_REVISION = 4` beside `SUPPORT_REVISION = 3` (about line 264).
+- [x] T012 [US1] In `pipelines/summary_native/notes.py`, add `CHECK_REVISION = 4` beside `SUPPORT_REVISION = 3` (about line 264).
   - Rewrite both docstrings per research R1: `SUPPORT_REVISION` is the output grammar and stays in `cache_key`; `CHECK_REVISION` is the checker rules and is never in the key.
   - Add `check_revision` to `CheckedChunk` and its JSON round trip (about lines 441–455), and to each manifest chunk entry.
-- [ ] T013 [US1] In `pipelines/summary_native/notes.py`, add `locate_excerpt(context, excerpt, offset) -> Located | str` per research R2.
+- [x] T013 [US1] In `pipelines/summary_native/notes.py`, add `locate_excerpt(context, excerpt, offset) -> Located | str` per research R2.
   - Use `npc_check.fold_typography`, which is length-preserving, so a folded position is an original position.
   - Return start, end and the source slice, or a problem string.
-- [ ] T014 [US1] Rewrite `notes._check_support` (about lines 627–709) to be provenance-only (research R3, R4):
+- [x] T014 [US1] Rewrite `notes._check_support` (about lines 627–709) to be provenance-only (research R3, R4):
   - replace the raw `context.find` (about line 667) with `locate_excerpt`, and store the located slice and offset in `SupportRef`;
   - require at least one attachment;
   - delete the `check_claim_support` calls (about lines 695 and 706), `later_contexts` (about line 684) and the closure-tag check;
   - keep the no-material-assertion drop (about line 636) and the status-row naming check (about line 676);
   - add the `found at` search over the chunk's other targets.
-- [ ] T015 [US1] Remove the `claim_support` dependency.
+- [x] T015 [US1] Remove the `claim_support` dependency.
   - Trim `notes._note_assertions` (about line 545) to what drop messages need, and remove its use of `claim_support.starts_with_predicate`.
   - Delete `pipelines/summary_native/claim_support.py`.
   - Confirm `grep -rn claim_support pipelines/` finds nothing.
-- [ ] T016 [US1] In `pipelines/summary_native/notes.py`:
+- [x] T016 [US1] In `pipelines/summary_native/notes.py`:
   - add `CheckedChunk.nothing_kept()` (research R5: one or more candidates and zero kept; the three most common drop reasons with counts);
   - make `load_checked` (about lines 972–1003) refuse a non-current `check_revision` unless the chunk is legacy;
   - make `render_drops_md` (about line 908) list a failed chunk's reasons and **every** candidate.
-- [ ] T017 [US1] In `pipelines/summary_native/extract.py`:
+- [x] T017 [US1] In `pipelines/summary_native/extract.py`:
   - `_extract_one` (about lines 258–298) treats `nothing_kept()` as a `retry_problem`. The retry appends exactly: "Retry: none of the previous output's notes could be kept. Each support excerpt must be copied exactly from the scene or section the note cites, and every note needs one."
   - On a second failure, the chunk writes no `checked.json` and the run exits `EXIT_INCOMPLETE`.
   - Stdout reads `kept K (located, not reviewed), dropped D`.
-- [ ] T018 [US1] In `pipelines/summary_native/extract.py`:
+- [x] T018 [US1] In `pipelines/summary_native/extract.py`:
   - `_read_cached` (about lines 156–204) stamps `check_revision` on every rewritten `checked.json`;
   - a cached nothing-kept chunk follows the incomplete-cached path (about lines 708–718 and 736–749): reported, never reused, `--dump-only` exits 3 with no call, and a normal run re-extracts only that chunk;
   - the manifest's top-level `check_revision` is set only when every chunk is current.
-- [ ] T019 [US1] In `pipelines/summary_native/extraction_carry.py` (about lines 95–160):
+- [x] T019 [US1] In `pipelines/summary_native/extraction_carry.py` (about lines 95–160):
   - stamp `check_revision` on carried, re-checked chunks;
   - never carry a nothing-kept chunk.
-- [ ] T020 [P] [US1] Add `pipelines/summary_native/excerpt_misses.py`, run as `python -m pipelines.summary_native.excerpt_misses --range DIR`. No LLM.
+- [x] T020 [P] [US1] Add `pipelines/summary_native/excerpt_misses.py`, run as `python -m pipelines.summary_native.excerpt_misses --range DIR`. No LLM.
   - For every "does not occur at the cited target" drop, classify the excerpt against its target as `quote-only`, `case`, `emphasis`, `whitespace`, `other-target`, `near-copy` (similarity ≥ 0.8) or `absent`, and print counts.
   - Port the logic from the session scratch scripts `residue748.py` and `norm748.py`.
   - Add the module to `GUARDED` in `tests/test_summary_native_no_llm.py`.
-- [ ] T021 [US1] Delete `tests/test_summary_native_claim_support.py` and `tests/test_summary_native_quote_boundaries.py`. This depends on T007 being committed.
-- [ ] T022 [P] [US1] Show the "kept (located, not reviewed)" wording in the UI.
+- [x] T021 [US1] Delete `tests/test_summary_native_claim_support.py` and `tests/test_summary_native_quote_boundaries.py`. This depends on T007 being committed.
+- [x] T022 [P] [US1] Show the "kept (located, not reviewed)" wording in the UI.
   - In `server/routers/summary_native.py` `_extract_block` (about line 932), label `kept` that way.
   - Mirror the label in `frontend/src/views/grounding/SummaryNative.vue`.
   - Print nothing about `note-review`.
-- [ ] T023 [P] [US1] Update `docs/cli/summary_native_howto.md`:
+- [x] T023 [P] [US1] Update `docs/cli/summary_native_howto.md`:
   - the provenance-only gate and its drop reasons;
   - the nothing-kept failure;
   - the `check_revision` migration (copy `migration.md` §1).

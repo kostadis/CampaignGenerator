@@ -700,19 +700,67 @@ one chunk (`chunk 07/60 ch 009-010 @spark2:8001 214s kept 61 dropped 2`;
 `cached` for a reused chunk), then totals and any **outlier chunks** (a runaway
 call).
 
-**Reviewing claim support.** Newly extracted notes carry short verbatim excerpts
-from their cited targets. Open the chunk's checked JSON to inspect the
-`support` entries. The note text and its stable ID stay separate from these
-excerpts. A note can cite a real scene and still have the wrong actor, count
-or qualification. Look for `unsupported-claim` in `state/notes/drops.md` for
-the disputed assertion, target and reason. A note with an unsupported clause
-is excluded as a whole. Correct the source if necessary and use the existing
-`--rechunk NNN` option to re-extract the affected chapter's chunk.
+**The extraction gate is provenance only (spec 060, #748).** A note is kept when its
+citations are valid, its quotations are verbatim, its row is well formed, it has at
+least one `@support` line, and **every support excerpt is located at its cited
+target**. Whether the excerpt *means* what the note says (the actor, the count, a
+qualification, rumour versus fact, a status that a later scene changed) is not
+decided here. The code comparison that tried to is retired: on Out of the Abyss it
+dropped 3,623 notes, almost all of them correct. So a kept note is **located, not
+reviewed**: the run prints `kept K (located, not reviewed), dropped D`, and the
+Summary-native page says the same.
 
-Existing checked chunks are still readable. A `support_revision` on a checked
-chunk identifies the evidence contract used to check it. In a partially
-regenerated range, inspect the individual chunks. A full regeneration with
-`extract --force` checks every selected chunk under the current contract.
+What "located" means:
+
+- The excerpt is compared exactly first, then after folding curly versus straight
+  quotation marks and apostrophes (nothing else: case, whitespace, `*emphasis*` and
+  `...` elisions are edits, not typography, and still miss). The stored excerpt is
+  the **summary's own text** at the located span, with its offset, never the model's
+  copy.
+- An excerpt that occurs more than once needs the model's `offset`.
+- Drop reasons you will see in `state/notes/drops.md`, all under `unsupported-claim`:
+
+| Reason | Meaning | What to do |
+|---|---|---|
+| `missing support attachment` / `invalid support attachment` | The note has no `@support` line, or it is not valid JSON of the expected shape. | Nothing, unless many: the model ignored the grammar. |
+| `support attachment does not name a cited target` / `cited target is ambiguous` | The excerpt names a target the note did not cite, or two scenes share its id. | Fix the summary if the id is duplicated. |
+| `verbatim excerpt does not occur at the cited target` | The excerpt is not in the scene or section the note cites. | See `found at`. |
+| `…; found at [ch NNN / target]` | The excerpt is verbatim in a *different* target of the same chunk (up to three are named): the right fact at the wrong scene. | Nothing: the note is dropped, and the line tells you where it came from. |
+| `ambiguous excerpt (exact); include its source offset` / `ambiguous excerpt (after folding quotation marks); …` | The excerpt occurs more than once, exactly or only after folding. | Rerun; the model should give an `offset`. |
+| `no material assertion` | The note is only a label and a citation. | Nothing. |
+| `the excerpt does not mention this NPC` | A status row with no values must name its NPC (or an admitted alias) in its excerpt. | Nothing. |
+
+The structural drops (`nested-bullet`, `missing-thread-tag`, `malformed-row`,
+`quoted-span-not-found`, uncited or invalid citations, level rows) are unchanged.
+
+To see *why* excerpts miss on a range, with no model call:
+
+```bash
+python -m pipelines.summary_native.excerpt_misses --range docs/summary_native/ch002-080
+```
+
+It classifies every excerpt that does not occur at its target as `quote-only`
+(should be 0: the gate folds those), `dash`, `emphasis`, `whitespace`, `case` (the
+last normalisation it needed), `wrong-offset`, `other-target`, `near-copy` (similarity
+of 0.8 or more) or `absent`.
+
+**A chunk that keeps nothing is a failed chunk.** If a chunk has candidate notes and
+every one is dropped, the call is retried once with a note that each excerpt must be
+copied exactly from the cited scene. If the retry also keeps nothing the chunk writes
+no `checked.json`, `drops.md` lists its three most common reasons and **every**
+candidate under *Failed chunks (nothing could be kept)*, and the run exits **3**. A
+chunk whose sections all say `- (none)` has no candidates and is fine. A *cached*
+chunk that keeps nothing is reported (`cached INCOMPLETE: none of the N candidate
+notes could be kept; …`), never reused, and makes no call under `--dump-only`
+(exit 3); the next run extracts only that chunk.
+
+**Check revision.** A checked chunk records two numbers. `support_revision` is the
+output grammar the model was asked for (it is part of the cache key, so it only
+changes when the prompt does). `check_revision` is the rules the code applied; it is
+**not** in the cache key. Ranges extracted before this change are revision 3 and
+were checked under the retired rules, so `synth`, `annotate`, `thread-propose` and
+the delta readers refuse them (exit 2) until they are re-checked. That re-check needs
+**no model call**; see "Migration: `check_revision`" below.
 
 **Reviewing an NPC count.** If two encounters may involve the same individual,
 check Identity and Last Observed State against the cited occurrence and History.
@@ -733,6 +781,34 @@ eligibility intact. Existing blocking findings still require correction.
 | `--dump-only` | Write prompts, chunks and the manifest; no model call. |
 | `--force` | Re-extract every chunk, ignoring cache keys. |
 | `--rechunk CHAPTER` | Re-extract the chunk containing this chapter. Other chunks are reused from cache if current. |
+
+#### Migration: `check_revision`
+
+**What changed.** Every checked chunk now records the extraction-check rules it was
+checked under, as `check_revision: 4`. Chunks written before this change were checked
+under the retired meaning rules and have no such field.
+
+**Affected.** Ranges extracted with the `@support` grammar (`support_revision: 3`). Legacy
+ranges (no `support_revision`) are unaffected and stay readable.
+
+**If you run nothing.** `synth`, `annotate`, `thread-propose` and the delta readers
+refuse the range (exit 2), naming the command below. Nothing is read under the old
+rules and nothing is silently upgraded.
+
+**Command** (no model call, and it does not need the original run's flags):
+
+```bash
+summary_native extract --since N --until M --dump-only
+```
+
+It re-checks each chunk's cached raw output and rewrites its `checked.json`. A chunk
+that now keeps nothing is reported and the command exits 3; a normal `extract` run
+re-extracts only that chunk.
+
+**Verify.**
+
+- `grep -L '"check_revision": 4' docs/summary_native/chNNN-MMM/state/notes/*.checked.json` prints nothing.
+- The command printed `no model call`.
 
 **A chunk must write all six sections.** The prompt requires all
 six sections, and a section with nothing to report is written `- (none)`, so a heading that is *absent* from the output is the model having
@@ -1032,7 +1108,9 @@ Exit codes are the same as everywhere: `0` ok, `1` blocking validation problems,
 | `the track files hold no items (lines starting with `- `)` | audit | Items are `- ` lines. |
 | `no summaries for chapters A-B in <dir>` / corpus missing or stale (`run summary_native build`) | extract, audit | Build the corpus for this range. |
 | exit 3: `N chunk(s) failed (a call that failed twice, or an output missing outline sections, retried once): …` (and/or `N cached chunk(s) found incomplete, not called: …`) | extract | Rerun; only those chunks are redone. A `chunk A-B: output missing outline section(s) …` line before it names what the model skipped; if the same chunk keeps doing it, try another `--model` or a smaller `--chunk-chars`. |
-| exit 3: `chunk NN/MM ch A-B cached INCOMPLETE: …` (also with `--dump-only`) | extract | A saved output lacks a section. No call was made; rerun to extract just that chunk. |
+| exit 3: `chunk NN/MM ch A-B cached INCOMPLETE: …` (also with `--dump-only`) | extract | A saved output lacks a section, or none of its notes could be kept. No call was made; rerun to extract just that chunk. |
+| exit 3: `none of the N candidate notes could be kept; most common reasons: …` | extract | The chunk's output had candidates and every one was dropped (retried once if fresh). `drops.md` lists them all. Check the model; try another `--model` or a smaller `--chunk-chars`. |
+| `chunk(s) A-B were checked under rules that have been retired (check_revision is not 4); re-check them with no model call: summary_native extract --since N --until M --dump-only` | synth, annotate, thread-propose, delta | Run the command it names. See below. |
 | exit 3: `N item(s) failed after one retry: …` | audit | Rerun; they are recorded `NOT JUDGED` until then. |
 | exit 3: `Incomplete: …/state/drafts/<doc>.incomplete.md` | synth | A section is missing; the file is never promotable. An earlier complete draft is kept. |
 | exit 4: `no chunk could be extracted: the backend could not be reached …` / `no item could be judged …` | extract, audit | The backend is unreachable; see `state/runs/<stamp>/record.json`. |
