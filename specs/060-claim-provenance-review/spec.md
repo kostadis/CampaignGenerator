@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-11
 
-**Status**: Draft
+**Status**: Stage 1 shipped (PR #752, closes #748). **Stage 2 dropped** (#749 closed as not planned, 2026-12-11); see [Outcome](#outcome-2026-12-11). Everything below about a reviewer, verdicts, rulings or held notes (US2–US4, FR-010 onward) is a record of the design that was not built.
 
 **Input**: Issues [#748](https://github.com/kostadis/CampaignGenerator/issues/748) (stage 1, with [the measurements comment](https://github.com/kostadis/CampaignGenerator/issues/748#issuecomment-7624344703)) and [#749](https://github.com/kostadis/CampaignGenerator/issues/749) (stage 2). Supersedes the extraction half of spec `053-check-claim-support`.
 
@@ -21,6 +21,27 @@ Spec 053 made code decide whether a note's wording is supported by its cited exc
 A replay of the cached Out of the Abyss output, with the meaning check removed and only the provenance checks left, keeps 3,630 of 4,747 notes. The same replay shows the cost: all seven unsupported Storm Giants claims from #641 carry verbatim excerpts and pass a provenance-only check.
 
 The boundary decided in #748: **code verifies where the evidence came from; a reviewer judges what it means.**
+
+## Outcome (2026-12-11)
+
+Stage 1 shipped. Stage 2 was dropped by the GM after a trial, so no reviewer judges what a note means, and none is planned.
+
+**Why.** A grounding-document line is a search key, not a fact. The GM uses it to find the scene in mempalace, and the summary that comes back is the authority. What a line must get right is its pointer: the scene it cites. The provenance-only gate guarantees that, because a kept note's excerpt really is in the scene it cites. A wrong claim with a right pointer, such as "raising Orsik", still leads the GM to the summary that says Unla Key. Errors in the grounding documents are acceptable. A GM workload that grows with the number of notes is not.
+
+**What the trial showed.** The trial ran throwaway scripts outside the repository, with a draft reviewer prompt:
+
+| Judge | Storm Giants bar (14) | Derived labels agreed (229) |
+|---|---|---|
+| Claude Code Sonnet | 14 | 192 |
+| Codex CLI (default model) | 12 | 201 |
+| Basalt `qwen4-35b-a3b-basalt` (Spark) | 11 | 165 |
+| Clef, stock head, cut at 50% | 9 | 148 |
+| Clef, tuned head, cut at 50% | 10 | 124 |
+
+- **Real notes:** on a random 300 of the 3,985 kept Out of the Abyss ch002–080 notes, Codex rejected 93 (31%). By kind, it rejected 58% of status rows, 42% of party notes, 39% of world notes, 38% of thread notes, 33% of concluded notes and 14% of event notes. Across the range that is about 1,200 notes for the GM to rule on, plus every new chapter.
+- **Clef as a bulk filter:** Clef's high scores could not be trusted. Stock Clef scored three of the seven #641 errors above 80%. Its low scores were reliable on the evaluation set, but none of Codex's 93 rejections on real notes scored below 20%.
+
+The evaluation set (`pipelines/summary_native/data/note_review_eval.json`) and its fixture test remain. They are the starting point for any later design. Such a design would need a GM cost bounded per session, not per note.
 
 ## Clarifications
 
