@@ -9,6 +9,7 @@ spawning, and never pass the three CLI-only flags (contracts/http.md).
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -640,7 +641,9 @@ def test_extract_launcher_exposes_cli_support_drops(tmp_path, monkeypatch, backe
     monkeypatch.setattr(app.state, "platform", PlatformConfigService(root), raising=False)
     models = cs.fake_models(monkeypatch)
     supported = "Sarith watches the party through the bars."
+    # Spec 060: an excerpt is checked for provenance only. This one is not in the scene at all.
     unsupported = "Ilvara watches the party through the bars."
+    invented = "Ilvara watches the party through the gate."
 
     def reply(client, system, user, model, max_tokens):
         answer = models.extract_render(client, system, user, model, max_tokens)
@@ -648,7 +651,8 @@ def test_extract_launcher_exposes_cli_support_drops(tmp_path, monkeypatch, backe
             return answer
         bullets = []
         for claim in (supported, unsupported):
-            support = {"assertion": claim, "chapter": 2, "target": "002.01", "excerpt": supported}
+            support = {"assertion": claim, "chapter": 2, "target": "002.01",
+                       "excerpt": supported if claim == supported else invented}
             bullets.extend([f"- {claim} [ch 002 / 002.01]", f"  @support {json.dumps(support)}"])
         return answer.replace("## Events\n", "## Events\n" + "\n".join(bullets) + "\n")
 
@@ -669,12 +673,15 @@ def test_extract_launcher_exposes_cli_support_drops(tmp_path, monkeypatch, backe
         "backend": backend, "model": model,
     })
     assert run.status_code == 200 and "unsupported-claim 1" in run.text
+    assert re.search(r"kept \d+ \(located, not reviewed\), dropped \d+", run.text)
+    assert "note-review" not in run.text
 
     manifest, checked = notes.load_checked(cs.range_dir(root))
     state = client.get(f"{BASE}/state", params=params)
     assert state.status_code == 200
     summary = state.json()["extract"]
     assert summary["complete"] and not summary["stale"]
+    assert summary["kept_label"] == "kept (located, not reviewed)"
     assert summary["totals"]["dropped"] == sum(chunk["dropped"] for chunk in manifest["chunks"])
     assert summary["totals"]["kept"] == sum(len(chunk.notes) for chunk in checked)
     assert any(supported in note.text for note in checked[0].kept("event"))
@@ -688,7 +695,7 @@ def test_extract_launcher_exposes_cli_support_drops(tmp_path, monkeypatch, backe
     assert report_path == cs.notes_dir(root) / "drops.md"
     text = report_path.read_text()
     assert "- unsupported-claim: 1" in text
-    assert f"unsupported-claim [ch 002 / 002.01] — {unsupported.rstrip('.')}" in text
+    assert f"unsupported-claim [ch 002 / 002.01] — {unsupported}: verbatim excerpt does not occur" in text
     assert f"- {supported} [ch 002 / 002.01]" not in text
 
 

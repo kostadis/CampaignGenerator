@@ -410,6 +410,7 @@ interface ExtractState {
   backend?: string; model?: string; chunk_chars?: number; absent_chapters?: number[]
   chunks: ExtractChunk[]
   totals: { chunks: number; checked: number; kept: number; dropped: number }
+  kept_label?: string
   outliers: string[]; drops_file: string | null
 }
 
@@ -684,7 +685,7 @@ onMounted(async () => {
               {{ extractState.complete ? 'complete' : 'incomplete' }}
               ({{ extractState.totals.checked }} of {{ extractState.totals.chunks }} chunks checked)
             </span>
-            <span>{{ extractState.totals.kept }} notes kept</span>
+            <span>{{ extractState.totals.kept }} notes {{ extractState.kept_label ?? 'kept (located, not reviewed)' }}</span>
             <span>{{ extractState.totals.dropped }} dropped</span>
             <span v-if="extractState.model">{{ extractState.backend }} / {{ extractState.model }}</span>
             <span v-if="extractState.absent_chapters?.length">absent chapters: {{ extractState.absent_chapters.join(', ') }}</span>

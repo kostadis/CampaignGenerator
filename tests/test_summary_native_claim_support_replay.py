@@ -21,10 +21,8 @@ def note_with_support(row):
     return f"- {row['text']} {cite}\n  @support {json.dumps(metadata, ensure_ascii=False)}"
 
 
-@pytest.mark.parametrize("backend", ["dgx", "claude-code"])
-def test_source_replay_keeps_corrections_out_of_drops_and_false_claims_out_of_drafts(
-    tmp_path, monkeypatch, backend,
-):
+def _replay(tmp_path, monkeypatch, backend):
+    """Build, extract and synthesise the Storm Giants rows with offline model output."""
     cases = json.loads(FIXTURE.read_text())
     summaries = tmp_path / "docs/summaries"
     summaries.mkdir(parents=True)
@@ -58,7 +56,34 @@ def test_source_replay_keeps_corrections_out_of_drops_and_false_claims_out_of_dr
                                     "--chunk-chars", "1"], ["synth", "campaign_state", *flags]):
         rc, out, err = cs.run_cli(args)
         assert rc == 0, (out, err)
-    state = tmp_path / "docs/summary_native/ch029-086/state"
+    return cases, tmp_path / "docs/summary_native/ch029-086/state", models, calls, by_chapter
+
+
+@pytest.mark.parametrize("backend", ["dgx", "claude-code"])
+def test_extraction_keeps_all_fourteen_storm_giants_notes(tmp_path, monkeypatch, backend):
+    """Spec 060: extraction is provenance only. All seven unsupported notes and all seven corrected
+    controls have an excerpt located at the cited scene, so all fourteen are kept, none dropped."""
+    cases, state, _, calls, by_chapter = _replay(tmp_path, monkeypatch, backend)
+    checked = [n for p in (state / "notes").glob("*.checked.json") for n in json.loads(p.read_text())["notes"]]
+    drops = (state / "notes/drops.md").read_text()
+    assert len(checked) == 14 == 2 * len(cases)
+    for case in cases:
+        for which in ("bad", "good"):
+            line = note_with_support(case[which]).splitlines()[0]
+            assert any(line in n["text"] and n.get("support") for n in checked), (case["id"], which)
+            ref = next(n for n in checked if line in n["text"])["support"][0]
+            assert ref["excerpt"] == case[which]["excerpt"] and ref["offset"] >= 0
+    assert "unsupported-claim" not in drops and len(calls) == len(by_chapter)
+    assert "0 notes dropped" in drops
+
+
+@pytest.mark.xfail(strict=True, reason="stage 2 reviewer (#749): the retired meaning comparison dropped the "
+                   "seven unsupported notes; their removal now belongs to the note reviewer")
+@pytest.mark.parametrize("backend", ["dgx", "claude-code"])
+def test_source_replay_keeps_corrections_out_of_drops_and_false_claims_out_of_drafts(
+    tmp_path, monkeypatch, backend,
+):
+    cases, state, models, calls, by_chapter = _replay(tmp_path, monkeypatch, backend)
     drops = (state / "notes/drops.md").read_text()
     checked = [n for p in (state / "notes").glob("*.checked.json") for n in json.loads(p.read_text())["notes"]]
     draft = (state / "drafts/campaign_state.draft.md").read_text()

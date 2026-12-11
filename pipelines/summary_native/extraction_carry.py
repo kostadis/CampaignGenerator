@@ -157,6 +157,7 @@ def verify(candidates: list, plan, key_inputs: dict, inputs: dict, sources: list
             result = notes.check_chunk(raw_text, plan.chunk, plan.chapters, aliases=plan.aliases)
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue  # An invalid artifact becomes a normal extraction miss.
-        if not (result.missing or result.citation_failure() or result.support_failure()):
+        # check_chunk stamps the current check_revision; a chunk that keeps nothing is never carried.
+        if not (result.missing or result.citation_failure() or result.nothing_kept()):
             return raw_text, result, proof
     return None

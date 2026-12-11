@@ -919,14 +919,14 @@ def test_output_without_usable_support_is_retried_and_never_published(camp, fm, 
     monkeypatch.setattr(extract, "render_part", omit_support)
     rc, _, err = run_cli(extract_args(camp))
     assert rc == extract.EXIT_INCOMPLETE, err
-    assert "no candidate supplied usable support metadata" in err
+    assert "none of the" in err and "candidate notes could be kept" in err and "missing support attachment" in err
     bad_calls = [call for call in fm.extract_calls if call["range"] == "004-004"]
-    assert len(bad_calls) == 2 and "Add valid indented @support" in bad_calls[1]["user"]
+    assert len(bad_calls) == 2 and "none of the previous output's notes could be kept" in bad_calls[1]["user"]
     nd = notes_dir(camp)
     assert not (nd / "chunk03.004-004.checked.json").exists()
     assert (nd / "chunk03.004-004.out.md").exists()
     report = (nd / "drops.md").read_text()
-    assert "Incomplete chunks (unusable support metadata)" in report
+    assert "Failed chunks (nothing could be kept)" in report
     assert "unsupported-claim [ch 004 / 004.01]" in report
 
 

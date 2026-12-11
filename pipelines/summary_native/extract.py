@@ -183,9 +183,11 @@ def _read_cached(nd: Path, plan: _Plan, shared: dict[str, list[Path]] | None = N
         except (OSError, ValueError):
             continue
         cc = notes.check_chunk(raw, plan.chunk, plan.chapters, aliases=plan.aliases)
-        if cc.citation_failure() or cc.support_failure():
+        if cc.citation_failure():
             continue
-        if cc.missing:
+        if cc.missing or cc.nothing_kept():
+            # Never reused. A chunk whose cached output keeps nothing is reported like an incomplete one,
+            # with no model call; a sibling's is only skipped.
             if path == local:
                 incomplete = cc
             continue
@@ -277,8 +279,8 @@ def _extract_one(client, plan: _Plan, nd: Path, args, endpoint: str) -> _Outcome
         atomic_write_text(nd / f"{plan.stem}.out.md", raw)
         cc = notes.check_chunk(raw, plan.chunk, plan.chapters, aliases=plan.aliases)
         citation_failure = cc.citation_failure()
-        support_failure = cc.support_failure()
-        retry_problem = citation_failure or support_failure
+        nothing_kept = cc.nothing_kept()
+        retry_problem = citation_failure or nothing_kept
         if cc.missing or retry_problem:
             if attempt == 2:
                 (nd / f"{plan.stem}.checked.json").unlink(missing_ok=True)
@@ -287,9 +289,10 @@ def _extract_one(client, plan: _Plan, nd: Path, args, endpoint: str) -> _Outcome
             if citation_failure:
                 user = (plan.user + "\nRetry: the previous output lacked citations on at least half "
                         "of its bullets. Include the required chapter citations on every note.\n")
-            elif support_failure:
-                user = (plan.user + "\nRetry: the previous output supplied no usable support metadata. "
-                        "Add valid indented @support JSON lines immediately after each note.\n")
+            elif nothing_kept:
+                user = (plan.user + "\nRetry: none of the previous output's notes could be kept. Each support "
+                        "excerpt must be copied exactly from the scene or section the note cites, and every "
+                        "note needs one.\n")
             continue
         _write_checked(nd, plan, cc, raw)
         return _Outcome("extracted", secs, endpoint, cc,
@@ -690,7 +693,7 @@ def run_extract(
         cc, producer = (None, None) if bypass_cache else _read_cached(
             published_nd, p, shared, write_dir=nd, staged=resume_staged,
         )
-        if not bypass_cache and (cc is None or cc.missing) and p.chapters in carry:
+        if not bypass_cache and (cc is None or cc.missing or cc.nothing_kept()) and p.chapters in carry:
             sources = [source for source in record["inputs"]["summaries"] if source["chapter"] in p.numbers]
             carried = extraction_carry.verify(
                 carry[p.chapters], p, carry_keys[p.index], carry_inputs, sources, carry_authority,
@@ -705,16 +708,20 @@ def run_extract(
                 cc = None
         if cc is None and not selected:
             cc = _carry_historical(published_nd, p, previous_chunks.get((p.index, p.chapters), {}))
-        if cc is not None and cc.missing:
+        if cc is not None and (cc.missing or cc.nothing_kept()):
             # Reported from the raw output with no model call. Its checked file is removed so the next
-            # run extracts this chunk alone, as it does a chunk whose call failed.
+            # run extracts this chunk alone, as it does a chunk whose call failed. A cached chunk that
+            # keeps nothing is handled the same way (spec 060, research R5): never reused.
             if not staging:
                 (published_nd / f"{p.stem}.checked.json").unlink(missing_ok=True)
             if getattr(args, "resume", None) is not None:
                 outcomes[p.index] = _Outcome("pending")
                 todo.append(p)
-            else:
+            elif cc.missing:
                 outcomes[p.index] = _Outcome("failed", error=_missing_error(cc.missing), missing=cc.missing)
+                incomplete_cached.append(p)
+            else:
+                outcomes[p.index] = _Outcome("failed", error=cc.nothing_kept(), rejected=cc)
                 incomplete_cached.append(p)
         elif cc is not None:
             outcomes[p.index] = _Outcome("cached", checked=cc, producer=producer)
@@ -825,7 +832,8 @@ def run_extract(
     n_cached = sum(1 for o in outcomes.values() if o.status == "cached")
     kept = sum(len(c.notes) for c in results)
     dropped = sum(len(c.drops) for c in results)
-    print(f"extracted {len(results)}/{n_total} chunks ({n_new} new, {n_cached} cached); kept {kept}, dropped {dropped}")
+    print(f"extracted {len(results)}/{n_total} chunks ({n_new} new, {n_cached} cached); "
+          f"kept {kept} (located, not reviewed), dropped {dropped}")
     if dropped:
         by: dict[str, int] = {}
         for c in results:
@@ -911,6 +919,9 @@ def _finish(nd, plans, outcomes, args, backend, settings, absent, facts, since, 
             if cc.support_revision is not None:
                 entries[-1]["support_revision"] = cc.support_revision
                 rec["support_revision"] = cc.support_revision
+            if cc.check_revision is not None:
+                entries[-1]["check_revision"] = cc.check_revision
+                rec["check_revision"] = cc.check_revision
             if cc.support_revision != notes.SUPPORT_REVISION:
                 entries[-1]["system_sha256"] = p.historical_system_sha256
                 rec["system_sha256"] = p.historical_system_sha256
@@ -941,6 +952,8 @@ def _finish(nd, plans, outcomes, args, backend, settings, absent, facts, since, 
     }
     if complete and all(entry.get("support_revision") == notes.SUPPORT_REVISION for entry in entries):
         manifest["support_revision"] = notes.SUPPORT_REVISION
+    if complete and all(entry.get("check_revision") == notes.CHECK_REVISION for entry in entries):
+        manifest["check_revision"] = notes.CHECK_REVISION
     keep = {f"{p.stem}.{ext}" for p in plans for ext in ("user.md", "out.md", "checked.json")}
     for f in nd.iterdir():
         if _CHUNK_FILE_RE.match(f.name) and f.name not in keep:
@@ -948,7 +961,7 @@ def _finish(nd, plans, outcomes, args, backend, settings, absent, facts, since, 
     incomplete = [(p.chapters, outcomes[p.index].missing) for p in plans if outcomes[p.index].missing]
     gaps: dict[str, list[str]] = {}
     citation_failures: dict[str, str] = {}
-    unusable_support: list[notes.CheckedChunk] = []
+    nothing_kept: list[notes.CheckedChunk] = []
     outliers = set(notes.outlier_chunks(results))
     for p in plans:
         o = outcomes[p.index]
@@ -960,10 +973,10 @@ def _finish(nd, plans, outcomes, args, backend, settings, absent, facts, since, 
             gaps[p.chapters] = found
         if o.rejected is not None and o.rejected.citation_failure():
             citation_failures[p.chapters] = o.error
-        if o.rejected is not None and o.rejected.support_failure():
-            unusable_support.append(o.rejected)
+        if o.rejected is not None and o.rejected.nothing_kept():
+            nothing_kept.append(o.rejected)
     record["gaps"] = gaps
     _write_if_changed(nd / "drops.md", notes.render_drops_md(
-        results, incomplete, gaps=gaps, citation_failures=citation_failures, unusable_support=unusable_support))
+        results, incomplete, gaps=gaps, citation_failures=citation_failures, nothing_kept=nothing_kept))
     _write_if_changed(nd / freshness.NOTES_MANIFEST, _dumps(manifest))
     return results
