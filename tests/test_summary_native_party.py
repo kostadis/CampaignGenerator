@@ -730,3 +730,144 @@ class TestAnnotation:
     def test_a_players_character_section_survives_annotation(self, acamp):
         root, out, text = self._built(acamp)
         assert re.findall(r"^### (.+)$", text, re.M) == ["Daz", "Zalthir"]
+
+
+# ── #722: PC aliases in party.yaml ──────────────────────────────────────────
+
+
+class TestPartyAliasSafetyNet:
+    def test_pc_alias_attributes_the_kenku_and_reports_alias_hit(self, tmp_path):
+        party_yaml = tmp_path / "party.yaml"
+        party_yaml.write_text(
+            "characters:\n"
+            "- name: Whistler\n  sheet: whistler.md\n  aliases: [Kenku]\n"
+            "- name: Daz\n  sheet: daz.md\n",
+            encoding="utf-8",
+        )
+        ident = state_sections.load_identity(None, party_yaml)
+        forms, pcs, ambiguous = ident
+        assert forms["kenku"] == "Whistler"
+        assert "Whistler" in pcs
+        assert ambiguous == {}
+
+        results = chunk(
+            pnote("the Kenku", "picked the lock", chapter=2),
+            pnote("Kenkushire", "visited a town", chapter=3),
+            pnote("Whistler", "scouted ahead", chapter=4),
+        )
+        attributions = party_notes.attribute(results, ident, ["Whistler", "Daz"])
+        by_subj = {a.note.subject: a for a in attributions}
+
+        kenku = by_subj["the Kenku"]
+        assert kenku.scope == party_notes.CHARACTER
+        assert kenku.characters == ("Whistler",)
+        assert kenku.alias_hits == (("the Kenku", "Whistler"),)
+
+        sub = by_subj["Kenkushire"]
+        assert sub.scope == party_notes.UNATTRIBUTED
+        assert sub.alias_hits == ()
+
+        canon = by_subj["Whistler"]
+        assert canon.scope == party_notes.CHARACTER
+        assert canon.characters == ("Whistler",)
+        assert canon.alias_hits == ()
+
+        report = party_notes.report_md(
+            results, attributions, ["Whistler", "Daz"], {}, since=2, until=4
+        )
+        assert "## Alias hits (1)" in report
+        assert "the Kenku" in report and "Whistler" in report
+        assert "picked the lock" in report
+
+    def test_zero_alias_hits_omits_alias_hits_section(self, tmp_path):
+        party_yaml = tmp_path / "party.yaml"
+        party_yaml.write_text(
+            "characters:\n"
+            "- name: Whistler\n  sheet: whistler.md\n  aliases: [Kenku]\n",
+            encoding="utf-8",
+        )
+        ident = state_sections.load_identity(None, party_yaml)
+        results = chunk(pnote("Whistler", "scouted ahead", chapter=2))
+        attributions = party_notes.attribute(results, ident, ["Whistler"])
+        assert attributions[0].alias_hits == ()
+        report = party_notes.report_md(
+            results, attributions, ["Whistler"], {}, since=2, until=2
+        )
+        assert "## Alias hits" not in report
+
+    def test_pc_alias_colliding_with_registry_entity_is_ambiguous(self, tmp_path):
+        party_yaml = tmp_path / "party.yaml"
+        party_yaml.write_text(
+            "characters:\n"
+            "- name: Whistler\n  sheet: whistler.md\n  aliases: [Kenku]\n",
+            encoding="utf-8",
+        )
+        reg_yaml = tmp_path / "entity_registry.yaml"
+        reg_yaml.write_text(
+            "version: 1\n"
+            "entities:\n"
+            "- id: npc_kenku\n  name: Kenku\n  type: npc\n  aliases: []\n",
+            encoding="utf-8",
+        )
+        ident = state_sections.load_identity(reg_yaml, party_yaml)
+        _, _, ambiguous = ident
+        assert "kenku" in ambiguous
+        results = chunk(pnote("Kenku", "did something", chapter=2))
+        (a,) = party_notes.attribute(results, ident, ["Whistler"])
+        assert a.scope == party_notes.UNATTRIBUTED
+        assert "claimed by more than one entity" in a.reason
+
+    def test_pc_alias_attaches_to_existing_registry_canonical_pc(self, tmp_path):
+        """When entity_registry.yaml uses a shorter canonical name (e.g. Thorin)
+        with party.yaml's name (Thorin Giantfriend) as a registry alias, adding
+        a party.yaml alias must attach to that existing owner instead of
+        creating an ambiguous self-collision."""
+        party_yaml = tmp_path / "party.yaml"
+        party_yaml.write_text(
+            "characters:\n"
+            "- name: Thorin Giantfriend\n  sheet: thorin.md\n  aliases: [King]\n",
+            encoding="utf-8",
+        )
+        reg_yaml = tmp_path / "entity_registry.yaml"
+        reg_yaml.write_text(
+            "version: 1\n"
+            "entities:\n"
+            "- id: npc_thorin\n  name: Thorin\n  type: npc\n  aliases: [Thorin Giantfriend]\n",
+            encoding="utf-8",
+        )
+        ident = state_sections.load_identity(reg_yaml, party_yaml)
+        forms, pcs, ambiguous = ident
+        assert ambiguous == {}
+        assert forms["king"] == "Thorin"
+        assert "Thorin" in pcs
+
+        results = chunk(
+            pnote("Thorin", "swung his axe", chapter=2),
+            pnote("King", "claimed the hall", chapter=3),
+        )
+        attributions = party_notes.attribute(results, ident, ["Thorin Giantfriend"])
+        by_subj = {a.note.subject: a for a in attributions}
+        assert by_subj["Thorin"].scope == party_notes.CHARACTER
+        assert by_subj["Thorin"].characters == ("Thorin Giantfriend",)
+        assert by_subj["King"].scope == party_notes.CHARACTER
+        assert by_subj["King"].characters == ("Thorin Giantfriend",)
+        assert by_subj["King"].alias_hits == (("King", "Thorin Giantfriend"),)
+
+    def test_load_party_source_text_uses_yaml_coercion_and_catches_yaml_error(self, tmp_path):
+        from pipelines.summary_native import context
+
+        party_yaml = tmp_path / "party.yaml"
+        sheet = tmp_path / "w.md"
+        files = {
+            party_yaml: "characters:\n- name: Whistler\n  sheet: w.md\n  arc_score: null\n  aliases: [Kenku]\n",
+            sheet: "# Whistler\n",
+        }
+        chars = context.load_party(party_yaml, tmp_path, source_text=lambda p: files[p])
+        assert len(chars) == 1
+        assert chars[0].trackless is True
+
+        bad_files = {party_yaml: "characters: [\n"}
+        with pytest.raises(context.DocConfigError):
+            context.load_party(party_yaml, tmp_path, source_text=lambda p: bad_files[p])
+
+

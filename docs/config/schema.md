@@ -253,6 +253,23 @@ chapters" (Constitution X). No `sections`/`specs` field either — which section
 document they belong to stays Python (`grounding_sections.py`'s `SPECS`), a fixed editorial
 decision, not a configurable value.
 
+## party.yaml → PartyConfig (strict)
+
+`<config>/party.yaml`, owned by `campaignlib/party_config.py` and `PartyConfigService`. Strict (`extra="forbid"` at both root and per-character levels): unknown keys fail loudly with `ValueError` (HTTP 400 in the API) instead of being silently dropped.
+
+| Scope | Field | Type | Role |
+|---|---|---|---|
+| *(root)* | `characters[]` | `list[PartyCharacter]` | Player-character roster, in display order |
+| *(root)* | `shared_examples[]` | `list[str]` | Campaign-wide style example files that reach every narrator |
+| *(root)* | `selection` | `ModelSelection` | Service-level model/backend override (empty = inherit platform) |
+| `characters[]` | `name` | `str` (required) | Canonical PC name |
+| `characters[]` | `sheet` | `str` (required) | Relative path to character sheet (resolved against campaign root) |
+| `characters[]` | `sheet_name` | `str \| None` | Exact spelling printed on a downloaded PDF when it has a typo the roster should not adopt |
+| `characters[]` | `aliases` | `list[str]` | **GM-approved alternate names or epithets** (e.g., `[Kenku]` for Whistler). **Never misspellings** — matches the entity registry's alias rule. Non-empty strings; no duplicates; cannot collide (case-insensitively) with any PC's `name`, `sheet_name`, or `aliases`. Excluded from unknown-entity / NPC surfaces (`load_pc_names`), and resolved as a safety net in `summary_native` party attribution with every hit reported in `party_report.md` so the summary can be fixed at source. |
+| `characters[]` | `pronouns` | `str \| None` | Optional pronoun declaration |
+| `characters[]` | `backstory`, `dossier`, `voice`, `examples` | `str \| None` | Optional relative paths resolved against campaign root |
+| `characters[]` | `arc_score` | `str \| None` | Three-state: omitted = no arc score declared (`trackless=False`), `null` = intentionally trackless (`trackless=True`), string = relative path to arc-score mechanic |
+
 ## session_doc.yaml → SessionEditorConfig (grouped, strict)
 
 Owned exclusively by `SessionEditorConfigService`

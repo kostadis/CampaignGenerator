@@ -105,7 +105,7 @@ def _known_additions_cached(key) -> tuple:
 
 @lru_cache(maxsize=32)
 def _party_cached(key, campaign_dir: str) -> tuple:
-    return tuple(load_pc_names(Path(campaign_dir)))
+    return tuple(load_pc_names(Path(campaign_dir), include_aliases=False))
 
 
 @lru_cache(maxsize=32)

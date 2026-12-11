@@ -39,6 +39,7 @@ FULL_NOTES_POINTER = "_Full notes: reference/party.md_"
 
 _SPLIT_RE = re.compile(r"\s*(?:,|&)\s*|\s+and\s+", re.I)
 _LEADING_AND_RE = re.compile(r"^and\s+", re.I)
+_LEADING_ARTICLE_RE = re.compile(r"^(?:the|a|an)\s+", re.I)
 
 
 # ── Attribution ─────────────────────────────────────────────────────────────
@@ -56,6 +57,8 @@ class Attribution:
     companions: tuple[str, ...] = ()
     #: Why the note is unattributed: the piece that resolved to nothing, or "claimed by more than one entity".
     reason: str = ""
+    #: ``(raw_subject_piece, canonical_pc_name)`` pairs when a PC matched through an alias (#722).
+    alias_hits: tuple[tuple[str, str], ...] = ()
 
     @property
     def note_id(self) -> str:
@@ -86,18 +89,34 @@ def _pc_lookup(identity: state_sections.Identity, party_names: Sequence[str]) ->
     return out
 
 
-def _resolve(piece: str, lookup: Mapping[str, str], identity: state_sections.Identity) -> tuple[str, str]:
-    """``(kind, value)``: ``pc`` (the name), ``companion`` (registry name), ``ambiguous`` (names) or ``unknown``."""
+def _resolve(piece: str, lookup: Mapping[str, str], identity: state_sections.Identity) -> tuple[str, str, bool]:
+    """``(kind, value, via_alias)``: ``pc`` (the name), ``companion`` (registry name), ``ambiguous`` or ``unknown``."""
     forms, _, ambiguous = identity
-    key = piece.strip().casefold()
+    raw = piece.strip()
+    key = raw.casefold()
     if key in lookup:
-        return "pc", lookup[key]
+        canon = lookup[key]
+        return "pc", canon, key != canon.casefold()
     if key in forms:
         canon = forms[key]
-        return ("pc", lookup[canon.casefold()]) if canon.casefold() in lookup else ("companion", canon)
+        if canon.casefold() in lookup:
+            pc = lookup[canon.casefold()]
+            return "pc", pc, key != pc.casefold()
+        return "companion", canon, False
     if key in ambiguous:
-        return "ambiguous", ", ".join(ambiguous[key])
-    return "unknown", piece.strip()
+        return "ambiguous", ", ".join(ambiguous[key]), False
+    stripped = _LEADING_ARTICLE_RE.sub("", raw).strip()
+    if stripped and stripped.casefold() != key:
+        skey = stripped.casefold()
+        if skey in lookup:
+            return "pc", lookup[skey], True
+        if skey in forms:
+            canon = forms[skey]
+            if canon.casefold() in lookup:
+                return "pc", lookup[canon.casefold()], True
+        if skey in ambiguous:
+            return "ambiguous", ", ".join(ambiguous[skey]), False
+    return "unknown", raw, False
 
 
 def _unresolved_reason(kind: str, names: str, piece: str, subject: str) -> str:
@@ -109,36 +128,40 @@ def _unresolved_reason(kind: str, names: str, piece: str, subject: str) -> str:
 
 
 def _attribute_subject(subject: str, lookup: Mapping[str, str], identity: state_sections.Identity) -> tuple:
-    """``(scope, characters, companions, reason)`` for one subject."""
+    """``(scope, characters, companions, reason, alias_hits)`` for one subject."""
     if subject.strip().casefold() == schema.PARTY_SUBJECT.casefold():
-        return PARTY, (), (), ""
-    kind, value = _resolve(subject, lookup, identity)
+        return PARTY, (), (), "", ()
+    kind, value, via_alias = _resolve(subject, lookup, identity)
     if kind == "pc":
-        return CHARACTER, (value,), (), ""
+        hits = ((subject.strip(), value),) if via_alias else ()
+        return CHARACTER, (value,), (), "", hits
     if kind == "companion":
-        return COMPANION, (), (value,), ""
+        return COMPANION, (), (value,), "", ()
     if kind == "ambiguous":
-        return UNATTRIBUTED, (), (), _unresolved_reason(kind, value, subject, subject)
+        return UNATTRIBUTED, (), (), _unresolved_reason(kind, value, subject, subject), ()
     # Nothing matched the whole subject: only now split it, and every piece must resolve.
     pieces = [_LEADING_AND_RE.sub("", p).strip() for p in _SPLIT_RE.split(subject)]
     pieces = [p for p in pieces if p]
     if len(pieces) < 2:
-        return UNATTRIBUTED, (), (), _unresolved_reason(kind, value, subject, subject)
+        return UNATTRIBUTED, (), (), _unresolved_reason(kind, value, subject, subject), ()
     pcs: list[str] = []
     companions: list[str] = []
+    hits_list: list[tuple[str, str]] = []
     for piece in pieces:
-        k, v = _resolve(piece, lookup, identity)
+        k, v, piece_via_alias = _resolve(piece, lookup, identity)
         if k == "pc":
             if v not in pcs:
                 pcs.append(v)
+            if piece_via_alias:
+                hits_list.append((piece.strip(), v))
         elif k == "companion":
             if v not in companions:
                 companions.append(v)
         else:
-            return UNATTRIBUTED, (), (), _unresolved_reason(k, v, piece, subject)
+            return UNATTRIBUTED, (), (), _unresolved_reason(k, v, piece, subject), ()
     if pcs:
-        return CHARACTER, tuple(pcs), tuple(companions), ""
-    return COMPANION, (), tuple(companions), ""
+        return CHARACTER, tuple(pcs), tuple(companions), "", tuple(hits_list)
+    return COMPANION, (), tuple(companions), "", ()
 
 
 def active_player_pcs(
@@ -194,8 +217,8 @@ def attribute(
             found.append(n)
     out = []
     for n in sorted(found, key=lambda n: n.first_chapter):  # stable: extraction order within a chapter
-        scope, characters, companions, reason = _attribute_subject(n.subject or "", lookup, identity)
-        out.append(Attribution(n, scope, characters, companions, reason))
+        scope, characters, companions, reason, alias_hits = _attribute_subject(n.subject or "", lookup, identity)
+        out.append(Attribution(n, scope, characters, companions, reason, alias_hits))
     return out
 
 
@@ -425,6 +448,18 @@ def report_md(
     if others:
         lines += ["", "## Player characters with notes but no party.yaml entry (no section is written)", ""]
         lines += [f"- {c}" for c in others]
+    alias_rows = [
+        (raw, canon, a.note.text.removeprefix("- "))
+        for a in attributions
+        for raw, canon in a.alias_hits
+    ]
+    if alias_rows:
+        lines += [
+            "",
+            f"## Alias hits ({len(alias_rows)}) — summaries used a PC alias instead of the canonical name; fix at source",
+            "",
+        ]
+        lines += [f"- {raw} -> {canon}: {text}" for raw, canon, text in alias_rows]
     if budgets:
         lines += ["", "## Budgets", ""]
         lines += [f"- {k}: {v['words']}/{v['budget']} words" + ("  OVER (kept whole, not trimmed)" if v["over"] else "")

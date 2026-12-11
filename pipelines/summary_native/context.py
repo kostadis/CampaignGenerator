@@ -75,9 +75,11 @@ def load_party(path: Path, root: Path, *, source_text=None) -> list[ResolvedChar
             config = load_party_config(path)
         else:
             raw = yaml.safe_load(source_text(path))
-            config = PartyConfig.model_validate(raw or {})
+            config = PartyConfig.model_validate(
+                raw or {}, context={"from_yaml": True, "path": path}
+            )
         resolved = resolve_party_config(config, Path(root), require_files=False)
-    except ValueError as e:
+    except (ValueError, yaml.YAMLError) as e:
         raise DocConfigError(f"--party-config {_shown(path, root)}: unreadable ({e})") from e
     if not resolved.characters:
         raise DocConfigError(f"--party-config {_shown(path, root)}: no characters declared")

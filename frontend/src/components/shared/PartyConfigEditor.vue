@@ -15,6 +15,7 @@ interface PartyChar {
    * `name`. Empty means the sheet prints `name`, which is the normal case.
    */
   sheet_name: string
+  aliases: string[]
   pronouns: string
   backstory: string
   dossier: string
@@ -78,6 +79,7 @@ function normalize(rows: PartyChar[]): PartyChar[] {
     name: c.name ?? '',
     sheet: c.sheet ?? '',
     sheet_name: c.sheet_name ?? '',
+    aliases: Array.isArray(c.aliases) ? [...c.aliases] : [],
     pronouns: c.pronouns ?? '',
     backstory: c.backstory ?? '',
     dossier: c.dossier ?? '',
@@ -135,7 +137,7 @@ async function save() {
 
 function addChar() {
   characters.value.push({
-    name: '', sheet: '', sheet_name: '', pronouns: '', backstory: '', dossier: '',
+    name: '', sheet: '', sheet_name: '', aliases: [], pronouns: '', backstory: '', dossier: '',
     voice: '', examples: '', arc_score: '', trackless: false, missing_files: [],
   })
 }
