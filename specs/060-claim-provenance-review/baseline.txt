@@ -1,0 +1,3 @@
+Baseline at fe7897f (origin/main d86fcd1 + spec), 2026-12-11
+PYTHONPATH=<worktree> ~/.venv/bin/python -m pytest tests/ -k summary_native -q
+3501 passed, 151 skipped, 7888 deselected, 0 failed (238.6s)

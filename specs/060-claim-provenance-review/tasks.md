@@ -39,14 +39,14 @@ description: "Task list for spec 060: provenance-only extraction gate and a revi
 
 **Purpose**: an isolated branch, a known baseline, and a safe copy of the validation data.
 
-- [ ] T001 Create the worktree and branch.
+- [x] T001 Create the worktree and branch.
   - `git worktree add ../CampaignGenerator-060 -b 060-claim-provenance-review main`.
   - Copy the untracked `specs/060-claim-provenance-review/` and the gitignored `.claude/skills/` into it.
   - Install with `uv pip install -e ../CampaignGenerator-060 --python ~/.venv/bin/python` only if the server is not needed against main meanwhile. Otherwise rely on `PYTHONPATH` (see the standing rules).
-- [ ] T002 Record the baseline.
+- [x] T002 Record the baseline.
   - Run `pytest tests/test_summary_native_*.py tests/test_summary_native_no_llm.py` in the worktree.
   - Save the pass/fail counts and any pre-existing failures to `specs/060-claim-provenance-review/baseline.txt`, so later failures can be attributed.
-- [ ] T003 [P] Make the validation copy.
+- [x] T003 [P] Make the validation copy.
   - `cp -a ~/out-of-the-abyss/out-of-the-abyss/{docs,config}` into `$SCRATCH/oota`.
   - Record `sha256sum ~/out-of-the-abyss/out-of-the-abyss/docs/authority.yaml` in `$SCRATCH/live_authority.sha`, for a final check that the live campaign was untouched.
 
@@ -56,7 +56,7 @@ description: "Task list for spec 060: provenance-only extraction gate and a revi
 
 **Purpose**: preserve every case the retired rules decided (FR-009) **before** any test that exercises them is deleted.
 
-- [ ] T004 Write the one-off generator `tests/fixtures/note_review/build_eval_cases.py`.
+- [x] T004 Write the one-off generator `tests/fixtures/note_review/build_eval_cases.py`.
   - **Collect** pytest items in-process (`pytest.main(["--collect-only", "-q", …], plugins=[Collector()])`) from:
     - `tests/test_summary_native_claim_support.py`
     - `tests/test_summary_native_quote_boundaries.py`
@@ -71,15 +71,15 @@ description: "Task list for spec 060: provenance-only extraction gate and a revi
   - **Storm Giants.** Read the 14 rows of `tests/fixtures/claim_support/stormgiants/cases.json` once: `label_source: "storm_giants"`, `in_bar: true`, `category: "storm_giants"`.
   - **Outputs:** `pipelines/summary_native/data/note_review_eval.json` and `tests/fixtures/note_review/source_tests.json` (node id → number of cases).
   - **Docstring:** the script can only run before T021 deletes its sources.
-- [ ] T005 Make `pipelines/summary_native/data/` package data.
+- [x] T005 Make `pipelines/summary_native/data/` package data.
   - Add whatever `pyproject.toml` needs so `importlib.resources.files("pipelines.summary_native.data")/"note_review_eval.json"` resolves from an installed console script.
   - Add `__init__.py` if the package layout needs it.
-- [ ] T006 [P] Add `tests/test_note_review_eval_fixture.py`. It loads the JSON through `importlib.resources` and checks:
+- [x] T006 [P] Add `tests/test_note_review_eval_fixture.py`. It loads the JSON through `importlib.resources` and checks:
   - every field and value set in the data-model schema;
   - case counts per source test equal `source_tests.json`;
   - exactly 14 `storm_giants` rows, none duplicated as `derived`;
   - every non-`gm` case has a `source_test` or is `storm_giants`.
-- [ ] T007 Run T004 and commit the generator, both JSON files and T006 together.
+- [x] T007 Run T004 and commit the generator, both JSON files and T006 together.
 
 **Checkpoint**: the evaluation cases exist and are tested; the retired rules' tests may now be removed.
 
