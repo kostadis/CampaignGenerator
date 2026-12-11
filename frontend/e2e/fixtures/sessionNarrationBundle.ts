@@ -175,8 +175,8 @@ export async function installSessionNarrationBundleMocks(
   } }))
   await page.route('**/api/config/models', route => route.fulfill({ json: {
     models: ['claude-opus-5'], default: 'claude-opus-5',
-    backends: ['anthropic', 'claude-code', 'codex-cli'], default_backend: 'anthropic',
-    codex_reasoning_efforts: ['medium'], claude_code_efforts: ['medium'],
+    backends: ['anthropic', 'claude-code', 'codex-cli', 'agy'], default_backend: 'anthropic',
+    codex_reasoning_efforts: ['medium'], claude_code_efforts: ['medium'], agy_efforts: ['medium'],
   } }))
   await page.route('**/api/config/status', route => route.fulfill({ json: { cwd: '/campaign' } }))
   await page.route('**/api/config/path-status?*', route => route.fulfill({ json: { exists: true, is_file: true, is_dir: false } }))

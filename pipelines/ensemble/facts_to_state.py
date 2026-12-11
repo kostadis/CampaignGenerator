@@ -59,10 +59,12 @@ from campaignlib.api.client import (
     add_codex_reasoning_arg,
     add_claude_code_effort_arg,
     add_claude_code_thinking_arg,
+    add_agy_effort_arg,
     resolve_cli_model,
     resolve_cli_reasoning,
     resolve_cli_claude_effort,
     resolve_cli_claude_thinking,
+    resolve_cli_agy_effort,
 )
 from campaignlib.selection import BACKENDS
 from campaignlib.registry import Registry, load_registry, resolve_registry_arg
@@ -1128,6 +1130,7 @@ def build_parser() -> argparse.ArgumentParser:
     # lacks the flag — the dialect Principle XII forbids.
     add_claude_code_effort_arg(p)
     add_claude_code_thinking_arg(p)
+    add_agy_effort_arg(p)
     p.add_argument("--endpoints", nargs="+", default=None, metavar="URL",
                    help="Multiple OpenAI-compatible endpoints to fan out across "
                         "concurrently (one worker per endpoint, work-stealing). "
@@ -1161,6 +1164,7 @@ def main() -> None:
         resolve_cli_reasoning(args)
         resolve_cli_claude_effort(args)
         resolve_cli_claude_thinking(args)
+        resolve_cli_agy_effort(args)
     except ValueError as exc:
         parser.error(str(exc))
     args.model = resolve_cli_model(

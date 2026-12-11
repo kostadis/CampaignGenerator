@@ -114,6 +114,16 @@ def _plan(args: argparse.Namespace) -> int:
             except ValueError as exc:
                 raise DeltaRefusal(str(exc), EXIT_USAGE) from exc
             choice = choice.model_copy(update={"effort": effort})
+        elif choice.backend == "agy":
+            from types import SimpleNamespace
+
+            from campaignlib.api.client import resolve_cli_agy_effort
+
+            try:
+                effort = resolve_cli_agy_effort(SimpleNamespace(backend=choice.backend)).effective_effort
+            except ValueError as exc:
+                raise DeltaRefusal(str(exc), EXIT_USAGE) from exc
+            choice = choice.model_copy(update={"effort": effort})
     elif getattr(args, "target_ref", None) or getattr(args, "checked_range", None):
         raise DeltaRefusal("--target-ref and --checked-range require --managed-through", EXIT_USAGE)
     plan = create_plan(

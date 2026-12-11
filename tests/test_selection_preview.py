@@ -80,6 +80,7 @@ PREVIEW_KEYS = {
     "claude_code_effort", "claude_code_effort_origin",
     "claude_code_effort_override",
     "claude_code_thinking", "claude_code_thinking_origin",
+    "agy_effort", "agy_effort_origin", "agy_effort_override",
 } | BATCH_KEYS
 
 

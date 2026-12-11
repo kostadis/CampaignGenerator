@@ -167,6 +167,7 @@ class ClaimsImportRequest(ClaimsSelectionRequest):
 
 class ClaimsExtractRequest(ClaimsSelectionRequest):
     backend: str | None = Field(default=None, min_length=1); model: str | None = Field(default=None, min_length=1)
+    agy_effort: str | None = Field(default=None, min_length=1)
     max_tokens: int | None = Field(default=None, gt=0); chunk_chars: int | None = Field(default=None, gt=0)
     force: bool = False
 
@@ -593,6 +594,7 @@ async def claims_extract(request: Request, payload: ClaimsExtractRequest):
     root = _authority_campaign_dir(request); args = ["extract", "--selection", _authority_path(root, payload.selection, "selection")]
     if payload.backend is not None: args += ["--backend", payload.backend]
     if payload.model is not None: args += ["--model", payload.model]
+    if payload.agy_effort is not None: args += ["--agy-effort", payload.agy_effort]
     if payload.max_tokens is not None: args += ["--max-tokens", str(payload.max_tokens)]
     if payload.chunk_chars is not None: args += ["--chunk-chars", str(payload.chunk_chars)]
     if payload.force: args.append("--force")
@@ -1135,6 +1137,7 @@ async def run_synth(
     model: str | None = None,
     backend: str | None = None,
     claude_code_effort: str | None = None,
+    agy_effort: str | None = None,
     fallback_npc_lines: bool = False,
     authority_selection: list[str] | None = Query(default=None),
     audience: str | None = None,
@@ -1218,6 +1221,7 @@ async def run_synth(
         request, request_model=model, request_backend=backend, service=service,
         service_name=f"{_SERVICE_NAME}.prose",
         request_claude_code_effort=(claude_code_effort or "").strip() or None,
+        request_agy_effort=(agy_effort or "").strip() or None,
     ))
     return _sse_response(cmd)
 
@@ -1234,6 +1238,7 @@ async def run_extract(
     force: bool = False,
     model: str | None = None,
     backend: str | None = None,
+    agy_effort: str | None = None,
     endpoints: list[str] | None = Query(default=None),
     parallel: int | None = None,
     resume: str | None = None,
@@ -1260,6 +1265,7 @@ async def run_extract(
     resolved = resolve_selection(
         request, request_model=model, request_backend=backend, service=service,
         service_name=f"{_SERVICE_NAME}.extract",
+        request_agy_effort=(agy_effort or "").strip() or None,
     )
     if urls and resolved.backend not in _ENDPOINT_BACKENDS:
         raise HTTPException(status_code=400, detail=f"--endpoints applies to --backend dgx only, not {resolved.backend}")
@@ -1284,6 +1290,7 @@ async def run_audit(
     force: bool = False,
     model: str | None = None,
     backend: str | None = None,
+    agy_effort: str | None = None,
     endpoints: list[str] | None = Query(default=None),
     parallel: int | None = None,
     resume: str | None = None,
@@ -1322,6 +1329,7 @@ async def run_audit(
     resolved = resolve_selection(
         request, request_model=model, request_backend=backend, service=service,
         service_name=f"{_SERVICE_NAME}.extract",
+        request_agy_effort=(agy_effort or "").strip() or None,
     )
     if urls and resolved.backend not in _ENDPOINT_BACKENDS:
         raise HTTPException(status_code=400, detail=f"--endpoints applies to --backend dgx only, not {resolved.backend}")

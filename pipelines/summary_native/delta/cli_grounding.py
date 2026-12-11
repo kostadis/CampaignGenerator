@@ -59,7 +59,11 @@ def _grounding_preflight(args: argparse.Namespace) -> int:
 
 
 def _effort_option(backend: str) -> str:
-    return "codex_reasoning_effort" if backend == "codex-cli" else "claude_code_effort"
+    if backend == "codex-cli":
+        return "codex_reasoning_effort"
+    if backend == "agy":
+        return "agy_effort"
+    return "claude_code_effort"
 
 
 def _client_options(args, plan, choice: str) -> dict:
@@ -90,6 +94,17 @@ def _managed_preflight(args: argparse.Namespace, root: Path, plan, baseline, cho
             raise DeltaRefusal(str(exc), EXIT_USAGE) from exc
         if intent.effective_effort is not None:
             raise DeltaRefusal("managed Codex effort differs from the plan; create a new managed plan", EXIT_USAGE)
+    elif selected.backend == "agy" and selected.effort is None:
+        from types import SimpleNamespace
+
+        from campaignlib.api.client import resolve_cli_agy_effort
+
+        try:
+            intent = resolve_cli_agy_effort(SimpleNamespace(backend=selected.backend))
+        except ValueError as exc:
+            raise DeltaRefusal(str(exc), EXIT_USAGE) from exc
+        if intent.effective_effort is not None:
+            raise DeltaRefusal("managed Antigravity effort differs from the plan; create a new managed plan", EXIT_USAGE)
     preflight = managed_grounding.evaluate(root, plan, baseline)
     managed_grounding.save_preflight(root, plan.plan_id, preflight.report)
     return preflight

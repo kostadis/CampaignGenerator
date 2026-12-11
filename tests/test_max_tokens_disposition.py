@@ -31,8 +31,10 @@ import pytest
 
 from campaignlib.api import backends as be
 from campaignlib.api import client as client_mod
+from campaignlib.api.agy_cli import AgyRunIdentity, _AgyCliClient
 from campaignlib.api.codex_cli import CodexRunIdentity, _CodexCliClient
 from campaignlib.selection import MAX_TOKENS_EFFECTS
+from tests.helpers.fake_agy_cli import FakeAgyCli
 from tests.helpers.fake_claude_cli import FakeClaudeCli
 from tests.helpers.fake_codex_cli import FakeCodexCli
 
@@ -40,6 +42,7 @@ from tests.helpers.fake_codex_cli import FakeCodexCli
 CEILING = 32000
 MODEL = "claude-fable-5"          # thinking always on -> no clamp in the way
 CODEX_MODEL = "gpt-5.6-sol"
+AGY_MODEL = "gemini-4-neon-high"
 
 #: The three keys both identities must carry, in both dialects.
 RECORD_KEYS = {"max_tokens_requested", "max_tokens_effect", "max_tokens_channel"}
@@ -102,6 +105,11 @@ def test_the_effect_vocabulary_is_shared_not_per_adapter(effect):
         backend="codex-cli", model=CODEX_MODEL, model_source="explicit",
         codex_reasoning_effort="medium", codex_reasoning_effort_source="explicit",
         codex_reasoning_override=True,
+        max_tokens_effect=effect).max_tokens_effect == effect
+    assert AgyRunIdentity(
+        backend="agy", model=AGY_MODEL, model_source="explicit",
+        agy_effort="medium", agy_effort_source="explicit",
+        agy_effort_override=True,
         max_tokens_effect=effect).max_tokens_effect == effect
 
 
@@ -240,3 +248,66 @@ def test_the_status_line_says_so_when_a_ceiling_is_being_ignored():
     assert str(CEILING) in line
     assert "IGNORED" in line
     assert "no output-token limit" in line
+
+
+# =========================================================================
+# agy — also discards max_tokens, explicitly recorded as "ignored" / "unset"
+# =========================================================================
+
+def test_agy_records_ignored_across_direct_streaming_and_brokered(monkeypatch, tmp_path):
+    fake = FakeAgyCli(
+        tmp_path,
+        responses=[
+            FakeAgyCli.direct("direct"),
+            FakeAgyCli.direct("stream"),
+            FakeAgyCli.structured("brokered"),
+        ],
+    )
+    fake.install(monkeypatch)
+    client = _AgyCliClient(agy_effort="medium", agy_effort_source="explicit")
+
+    client.messages.create(
+        model=AGY_MODEL, max_tokens=CEILING, system="s",
+        messages=[{"role": "user", "content": "hi"}],
+    )
+    direct_rec = client.last_run_identity.as_dict()
+    assert RECORD_KEYS <= set(direct_rec)
+    assert direct_rec["max_tokens_requested"] == CEILING
+    assert direct_rec["max_tokens_effect"] == "ignored"
+    assert direct_rec["max_tokens_channel"] is None
+
+    with client.messages.stream(
+        model=AGY_MODEL, max_tokens=CEILING, system="s",
+        messages=[{"role": "user", "content": "hi"}],
+    ) as stream:
+        list(stream.text_stream)
+    assert client.last_run_identity.max_tokens_effect == "ignored"
+    assert client.last_run_identity.max_tokens_requested == CEILING
+
+    client_mod.call_api_with_tools(
+        client, system="broker", messages=[{"role": "user", "content": "b"}],
+        tools=[], model=AGY_MODEL, max_tokens=CEILING,
+    )
+    assert client.last_run_identity.max_tokens_effect == "ignored"
+    assert client.last_run_identity.max_tokens_requested == CEILING
+    assert fake.call_count == 3
+
+
+def test_agy_reports_unset_when_no_ceiling_requested(monkeypatch, tmp_path):
+    identity = AgyRunIdentity(
+        backend="agy", model=AGY_MODEL, model_source="explicit",
+        agy_effort="medium", agy_effort_source="explicit",
+        agy_effort_override=True,
+    )
+    assert identity.max_tokens_effect == "unset"
+    assert "IGNORED" not in identity.status_line()
+
+    fake = FakeAgyCli(tmp_path, response=FakeAgyCli.direct("ok"))
+    fake.install(monkeypatch)
+    client = _AgyCliClient(agy_effort="medium", agy_effort_source="explicit")
+    client.messages.create(
+        model=AGY_MODEL, max_tokens=None, system="s",
+        messages=[{"role": "user", "content": "hi"}],
+    )
+    assert client.last_run_identity.max_tokens_effect == "unset"
+    assert client.last_run_identity.max_tokens_requested is None

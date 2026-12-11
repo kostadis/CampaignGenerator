@@ -2,7 +2,7 @@
 import { ref, computed, onMounted } from 'vue'
 import {
   fetchEnsembleConfig, saveEnsembleConfig, fetchRegistrySummary,
-  codexReasoningValue, claudeCodeEffortValue, claudeCodeThinkingValue,
+  codexReasoningValue, claudeCodeEffortValue, claudeCodeThinkingValue, agyEffortValue,
   type EnsembleConfig, type RegistrySummary,
 } from './useEnsembleRun'
 import { useConfigStore } from '../../stores/config'
@@ -135,6 +135,11 @@ function setCodexReasoning(stage: 'extract' | 'synthesize', value: string) {
   if (!cfg.value) return
   cfg.value[stage].codex_reasoning_effort = value || null
 }
+
+function setAgyEffort(stage: 'extract' | 'synthesize', value: string) {
+  if (!cfg.value) return
+  cfg.value[stage].agy_effort = value || null
+}
 </script>
 
 <template>
@@ -177,6 +182,7 @@ function setCodexReasoning(stage: 'extract' | 'synthesize', value: string) {
             <option value="openrouter">OpenRouter</option>
             <option value="claude-code">Subscription (Claude Code)</option>
             <option value="codex-cli">Subscription (Codex CLI)</option>
+            <option value="agy">Subscription (Antigravity CLI)</option>
           </select>
         </label>
         <label class="fld" v-if="cfg[stage].backend === 'dgx' && stage === 'extract'">
@@ -188,15 +194,15 @@ function setCodexReasoning(stage: 'extract' | 'synthesize', value: string) {
           <span>Endpoint</span>
           <input v-model="synthEndpoint" type="text" placeholder="http://192.168.1.147:8001/v1" />
         </label>
-        <label class="fld" v-if="cfg[stage].backend !== 'anthropic' && cfg[stage].backend !== 'claude-code'">
+        <label class="fld" v-if="cfg[stage].backend === 'dgx' || cfg[stage].backend === 'openrouter'">
           <span>Model id</span>
           <input v-model="cfg[stage].model" type="text"
                  :placeholder="cfg[stage].backend === 'openrouter' ? 'anthropic/claude-sonnet-4' : 'Qwen/Qwen3-Next-80B-A3B-Instruct-FP8'" />
         </label>
-        <label class="fld" v-if="cfg[stage].backend === 'claude-code' || cfg[stage].backend === 'codex-cli'">
+        <label class="fld" v-if="cfg[stage].backend === 'claude-code' || cfg[stage].backend === 'codex-cli' || cfg[stage].backend === 'agy'">
           <span>Model id (optional — defaults to the subscription's own default)</span>
           <input v-model="cfg[stage].model" type="text"
-            :placeholder="cfg[stage].backend === 'codex-cli' ? 'gpt-5-codex' : 'claude-opus-4-8'" />
+            :placeholder="cfg[stage].backend === 'codex-cli' ? 'gpt-5-codex' : cfg[stage].backend === 'agy' ? 'gemini-4-neon-high' : 'claude-opus-4-8'" />
         </label>
         <label class="fld" v-if="cfg[stage].backend === 'claude-code'">
           <span>Thinking</span>
@@ -243,6 +249,22 @@ function setCodexReasoning(stage: 'extract' | 'synthesize', value: string) {
           </select>
           <div class="field-help">
             {{ config.codexReasoningCompatibilityError || 'Higher effort can take longer; model support varies. gpt-5.6-sol supports max.' }}
+          </div>
+        </label>
+        <label class="fld" v-if="cfg[stage].backend === 'agy'">
+          <span>Antigravity effort</span>
+          <select
+            :value="agyEffortValue(cfg[stage])"
+            :disabled="!config.agyEfforts.length"
+            @change="setAgyEffort(stage, ($event.target as HTMLSelectElement).value)"
+          >
+            <option value="">Antigravity default</option>
+            <option v-for="effort in config.agyEfforts" :key="effort" :value="effort">
+              {{ effort }}
+            </option>
+          </select>
+          <div class="field-help">
+            {{ config.agyCompatibilityError || 'Higher effort can take longer; forwarded as --effort on agy.' }}
           </div>
         </label>
         <p v-if="stage === 'synthesize' && cfg.synthesize.backend !== 'anthropic'" class="warn-note">

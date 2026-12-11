@@ -96,13 +96,19 @@ def _require_sources(sources: list[str] | None) -> list[str]:
     return list(sources)
 
 
-def _resolve_models(request: Request, request_backend: str | None, request_model: str | None) -> list[str]:
+def _resolve_models(
+    request: Request,
+    request_backend: str | None,
+    request_model: str | None,
+    request_agy_effort: str | None = None,
+) -> list[str]:
     """``--backend``/``--model`` argv for a run, resolved from the owning config model; no literals here."""
     stored = _service(request).resolved().summary_native.prose
     service, backend = per_run_service(stored, request_backend)
     resolved = resolve_selection(
         request, request_model=request_model, request_backend=backend, service=service,
         service_name=_SERVICE_NAME,
+        request_agy_effort=(request_agy_effort or "").strip() or None,
     )
     return selection_cli_args(resolved)
 
@@ -122,6 +128,7 @@ class _Body(BaseModel):
     stop: str | None = None
     backend: str | None = None
     model: str | None = None
+    agy_effort: str | None = None
     plan: str | None = None
     decision: str | None = None
     reason: str | None = None
@@ -165,7 +172,12 @@ def _root(request: Request) -> str:
 
 
 def _model_args(request: Request, body: _Body | None) -> list[str]:
-    return _resolve_models(request, body.backend if body else None, body.model if body else None)
+    return _resolve_models(
+        request,
+        body.backend if body else None,
+        body.model if body else None,
+        body.agy_effort if body else None,
+    )
 
 
 async def _json(request: Request, command: list[str], *, models: _Body | None = None, use_models: bool = False,

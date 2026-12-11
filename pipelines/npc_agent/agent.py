@@ -141,9 +141,9 @@ def build_react_prompt(subject: str, sheet_md: str, reports_md: str, question: s
 
 
 def add_model_args(parser) -> None:
-    # No parser default: omission must stay distinguishable so codex-cli can use its own default;
+    # No parser default: omission must stay distinguishable so codex-cli / agy can use their own defaults;
     # :func:`resolve_model` restores DEFAULT_MODEL for every other backend.
-    parser.add_argument("--model", default=None, help=f"default: {DEFAULT_MODEL} (codex-cli: its own default)")
+    parser.add_argument("--model", default=None, help=f"default: {DEFAULT_MODEL} (codex-cli / agy: backend default)")
     parser.add_argument("--max-tokens", type=int, default=DEFAULT_MAX_TOKENS, help=f"default: {DEFAULT_MAX_TOKENS}")
     add_backend_args(parser)
 

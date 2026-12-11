@@ -254,3 +254,30 @@ def test_scene_roster_reports_knobs_status_for_fresh_stale_legacy_and_absent(tmp
     assert by_idx[2]["knobs_status"] == "stale" and by_idx[2]["applied_knobs"] is None
     assert by_idx[3]["knobs_status"] == "legacy" and by_idx[3]["applied_knobs"]["backend"] == "anthropic"
     assert by_idx[4]["knobs_status"] == "absent" and by_idx[4]["applied_knobs"] is None
+
+
+def test_agy_effort_recorded_in_render_record(tmp_path):
+    narration = tmp_path / "session_doc_scene_01_arrival.md"
+    narration.write_text("prose", encoding="utf-8")
+    write_render_record(
+        narration,
+        args=_args(agy_effort="xhigh"),
+        genre_text="Noir.",
+        model="gemini-4-neon-high",
+        backend="agy",
+    )
+    status = read_render_record(narration)
+    assert status.status == "fresh" and status.record is not None
+    assert status.record["backend"] == "agy"
+    assert status.record["agy_effort"] == "xhigh"
+
+    write_render_record(
+        narration,
+        args=_args(),
+        genre_text=None,
+        model="gemini-4-neon-high",
+        backend="agy",
+    )
+    status2 = read_render_record(narration)
+    assert status2.record is not None
+    assert status2.record["agy_effort"] == "not set"

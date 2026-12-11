@@ -19,6 +19,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..selection import CODEX_REASONING_EFFORTS, CodexReasoningEffort, MaxTokensEffect
+from ._broker import (
+    BROKER_PROTOCOL as _BROKER_PROTOCOL,
+    BROKER_RESULT_SCHEMA as _BROKER_RESULT_SCHEMA,
+    broker_developer_instructions as _shared_broker_developer_instructions,
+    broker_transcript as _shared_broker_transcript,
+    parse_brokered_response as _shared_parse_brokered_response,
+)
 
 
 CODEX_CLI = "codex"
@@ -26,34 +33,6 @@ CODEX_CLI = "codex"
 # generation before producing their final text.
 DEFAULT_CODEX_TIMEOUT = 1800.0
 _MAX_DIAGNOSTIC_CHARS = 1000
-
-_BROKER_RESULT_SCHEMA = {
-    "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "$id": "https://campaigngenerator.local/contracts/codex-brokered-turn.schema.json",
-    "title": "CodexBrokeredTurnResult",
-    "type": "object",
-    "additionalProperties": False,
-    "required": ["text", "tool_calls"],
-    "anyOf": [
-        {"properties": {"text": {"minLength": 1}}},
-        {"properties": {"tool_calls": {"minItems": 1}}},
-    ],
-    "properties": {
-        "text": {"type": "string"},
-        "tool_calls": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "additionalProperties": False,
-                "required": ["name", "arguments_json"],
-                "properties": {
-                    "name": {"type": "string", "minLength": 1},
-                    "arguments_json": {"type": "string", "minLength": 2},
-                },
-            },
-        },
-    },
-}
 _DISABLED_FEATURES = (
     "apps",
     "hooks",
@@ -82,15 +61,6 @@ _AUTH_FAILURE_MARKERS = (
     "unauthorized",
     "forbidden",
 )
-
-_MISSING = object()
-
-_BROKER_PROTOCOL = """Broker protocol:
-Return one JSON object matching the supplied output schema. The `text` field is
-the response text and `tool_calls` contains host-operation requests only. Never
-execute, invent, or describe tool results as completed work. Tool names are
-opaque strings; arguments_json must be a JSON object encoded as a string.
-"""
 
 class CodexCliError(RuntimeError):
     """Actionable, non-retryable failure at the Codex subscription boundary."""
@@ -294,235 +264,35 @@ def _selected_reasoning_effort(
     return candidate, source
 
 
-def _field(value, name: str, default=_MISSING):
-    """Read a field from either an SDK object or a plain mapping."""
-    if isinstance(value, Mapping):
-        return value.get(name, default)
-    return getattr(value, name, default)
-
-
-def _reject_extra_fields(value, allowed: set[str], *, where: str) -> None:
-    if not isinstance(value, Mapping):
-        return
-    extras = set(value) - allowed
-    if extras:
-        names = ", ".join(sorted(str(name) for name in extras))
-        raise CodexCliError(
-            f"codex-cli brokered {where} contains unsupported fields: {names}"
-        )
-
-
-def _text_block(block, *, where: str) -> dict:
-    _reject_extra_fields(block, {"type", "text"}, where=where)
-    if _field(block, "type") != "text":
-        raise CodexCliError(
-            f"codex-cli brokered {where} contains an unsupported block"
-        )
-    text = _field(block, "text")
-    if not isinstance(text, str) or not text.strip():
-        raise CodexCliError(
-            f"codex-cli brokered {where} text must be a non-empty string"
-        )
-    return {"type": "text", "text": text}
-
-
-def _tool_use_block(block, *, where: str) -> dict:
-    _reject_extra_fields(block, {"type", "id", "name", "input"}, where=where)
-    if _field(block, "type") != "tool_use":
-        raise CodexCliError(
-            f"codex-cli brokered {where} contains an unsupported block"
-        )
-    tool_id = _field(block, "id")
-    name = _field(block, "name")
-    arguments = _field(block, "input")
-    if not isinstance(tool_id, str) or not tool_id.strip():
-        raise CodexCliError("codex-cli brokered tool_use id must be non-empty")
-    if not isinstance(name, str) or not name.strip():
-        raise CodexCliError("codex-cli brokered tool_use name must be non-empty")
-    if not isinstance(arguments, Mapping):
-        raise CodexCliError(
-            f"codex-cli brokered {where} tool_use input must be an object"
-        )
-    return {
-        "type": "tool_use",
-        "id": tool_id,
-        "name": name,
-        "input": dict(arguments),
-    }
-
-
-def _tool_result_block(block, *, where: str) -> dict:
-    _reject_extra_fields(
-        block,
-        {"type", "tool_use_id", "content", "is_error"},
-        where=where,
-    )
-    if _field(block, "type") != "tool_result":
-        raise CodexCliError(
-            f"codex-cli brokered {where} contains an unsupported block"
-        )
-    tool_id = _field(block, "tool_use_id")
-    content = _field(block, "content")
-    is_error = _field(block, "is_error")
-    if not isinstance(tool_id, str) or not tool_id.strip():
-        raise CodexCliError("codex-cli brokered tool_result id must be non-empty")
-    if not isinstance(content, str):
-        raise CodexCliError("codex-cli brokered tool_result content must be text")
-    if is_error is _MISSING or not isinstance(is_error, bool):
-        raise CodexCliError(
-            "codex-cli brokered tool_result is_error must be boolean"
-        )
-    return {
-        "type": "tool_result",
-        "tool_use_id": tool_id,
-        "content": content,
-        "is_error": is_error,
-    }
-
-
 def _broker_transcript(messages) -> str:
-    """Normalize and validate the complete typed broker history.
-
-    Anthropic SDK response blocks and the dictionaries produced by the parent
-    polish loop are both accepted. Tool requests must be made by an assistant,
-    and each result must resolve exactly one outstanding request in order.
-    """
-    if not isinstance(messages, list) or not messages:
-        raise CodexCliError("codex-cli brokered history must not be empty")
-
-    normalized = []
-    requested: dict[str, None] = {}
-    resolved: set[str] = set()
-    for message_index, message in enumerate(messages):
-        _reject_extra_fields(message, {"role", "content"}, where="message")
-        role = _field(message, "role")
-        if role not in ("user", "assistant"):
-            raise CodexCliError(
-                "codex-cli brokered history accepts only user and assistant roles"
-            )
-        content = _field(message, "content")
-        if isinstance(content, str):
-            blocks = [_text_block({"type": "text", "text": content}, where="history")]
-        elif isinstance(content, list) and content:
-            blocks = []
-            for block in content:
-                block_type = _field(block, "type")
-                where = f"message {message_index + 1}"
-                if block_type == "text":
-                    blocks.append(_text_block(block, where=where))
-                elif block_type == "tool_use" and role == "assistant":
-                    normalized_block = _tool_use_block(block, where=where)
-                    tool_id = normalized_block["id"]
-                    if tool_id in requested or tool_id in resolved:
-                        raise CodexCliError(
-                            f"codex-cli brokered duplicate tool_use id {tool_id!r}"
-                        )
-                    requested[tool_id] = None
-                    blocks.append(normalized_block)
-                elif block_type == "tool_result" and role == "user":
-                    normalized_block = _tool_result_block(block, where=where)
-                    tool_id = normalized_block["tool_use_id"]
-                    if tool_id in resolved:
-                        raise CodexCliError(
-                            f"codex-cli brokered duplicate tool_result for {tool_id!r}"
-                        )
-                    if tool_id not in requested:
-                        raise CodexCliError(
-                            f"codex-cli brokered tool_result references unknown tool_use id {tool_id!r}"
-                        )
-                    del requested[tool_id]
-                    resolved.add(tool_id)
-                    blocks.append(normalized_block)
-                else:
-                    raise CodexCliError(
-                        f"codex-cli brokered {role} message contains an unsupported block"
-                    )
-        else:
-            raise CodexCliError(
-                "codex-cli brokered history messages require non-empty content"
-            )
-        normalized.append({"role": role, "blocks": blocks})
-
-    if requested:
-        unresolved = ", ".join(sorted(requested))
-        raise CodexCliError(
-            f"codex-cli brokered history has unresolved tool_use ids: {unresolved}"
-        )
-    return json.dumps(
-        {"version": "codex-brokered-v1", "messages": normalized},
-        ensure_ascii=False,
+    return _shared_broker_transcript(
+        messages,
+        backend_label="codex-cli",
+        error_cls=CodexCliError,
+        version="codex-brokered-v1",
     )
 
 
 def _broker_developer_instructions(system: str, tools) -> str:
-    """Keep campaign instructions separate from the fixed broker protocol."""
-    try:
-        schemas = json.dumps(tools, ensure_ascii=False, sort_keys=True)
-    except (TypeError, ValueError) as exc:
-        raise CodexCliError("codex-cli brokered tool schemas are not JSON data") from exc
-    return (
-        "Campaign system instructions (highest priority):\n"
-        f"{system}\n\n"
-        f"{_BROKER_PROTOCOL}\n"
-        "Declared host tool schemas (descriptive only; never execute tools):\n"
-        f"{schemas}"
+    return _shared_broker_developer_instructions(
+        system,
+        tools,
+        backend_label="codex-cli",
+        error_cls=CodexCliError,
     )
 
 
 def _brokered_response(raw: str):
-    """Convert a validated structured child envelope to Anthropic-shaped blocks."""
-    try:
-        payload = json.loads(raw)
-    except (TypeError, json.JSONDecodeError) as exc:
-        raise CodexCliError("codex-cli brokered result is invalid JSON") from exc
-    if not isinstance(payload, dict):
-        raise CodexCliError("codex-cli brokered result must be a JSON object")
-    if set(payload) - {"text", "tool_calls"}:
-        raise CodexCliError("codex-cli brokered result contains unknown fields")
-    text = payload.get("text")
-    calls = payload.get("tool_calls")
-    if not isinstance(text, str) or not isinstance(calls, list):
-        raise CodexCliError(
-            "codex-cli brokered result requires string text and tool_calls array"
-        )
-    if not text.strip() and not calls:
-        raise CodexCliError("codex-cli brokered result is empty")
-    content = []
-    if text:
-        content.append(_CodexTextBlock(text))
-    for call in calls:
-        if not isinstance(call, dict) or set(call) != {"name", "arguments_json"}:
-            raise CodexCliError("codex-cli brokered tool call has an invalid shape")
-        name = call["name"]
-        arguments_json = call["arguments_json"]
-        if not isinstance(name, str) or not name.strip():
-            raise CodexCliError("codex-cli brokered tool call name must not be empty")
-        if not isinstance(arguments_json, str) or len(arguments_json) < 2:
-            raise CodexCliError("codex-cli brokered tool arguments are invalid JSON")
-        try:
-            arguments = json.loads(arguments_json)
-        except json.JSONDecodeError as exc:
-            raise CodexCliError(
-                f"codex-cli brokered arguments for {name!r} are invalid JSON"
-            ) from exc
-        if not isinstance(arguments, dict):
-            raise CodexCliError(
-                f"codex-cli brokered arguments for {name!r} must be an object"
-            )
-        content.append(
-            _CodexToolUseBlock(
-                tool_id=f"codex_{uuid.uuid4().hex}",
-                name=name,
-                input=arguments,
-            )
-        )
-    if not content:
-        raise CodexCliError("codex-cli brokered result is empty")
-    response = type("_CodexBrokeredResponse", (), {})()
-    response.content = content
-    response.stop_reason = "tool_use" if calls else "end_turn"
-    response.usage = _CodexUsage()
-    return response
+    return _shared_parse_brokered_response(
+        raw,
+        backend_label="codex-cli",
+        error_cls=CodexCliError,
+        id_prefix="codex_",
+        response_type_name="_CodexBrokeredResponse",
+        text_block_cls=_CodexTextBlock,
+        tool_use_block_cls=_CodexToolUseBlock,
+        usage=_CodexUsage(),
+    )
 
 
 def _timeout_seconds() -> float:

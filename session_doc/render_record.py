@@ -94,6 +94,13 @@ def write_render_record(
             record["claude_code_effort"] = getattr(args, "claude_code_effort", None) or "not set"
             thinking = getattr(args, "claude_code_thinking", None)
             record["claude_code_thinking"] = "not set" if thinking is None else bool(thinking)
+        if backend == "agy":
+            eff = getattr(args, "agy_effort", None)
+            if not eff:
+                import os
+                raw_env = (os.environ.get("CG_AGY_EFFORT") or "").strip()
+                eff = raw_env or None
+            record["agy_effort"] = eff or "not set"
         if bundle_meta:
             record.update(bundle_meta)
         atomic_write_text(sidecar, json.dumps(record, indent=2, ensure_ascii=False) + "\n")

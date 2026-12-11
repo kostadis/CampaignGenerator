@@ -21,7 +21,14 @@ from typing import Any, Iterator, Mapping
 from campaignlib.api.client import client_from_args
 
 #: The attributes ``add_backend_args`` registers beyond ``--backend`` / ``--model``.
-OPTION_ATTRS = ("endpoint", "batch", "codex_reasoning_effort", "claude_code_effort", "claude_code_thinking")
+OPTION_ATTRS = (
+    "endpoint",
+    "batch",
+    "codex_reasoning_effort",
+    "claude_code_effort",
+    "claude_code_thinking",
+    "agy_effort",
+)
 
 
 def client_options(args: Any) -> dict[str, Any]:
@@ -46,4 +53,8 @@ def delta_client(backend: str | None, model: str | None, options: Mapping[str, A
     """A client for the backend a plan or run record names, with the leaf's parsed options applied."""
     ns = SimpleNamespace(backend=backend, model=model, **dict(options or {}))
     with pinned_backend(backend):
-        return client_from_args(ns)
+        try:
+            return client_from_args(ns)
+        except ValueError as exc:
+            from .errors import DeltaRefusal, EXIT_USAGE
+            raise DeltaRefusal(str(exc), EXIT_USAGE) from exc

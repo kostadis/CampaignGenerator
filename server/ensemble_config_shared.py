@@ -87,6 +87,7 @@ class EnsembleBackend(ModelSelection):
             and self.batch is None and self.codex_reasoning_effort is None
             and self.claude_code_effort is None
             and self.claude_code_thinking is None
+            and self.agy_effort is None
         )
 
 

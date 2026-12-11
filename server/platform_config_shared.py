@@ -69,9 +69,11 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationEr
 from campaignlib import DEFAULT_MODEL
 from campaignlib.util import atomic_write_text
 from campaignlib.selection import (  # noqa: F401  (re-exported)
+    AGY_EFFORTS,
     BACKENDS,
     CLAUDE_CODE_EFFORTS,
     CODEX_REASONING_EFFORTS,
+    AgyEffort,
     Backend,
     ClaudeCodeEffort,
     CodexReasoningEffort,
@@ -183,6 +185,7 @@ class PlatformRuntime(BaseModel):
     default_codex_reasoning_effort: CodexReasoningEffort | None = None
     default_claude_code_effort: ClaudeCodeEffort | None = None
     default_claude_code_thinking: bool | None = None
+    default_agy_effort: AgyEffort | None = None
 
 
     @field_validator("dgx_endpoint")

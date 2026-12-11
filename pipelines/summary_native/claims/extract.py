@@ -216,7 +216,7 @@ def extract_candidates(
                 selection, packet, response, origin="model_candidate",
                 extraction_identity={
                     "extraction_run_id": run_id, "prompt_digest": prompt_digest,
-                    "model_id": f"{backend}:{model}", "input_digest": input_digest,
+                    "model_id": f"{backend}:{model or 'default'}", "input_digest": input_digest,
                 },
                 campaign_dir=campaign_dir,
             )

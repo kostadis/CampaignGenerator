@@ -49,6 +49,9 @@ interface Resolved {
   claude_code_effort_override: boolean
   claude_code_thinking: boolean | null
   claude_code_thinking_origin: string
+  agy_effort: string | null
+  agy_effort_origin: string
+  agy_effort_override: boolean
 }
 
 const resolved = ref<Resolved | null>(null)
@@ -64,6 +67,7 @@ const claudeEffort = ref('')
 // '' = defer to the environment, 'on'/'off' = this service's own choice —
 // the same three-state shape draftBatch uses, and for the same reason.
 const claudeThinking = ref<'' | 'on' | 'off'>('')
+const agyEffort = ref('')
 const busy = ref(false)
 const error = ref('')
 
@@ -113,6 +117,7 @@ async function loadOverride() {
       codex_reasoning_effort: string | null
       claude_code_effort: string | null
       claude_code_thinking: boolean | null
+      agy_effort: string | null
     }>(
       `/api/${props.service}/selection`,
     )
@@ -123,6 +128,7 @@ async function loadOverride() {
     claudeEffort.value = sel.claude_code_effort || ''
     claudeThinking.value = sel.claude_code_thinking === true
       ? 'on' : sel.claude_code_thinking === false ? 'off' : ''
+    agyEffort.value = sel.agy_effort || ''
   } catch {
     draftModel.value = ''
     draftBackend.value = ''
@@ -130,6 +136,7 @@ async function loadOverride() {
     codexReasoning.value = ''
     claudeEffort.value = ''
     claudeThinking.value = ''
+    agyEffort.value = ''
   }
 }
 
@@ -154,6 +161,7 @@ async function save() {
       claude_code_effort: claudeEffort.value || null,
       claude_code_thinking: claudeThinking.value === 'on' ? true
         : claudeThinking.value === 'off' ? false : null,
+      agy_effort: agyEffort.value || null,
     })
     editing.value = false
     await load()
@@ -175,6 +183,7 @@ async function clearOverride() {
     codexReasoning.value = ''
     claudeEffort.value = ''
     claudeThinking.value = ''
+    agyEffort.value = ''
     editing.value = false
     await load()
   } catch (e: any) {
@@ -202,6 +211,7 @@ async function clearBatchSelection() {
       codex_reasoning_effort: string | null
       claude_code_effort: string | null
       claude_code_thinking: boolean | null
+      agy_effort: string | null
     }>(
       `/api/${props.service}/selection`,
     )
@@ -212,6 +222,7 @@ async function clearBatchSelection() {
       codex_reasoning_effort: current.codex_reasoning_effort || null,
       claude_code_effort: current.claude_code_effort || null,
       claude_code_thinking: current.claude_code_thinking,
+      agy_effort: current.agy_effort || null,
     })
     if (editing.value) draftBatch.value = 'off'
     await load()
@@ -244,7 +255,8 @@ const hasOverride = computed(() =>
   || resolved.value?.batch_origin === 'service'
   || resolved.value?.codex_reasoning_effort_origin === 'service'
   || resolved.value?.claude_code_effort_origin === 'service'
-  || resolved.value?.claude_code_thinking_origin === 'service',
+  || resolved.value?.claude_code_thinking_origin === 'service'
+  || resolved.value?.agy_effort_origin === 'service',
 )
 
 const draftUsesCodex = computed(() =>
@@ -253,6 +265,10 @@ const draftUsesCodex = computed(() =>
 
 const draftUsesClaudeCode = computed(() =>
   (draftBackend.value || resolved.value?.backend) === 'claude-code',
+)
+
+const draftUsesAgy = computed(() =>
+  (draftBackend.value || resolved.value?.backend) === 'agy',
 )
 
 // A batch selection that cannot be honoured populates `refusal` naming batch
@@ -283,7 +299,7 @@ onMounted(load)
 // inheriting service's answer — re-resolve rather than showing a stale one.
 watch(
   () => [config.model, config.backend, config.batch, config.codexReasoningEffort,
-    config.claudeCodeEffort, props.doc],
+    config.claudeCodeEffort, config.agyEffort, props.doc],
   load,
 )
 </script>
@@ -343,6 +359,13 @@ watch(
       <span class="pair">
         <code>{{ resolved.claude_code_effort || 'Claude Code default' }}</code>
         <span class="origin">{{ originLabel(resolved.claude_code_effort_origin) }}</span>
+      </span>
+    </div>
+    <div v-if="resolved.backend === 'agy'" class="row batch-row">
+      <span class="label">Effort</span>
+      <span class="pair">
+        <code>{{ resolved.agy_effort || 'Antigravity default' }}</code>
+        <span class="origin">{{ originLabel(resolved.agy_effort_origin) }}</span>
       </span>
     </div>
     <div class="batch-copy">
@@ -451,6 +474,22 @@ watch(
         <span class="field-help">
           {{ config.claudeCodeCompatibilityError
             || 'Higher effort can take longer. xhigh and max require Thinking above (or CG_CLAUDE_CODE_THINKING=1).' }}
+        </span>
+      </label>
+      <label v-if="draftUsesAgy">
+        Antigravity effort
+        <select
+          v-model="agyEffort"
+          :disabled="!config.agyEfforts.length"
+        >
+          <option value="">Antigravity default</option>
+          <option v-for="effort in config.agyEfforts" :key="effort" :value="effort">
+            {{ effort }}
+          </option>
+        </select>
+        <span class="field-help">
+          {{ config.agyCompatibilityError
+            || 'Higher effort can take longer; forwarded as --effort on agy.' }}
         </span>
       </label>
       <button class="mini primary" :disabled="busy" @click="save">Save</button>

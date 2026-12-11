@@ -605,7 +605,7 @@ class SessionEditorConfigService:
         batch_scenes_effective = (
             cfg.extract.batch_scenes
             if cfg.extract.batch_scenes is not None
-            else cfg.backends.active in ("claude-code", "codex-cli")
+            else cfg.backends.active in ("claude-code", "codex-cli", "agy")
         )
 
         return ResolvedEditorConfig(

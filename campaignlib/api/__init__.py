@@ -3,6 +3,7 @@
 from .client import (
     make_client, call_api, call_api_with_tools, stream_api, classify_final_failure,
 )
+from .agy_cli import AgyCliError, AgyRunIdentity, _AgyCliClient
 from .codex_cli import CodexCliError, _CodexCliClient
 from .batch import (
     build_batch_request, submit_batch, poll_batch, collect_batch,
@@ -16,6 +17,9 @@ __all__ = [
     "call_api_with_tools",
     "stream_api",
     "classify_final_failure",
+    "AgyCliError",
+    "AgyRunIdentity",
+    "_AgyCliClient",
     "CodexCliError",
     "_CodexCliClient",
     "build_batch_request",

@@ -186,7 +186,8 @@ def main() -> None:
         "--model",
         default=None,
         help="Model to use (existing backends default to the CampaignGenerator "
-             "Claude model; codex-cli uses CG_CODEX_MODEL or the Codex subscription default)",
+             "Claude model; codex-cli uses CG_CODEX_MODEL or the Codex subscription default; "
+             "agy uses CG_AGY_MODEL or the Antigravity default)",
     )
     parser.add_argument("--no-log", action="store_true", help="Skip saving a log file")
     add_backend_args(parser)

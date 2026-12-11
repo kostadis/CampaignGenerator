@@ -36,7 +36,8 @@ interface Knobs {
   narration_genre_file?: string | null
   narration_genre_sha256?: string | null
   narration_genre_lines?: number | null
-  backend?: 'anthropic' | 'dgx' | 'openrouter' | 'claude-code' | 'codex-cli'
+  backend?: 'anthropic' | 'dgx' | 'openrouter' | 'claude-code' | 'codex-cli' | 'agy'
+  agy_effort?: string
 }
 
 type KnobsStatus = 'fresh' | 'stale' | 'legacy' | 'absent'

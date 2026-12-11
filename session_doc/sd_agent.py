@@ -38,7 +38,7 @@ from pathlib import Path
 
 from campaignlib import (
     add_backend_args, resolve_cli_reasoning, resolve_cli_claude_effort,
-    resolve_cli_claude_thinking,
+    resolve_cli_claude_thinking, resolve_cli_agy_effort,
 )
 
 STAGES = ("summary", "scenes")
@@ -142,6 +142,8 @@ def _selection_args(args) -> list[str]:
     if args.claude_code_thinking is not None:
         out += ["--claude-code-thinking" if args.claude_code_thinking
                 else "--no-claude-code-thinking"]
+    if getattr(args, "agy_effort", None) is not None:
+        out += ["--agy-effort", args.agy_effort]
     return out
 
 
@@ -180,7 +182,7 @@ def _batch_scenes_args(args) -> list[str]:
                                                        backends,
                                                        off everywhere else
 
-    Subscription backends (`claude-code` and `codex-cli`) have no prompt
+    Subscription backends (`claude-code`, `codex-cli`, and `agy`) have no prompt
     caching, so the inference exists to save the child's repeated tokens.
     The backend is resolved through `_resolved_backend`, so an environment
     override counts as much as an explicit backend flag.
@@ -211,7 +213,7 @@ def _batch_scenes_args(args) -> list[str]:
         # a flag the user never wrote, for a choice they never made.
         # Their explicit --batch wins; the inference stands down.
         return ["--no-batch-scenes"]
-    return (["--batch-scenes"] if _resolved_backend(args) in ("claude-code", "codex-cli")
+    return (["--batch-scenes"] if _resolved_backend(args) in ("claude-code", "codex-cli", "agy")
             else ["--no-batch-scenes"])
 
 
@@ -248,6 +250,7 @@ def build_steps(args) -> tuple[list[Step], list[str]]:
     resolve_cli_reasoning(args)
     resolve_cli_claude_effort(args)
     resolve_cli_claude_thinking(args)
+    resolve_cli_agy_effort(args)
     sd = Path(args.session_dir).expanduser()
     notes: list[str] = []
 

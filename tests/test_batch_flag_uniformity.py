@@ -93,6 +93,21 @@ def test_shared_client_rejects_codex_batch_before_client_construction(monkeypatc
         client_mod.client_from_args(args)
 
 
+def test_shared_client_rejects_agy_batch_before_client_construction(monkeypatch):
+    """Same fail-closed refusal for Antigravity (`agy`)."""
+    from campaignlib.api import client as client_mod
+
+    def _boom(*_args, **_kwargs):
+        raise AssertionError("make_client must not run for agy --batch")
+
+    monkeypatch.setattr(client_mod, "make_client", _boom)
+    args = SimpleNamespace(
+        backend="agy", model="gemini-4-neon-high", endpoint=None, batch=True,
+    )
+    with pytest.raises(SystemExit, match=r"--batch.*agy"):
+        client_mod.client_from_args(args)
+
+
 def test_shared_client_keeps_anthropic_batch_path(monkeypatch):
     """The refusal is provider-specific; Anthropic still reaches the client
     factory when ``--batch`` is selected."""

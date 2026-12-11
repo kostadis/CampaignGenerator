@@ -16,7 +16,7 @@ import ReviewSetup from '../../components/ReviewSetup.vue'
 // live in <config>/npc_dossiers.yaml.
 
 const BASE = '/api/npc-dossiers'
-const BACKENDS = ['anthropic', 'dgx', 'openrouter', 'claude-code', 'codex-cli'] as const
+const BACKENDS = ['anthropic', 'dgx', 'openrouter', 'claude-code', 'codex-cli', 'agy'] as const
 const MODES = ['chunked', 'one-shot'] as const
 const SOURCES = ['summary_native', 'hand-built'] as const
 

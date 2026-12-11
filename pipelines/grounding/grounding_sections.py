@@ -481,6 +481,15 @@ def render_synthesis(sec: Section, args, inputs: list[Path], out_file: Path) -> 
     # the sections that do the spending.
     if getattr(args, "batch", False):
         cmd += ["--batch"]
+    if getattr(args, "codex_reasoning_effort", None) is not None:
+        cmd += ["--codex-reasoning-effort", args.codex_reasoning_effort]
+    if getattr(args, "claude_code_effort", None) is not None:
+        cmd += ["--claude-code-effort", args.claude_code_effort]
+    if getattr(args, "claude_code_thinking", None) is not None:
+        cmd += ["--claude-code-thinking" if args.claude_code_thinking
+                else "--no-claude-code-thinking"]
+    if getattr(args, "agy_effort", None) is not None:
+        cmd += ["--agy-effort", args.agy_effort]
     result = subprocess.run(cmd)
     if result.returncode != 0:
         raise SystemExit(f"synthesis failed for section {sec.name!r} (exit {result.returncode})")
@@ -759,6 +768,11 @@ def main():
         args.model = resolve_cli_model(
             args, legacy_default=None
         ).effective_model
+        from campaignlib.api.client import resolve_cli_agy_effort
+        try:
+            resolve_cli_agy_effort(args)
+        except ValueError as exc:
+            ap.error(str(exc))
     # Loaded once — every path this run resolves comes from here, so the
     # sections directory, the draft path and the legacy-draft gate can never
     # disagree about what "output" means (contracts/cli.md's resolution

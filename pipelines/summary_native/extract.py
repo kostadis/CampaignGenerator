@@ -591,6 +591,11 @@ def run_extract(
     facts = freshness.notes_manifest_facts(range_dir, registry_path, players_path)
     if evidence is not None:
         facts["authority_filtered_payload_sha256"] = evidence.payload_digest
+    from campaignlib.api.client import resolve_cli_agy_effort
+    try:
+        agy_intent = resolve_cli_agy_effort(args)
+    except ValueError as exc:
+        return _refuse(str(exc))
     record = {
         "step": "extract",
         "run_id": run_dir.name,
@@ -598,7 +603,11 @@ def run_extract(
         "absent_chapters": absent,
         "backend": backend,
         "model": args.model,
-        "effort": getattr(args, "claude_code_effort", None),
+        "effort": (
+            getattr(args, "codex_reasoning_effort", None) if backend == "codex-cli"
+            else agy_intent.effective_effort if backend == "agy"
+            else getattr(args, "claude_code_effort", None)
+        ),
         "max_tokens": max_tokens,
         "chunk_chars": chunk_chars,
         "endpoints": labels,

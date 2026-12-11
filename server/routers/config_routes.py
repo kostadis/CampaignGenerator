@@ -20,7 +20,7 @@ from pydantic import BaseModel
 from campaignlib.wiring import selected_wiring_path
 from server.config import DEFAULT_MODEL, MODELS, path_exists
 from server.platform_config_shared import (
-    BACKENDS, CLAUDE_CODE_EFFORTS, CODEX_REASONING_EFFORTS,
+    AGY_EFFORTS, BACKENDS, CLAUDE_CODE_EFFORTS, CODEX_REASONING_EFFORTS,
 )
 from server.platform_config_service import PlatformConfigService, require_platform
 from server.subprocess_runner import python_exe, run_command_capture
@@ -191,6 +191,7 @@ def get_models(request: Request):
         "backends": list(BACKENDS),
         "codex_reasoning_efforts": list(CODEX_REASONING_EFFORTS),
         "claude_code_efforts": list(CLAUDE_CODE_EFFORTS),
+        "agy_efforts": list(AGY_EFFORTS),
         "default_backend": default_backend,
     }
 
