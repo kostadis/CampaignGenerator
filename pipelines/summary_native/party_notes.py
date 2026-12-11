@@ -11,8 +11,8 @@ matched by similarity (``Dazz`` is not ``Daz``). The whole subject is resolved f
 ``,`` / ``&`` / ``and`` only when the whole resolves to nothing, so a registry entity called "Topsy and
 Turvy" stays one companion; a split subject is attributed only if *every* piece resolves.
 
-**Level** (research R3). The latest ``[LEVEL]`` row for the character or for ``Party``, a character row
-winning a tie; else the sheet's figure, shown as the sheet's, parsed only from an explicit line.
+**Level** (issue #740). The character sheet is the sole authority for a player character's level,
+parsed only from an explicit line; summary ``[LEVEL]`` rows are never used or fallen back to.
 
 No timestamps, no absolute paths: every function is a pure function of its inputs, so a rebuild from the
 same notes, registry, roster and sheets is byte-identical (FR-020).
@@ -244,7 +244,7 @@ def latest_per_companion(attributions: Sequence[Attribution], k: int = 2) -> lis
 
 # ── The level line (research R3) ────────────────────────────────────────────
 
-_NO_LEVEL = "Level: not recorded in the summaries (sheet {what})"
+_NO_LEVEL = "Level: not recorded on character sheet"
 
 #: Explicit lines only. Each captures the level in group 1; nothing is read from prose.
 _SHEET_PATTERNS = tuple(re.compile(p, re.I | re.M) for p in (
@@ -298,34 +298,14 @@ def level_for(
 ) -> Level:
     """The code-built level line of ``name`` and its source.
 
-    The latest ``[LEVEL]`` row about ``name`` or ``Party`` wins, by first chapter; a character row beats
-    a party row in the same chapter; of two rows tied on both, the later in extraction order wins.
-    Without a row the line says the summaries record none and shows the sheet's figure as the sheet's.
+    The character sheet is the sole authority: level is parsed only from an explicit line in
+    ``sheet_text``. Summary ``[LEVEL]`` rows are never read or fallen back to.
     """
-    best: tuple[tuple[int, int, int], Attribution] | None = None
-    for i, a in enumerate(attributions):
-        if not a.is_level or a.note.level is None:
-            continue
-        if a.scope == CHARACTER and name in a.characters:
-            weight = 1
-        elif a.scope == PARTY:
-            weight = 0
-        else:
-            continue
-        key = (a.note.first_chapter, weight, i)
-        if best is None or key > best[0]:
-            best = (key, a)
-    if best is not None:
-        a = best[1]
-        who = "Party" if a.scope == PARTY else (a.note.subject or name)
-        return Level(
-            f"Level: {a.note.level} {cite_of(a.note)}".rstrip(), a.note.level,
-            f"[{schema.LEVEL_TAG}] row for {who}, ch {a.note.first_chapter:03d} {cite_of(a.note)}".rstrip(),
-        )
     n = sheet_level(sheet_text)
-    if n is None:
-        return Level(_NO_LEVEL.format(what="gives none"), None, "no [LEVEL] row; the sheet gives none")
-    return Level(_NO_LEVEL.format(what=f"says {n}"), None, f"no [LEVEL] row; the sheet says {n}")
+    if n is not None:
+        return Level(f"Level: {n}", n, "character sheet")
+    source = "no character sheet" if not sheet_text else "character sheet gives no unambiguous level"
+    return Level(_NO_LEVEL, None, source)
 
 
 def level_line(
@@ -334,7 +314,7 @@ def level_line(
     attributions: Sequence[Attribution],
     sheet_text: str | None,
 ) -> str:
-    """:func:`level_for`'s line: ``Level: N [cite]`` or ``Level: not recorded in the summaries (sheet says N)``."""
+    """:func:`level_for`'s line: ``Level: N`` or ``Level: not recorded on character sheet``."""
     return level_for(name, results, attributions, sheet_text).line
 
 
