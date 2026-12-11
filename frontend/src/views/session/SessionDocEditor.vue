@@ -44,6 +44,8 @@ const codexModel = ref('')
 const codexReasoning = ref('')
 const claudeCodeEffort = ref('')
 const claudeCodeThinking = ref<'' | 'on' | 'off'>('')
+const agyModel = ref('')
+const agyEffort = ref('')
 
 // Drawer open/closed — always starts closed. The Config button opens it, and
 // onMounted auto-opens it on a cold start (required fields missing). Not
@@ -69,7 +71,7 @@ const pathWarnings = computed<string[]>(
 // Coerce an arbitrary backends.active value to one of the four known
 // backends — shared by the initial hydration and profile activation.
 function normalizeBackend(value: any): Backend {
-  return value === 'dgx' || value === 'openrouter' || value === 'claude-code' || value === 'codex-cli'
+  return value === 'dgx' || value === 'openrouter' || value === 'claude-code' || value === 'codex-cli' || value === 'agy'
     ? value
     : 'anthropic'
 }
@@ -121,6 +123,8 @@ function loadConfigFields() {
     const t = (backends['claude-code'] ?? backends.claude_code)?.claude_code_thinking
     claudeCodeThinking.value = t === true ? 'on' : t === false ? 'off' : ''
   }
+  agyModel.value = backends.agy?.model || ''
+  agyEffort.value = backends.agy?.agy_effort || ''
 }
 
 // ── Auto-apply: debounce-PUT changes to /api/editor/config ───────
@@ -347,6 +351,27 @@ async function persistClaudeCode() {
 watch([claudeCodeEffort, claudeCodeThinking], () => {
   if (claudeCodePersistTimer) clearTimeout(claudeCodePersistTimer)
   claudeCodePersistTimer = setTimeout(persistClaudeCode, 350)
+})
+
+let agyPersistTimer: ReturnType<typeof setTimeout> | undefined
+async function persistAgy() {
+  try {
+    await config.updateEditor({
+      backends: {
+        agy: {
+          model: agyModel.value.trim() || null,
+          agy_effort: agyEffort.value || null,
+        },
+      },
+    })
+  } catch {
+    /* non-fatal — the next subprocess still resolves the active profile */
+  }
+}
+watch([agyModel, agyEffort], () => {
+  if (!configHydrated || rehydrating) return
+  if (agyPersistTimer) clearTimeout(agyPersistTimer)
+  agyPersistTimer = setTimeout(persistAgy, 350)
 })
 
 // ── Scene state ───────────────────────────────────────────────────
@@ -584,6 +609,8 @@ function hydrateKnobsFromEditorConfig(ec: any) {
     const t = (backends['claude-code'] ?? backends.claude_code)?.claude_code_thinking
     claudeCodeThinking.value = t === true ? 'on' : t === false ? 'off' : ''
   }
+  agyModel.value = backends.agy?.model || ''
+  agyEffort.value = backends.agy?.agy_effort || ''
 }
 
 async function activateProfileByName(name: string) {
@@ -1287,7 +1314,7 @@ onMounted(async () => {
         </label>
         <label
           class="force-toggle"
-          title="Sends the whole transcript once, in a single call, instead of once per scene. Matters most on the subscription backends (Claude Code and Codex CLI), which have no prompt caching to offset re-sending the transcript for every scene — pre-selected there for that reason. Leave it off on the metered API, where caching already covers most of the cost."
+          title="Sends the whole transcript once, in a single call, instead of once per scene. Matters most on the subscription backends (Claude Code, Codex CLI, and Antigravity), which have no prompt caching to offset re-sending the transcript for every scene — pre-selected there for that reason. Leave it off on the metered API, where caching already covers most of the cost."
         >
           <input
             type="checkbox"
@@ -1473,6 +1500,8 @@ onMounted(async () => {
     v-model:codex-reasoning="codexReasoning"
     v-model:claude-code-effort="claudeCodeEffort"
     v-model:claude-code-thinking="claudeCodeThinking"
+    v-model:agy-model="agyModel"
+    v-model:agy-effort="agyEffort"
       v-model:extract-tokens="extractTokens"
       v-model:batch-tokens="batchTokens"
       v-model:narrate-tokens="narrateTokens"

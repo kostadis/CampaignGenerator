@@ -35,7 +35,11 @@ from campaignlib import (
     save_log,
 )
 from campaignlib.grounding_bundle import lexical_campaign_path
-from campaignlib.api.client import resolve_cli_model, resolve_cli_reasoning
+from campaignlib.api.client import (
+    resolve_cli_agy_effort,
+    resolve_cli_model,
+    resolve_cli_reasoning,
+)
 from campaignlib.party_config import load_party_config_arg, require_from_config
 from session_doc import roster_from_config
 from session_doc.voice import get_voice_note, load_declared_voices
@@ -838,6 +842,7 @@ def main() -> None:
     reasoning = resolve_cli_reasoning(args)
     claude_effort = resolve_cli_claude_effort(args)
     claude_thinking = resolve_cli_claude_thinking(args)
+    agy_effort = resolve_cli_agy_effort(args)
 
     # Load config (not strictly needed but matches every other CLI's UX).
     # Optional: a missing config is fine, a misplaced one is still an error.
@@ -975,6 +980,12 @@ def main() -> None:
             "claude_code_thinking": (
                 "not set" if claude_thinking is None else claude_thinking
             ),
+        })
+    if agy_effort.backend == "agy":
+        run_start.update({
+            "agy_effort": agy_effort.effective_effort or "Antigravity default",
+            "agy_effort_source": agy_effort.source,
+            "agy_effort_override": agy_effort.emit_override,
         })
     trace.emit(run_start)
 

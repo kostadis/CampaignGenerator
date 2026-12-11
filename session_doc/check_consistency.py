@@ -17,6 +17,7 @@ import tempfile
 from pathlib import Path
 
 from campaignlib import (
+    AgyCliError,
     CodexCliError,
     DEFAULT_MODEL,
     add_backend_args,
@@ -78,7 +79,8 @@ def main() -> None:
         "--model",
         default=None,
         help="Model to use (existing backends default to the CampaignGenerator "
-             "Claude model; codex-cli uses CG_CODEX_MODEL or the Codex subscription default)",
+             "Claude model; codex-cli uses CG_CODEX_MODEL or the Codex subscription default; "
+             "agy uses CG_AGY_MODEL or the Antigravity default)",
     )
     add_backend_args(parser)
     parser.add_argument(
@@ -222,11 +224,12 @@ def main() -> None:
             f"target_chars={len(document.text)} "
             "repeated_context_chars_avoided=0"
         )
-    model_display = (
-        args.model
-        if args.model is not None
-        else "Codex subscription default"
-    )
+    if args.model is not None:
+        model_display = args.model
+    elif model_intent.backend == "agy":
+        model_display = os.environ.get("CG_AGY_MODEL") or "Antigravity subscription default"
+    else:
+        model_display = os.environ.get("CG_CODEX_MODEL") or "Codex subscription default"
     print(f"Model    : {model_display}")
     print("=" * 60)
 
@@ -247,7 +250,7 @@ def main() -> None:
 
     try:
         client = client_from_args(args)
-    except CodexCliError as e:
+    except (CodexCliError, AgyCliError) as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
     max_tokens = int(os.environ.get("CG_CONSISTENCY_MAX_TOKENS", "32000"))
@@ -266,7 +269,7 @@ def main() -> None:
                 max_tokens=max_tokens,
                 silent=True, verbose=args.verbose,
             )
-        except CodexCliError as e:
+        except (CodexCliError, AgyCliError) as e:
             print(f"Error: {e}", file=sys.stderr)
             sys.exit(1)
 

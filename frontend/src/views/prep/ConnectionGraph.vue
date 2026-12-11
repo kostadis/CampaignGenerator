@@ -58,7 +58,15 @@ interface ClaudeCodeRunIdentity {
   claude_code_effort_override: boolean
   thinking: boolean
 }
-type RunIdentity = CodexRunIdentity | ClaudeCodeRunIdentity
+interface AgyRunIdentity {
+  backend: 'agy'
+  model: string
+  model_source: string
+  agy_effort: string
+  agy_effort_source: string
+  agy_effort_override: boolean
+}
+type RunIdentity = CodexRunIdentity | ClaudeCodeRunIdentity | AgyRunIdentity
 const run_identity = ref<RunIdentity | null>(null)
 const runIdentityLabel = computed(() => {
   const identity = run_identity.value
@@ -68,6 +76,11 @@ const runIdentityLabel = computed(() => {
       + `effort=${identity.claude_code_effort} `
       + `(${identity.claude_code_effort_source}) `
       + `thinking=${identity.thinking ? 'on' : 'off'}`
+  }
+  if (identity.backend === 'agy') {
+    return `Antigravity run: model=${identity.model} (${identity.model_source}); `
+      + `agy_effort=${identity.agy_effort} `
+      + `(${identity.agy_effort_source})`
   }
   return `Codex run: model=${identity.model} (${identity.model_source}); `
     + `reasoning_effort=${identity.codex_reasoning_effort} `

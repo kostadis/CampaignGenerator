@@ -134,7 +134,8 @@ def test_call_without_a_key_refuses_in_a_sentence(monkeypatch) -> None:
 
 
 def test_keyless_backends_are_never_refused(monkeypatch) -> None:
-    """The four adapters need no Anthropic credential and must not be asked."""
+    """The five adapters need no Anthropic credential and must not be asked."""
+    from campaignlib.api.agy_cli import _AgyCliClient
     from campaignlib.api.backends import (
         _ClaudeCodeClient,
         _OpenAICompatClient,
@@ -145,7 +146,7 @@ def test_keyless_backends_are_never_refused(monkeypatch) -> None:
 
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     for cls in (_ClaudeCodeClient, _OpenAICompatClient, _OpenRouterClient,
-                _CodexCliClient):
+                _CodexCliClient, _AgyCliClient):
         # __new__ without __init__: this asserts the *dispatch*, not the
         # constructors, which reach endpoints and registries.
         _require_anthropic_credential(object.__new__(cls))
@@ -153,10 +154,12 @@ def test_keyless_backends_are_never_refused(monkeypatch) -> None:
 
 def test_codex_is_not_thinking_capable() -> None:
     """Keyless classification must not accidentally forward Anthropic extras."""
+    from campaignlib.api.agy_cli import _AgyCliClient
     from campaignlib.api.client import _THINKING_EXTRA_CLIENTS
     from campaignlib.api.codex_cli import _CodexCliClient
 
     assert _CodexCliClient not in _THINKING_EXTRA_CLIENTS
+    assert _AgyCliClient not in _THINKING_EXTRA_CLIENTS
 
 
 def test_make_client_still_constructs_without_a_key(monkeypatch) -> None:

@@ -56,6 +56,7 @@ SENTINEL_MODEL = "claude-opus-5"
 def test_codex_cli_is_part_of_the_single_canonical_backend_vocabulary():
     """The type literal and runtime choices must not drift apart."""
     assert "codex-cli" in BACKENDS
+    assert "agy" in BACKENDS
     assert tuple(get_args(Backend)) == BACKENDS
 
 
@@ -77,8 +78,15 @@ def test_codex_cli_is_part_of_the_single_canonical_backend_vocabulary():
         ("dgx", "claude-opus-4-6", False),
         ("openrouter", "qwen/qwen3-next-80b", True),
         ("openrouter", "claude-opus-4-6", False),
+        # Antigravity serves bare Gemini and Antigravity-hosted Claude ids,
+        # never slash-namespaced OpenRouter/HuggingFace ids.
+        ("agy", "gemini-4-neon-high", True),
+        ("agy", "claude-opus-5-5-high", True),
+        ("agy", "qwen/qwen3-next-80b", False),
+        ("agy", "Qwen/Qwen3-Next-80B", False),
         # An omitted model is always compatible: resolution owns the default.
         ("codex-cli", None, True),
+        ("agy", None, True),
         ("anthropic", None, True),
     ],
 )

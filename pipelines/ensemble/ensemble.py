@@ -31,7 +31,8 @@ from pathlib import Path
 
 from campaignlib.api.client import (
     add_codex_reasoning_arg, add_claude_code_effort_arg, add_claude_code_thinking_arg,
-    resolve_cli_reasoning, resolve_cli_claude_effort,
+    add_agy_effort_arg,
+    resolve_cli_reasoning, resolve_cli_claude_effort, resolve_cli_agy_effort,
 )
 from campaignlib.selection import BACKENDS
 
@@ -108,6 +109,7 @@ def main() -> None:
     add_codex_reasoning_arg(parser)
     add_claude_code_effort_arg(parser)
     add_claude_code_thinking_arg(parser)
+    add_agy_effort_arg(parser)
     parser.add_argument("--skip", action="append", default=[], metavar="NAME",
                         help="Skip a named pass (can repeat).")
     parser.add_argument("--speculative", action=argparse.BooleanOptionalAction,
@@ -138,6 +140,7 @@ def main() -> None:
     args = parser.parse_args()
     try:
         resolve_cli_reasoning(args)
+        resolve_cli_agy_effort(args)
     except ValueError as exc:
         parser.error(str(exc))
     # Validate before constructing either child command.  In particular, a
@@ -177,6 +180,11 @@ def main() -> None:
         # from the inherited environment and overrides it.
         extract_cmd += ["--claude-code-thinking" if args.claude_code_thinking
                         else "--no-claude-code-thinking"]
+    if getattr(args, "agy_effort", None) is not None:
+        extract_cmd += [
+            "--agy-effort",
+            args.agy_effort,
+        ]
     if args.batch:
         extract_cmd += ["--batch"]
     for s in args.skip:

@@ -140,7 +140,7 @@ interface GroupEdit {
 
 const CHANGES = ['opened', 'advanced', 'resolved', 'reopened', 'abandoned']
 const STATUSES = ['open', 'dormant', 'resolved', 'abandoned']
-const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
+const FALLBACK_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
 
 // ── state ────────────────────────────────────────────────────────────────
 
@@ -205,6 +205,16 @@ const storedProse = computed(() => {
   const b = (config.groundingConfig?.summary_native?.prose ?? {}) as { backend?: string; model?: string }
   return { backend: b.backend || '', model: b.model || '' }
 })
+const effectiveProposeBackend = computed(() => proposeBackend.value || storedProse.value.backend || 'claude-code')
+const proposeEffortOptions = computed(() => {
+  if (effectiveProposeBackend.value === 'agy') {
+    return config.agyEfforts.length ? config.agyEfforts : FALLBACK_EFFORTS
+  }
+  return config.claudeCodeEfforts.length ? config.claudeCodeEfforts : FALLBACK_EFFORTS
+})
+const proposeSupportsEffort = computed(() =>
+  effectiveProposeBackend.value === 'claude-code' || effectiveProposeBackend.value === 'agy',
+)
 
 // ── loading (FR-023: everything re-derived from disk) ────────────────────
 
@@ -587,7 +597,11 @@ function runPropose(dump: boolean) {
   q.set('until', String(proposeUntil.value))
   if (proposeBackend.value) q.set('backend', proposeBackend.value)
   if (proposeModel.value.trim()) q.set('model', proposeModel.value.trim())
-  if (proposeEffort.value) q.set('claude_code_effort', proposeEffort.value)
+  if (proposeEffort.value) {
+    const effBackend = effectiveProposeBackend.value
+    if (effBackend === 'agy') q.set('agy_effort', proposeEffort.value)
+    else if (effBackend === 'claude-code') q.set('claude_code_effort', proposeEffort.value)
+  }
   if (proposeMaxChars.value !== '') q.set('max_input_chars', String(proposeMaxChars.value))
   if (dump) q.set('dump_only', 'true')
   proposeES = connectSSE(`/api/projections/threads/run/group-propose?${q.toString()}`, {
@@ -927,10 +941,10 @@ const addAlias = (t: Thread) => {
         <BackendModelPicker v-model:backend="proposeBackend" v-model:model="proposeModel"
           config-key="summary_native.prose" :stored-backend="storedProse.backend" :stored-model="storedProse.model"
           :show-help="false" />
-        <label><span>Effort</span>
+        <label v-if="proposeSupportsEffort"><span>Effort</span>
           <select v-model="proposeEffort" class="field-input" aria-label="Effort">
             <option value="">Default</option>
-            <option v-for="e in EFFORTS" :key="e" :value="e">{{ e }}</option>
+            <option v-for="e in proposeEffortOptions" :key="e" :value="e">{{ e }}</option>
           </select></label>
         <label><span>Max input characters per call (blank uses the default)</span>
           <input v-model.number="proposeMaxChars" type="number" min="1" class="field-input" aria-label="Max input characters" /></label>

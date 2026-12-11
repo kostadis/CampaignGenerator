@@ -126,6 +126,8 @@ export interface BackendProfile {
   // Tri-state (#365): null defers to CG_CLAUDE_CODE_THINKING, false is a
   // sticky off that beats it.
   claude_code_thinking: boolean | null
+  // 059 — Antigravity CLI (agy) effort. Null is "Antigravity default".
+  agy_effort: string | null
 }
 
 export function codexReasoningValue(profile: BackendProfile): string {
@@ -139,6 +141,10 @@ export function claudeCodeEffortValue(profile: BackendProfile): string {
 export function claudeCodeThinkingValue(profile: BackendProfile): string {
   return profile.claude_code_thinking === true ? 'on'
     : profile.claude_code_thinking === false ? 'off' : ''
+}
+
+export function agyEffortValue(profile: BackendProfile): string {
+  return profile.agy_effort || ''
 }
 
 export interface EnsemblePaths {

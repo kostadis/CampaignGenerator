@@ -101,6 +101,7 @@ class BackendProfile(ModelSelection):
             and self.codex_reasoning_effort is None
             and self.claude_code_effort is None
             and self.claude_code_thinking is None
+            and self.agy_effort is None
         )
 
 
@@ -389,6 +390,7 @@ class Backends(BaseModel):
     codex_cli: BackendProfile = Field(
         default_factory=BackendProfile, alias="codex-cli"
     )
+    agy: BackendProfile = Field(default_factory=BackendProfile)
 
     def profile_for(self, backend: Backend | None = None) -> BackendProfile:
         """Return the remembered profile for ``backend`` (or ``active``).
@@ -406,6 +408,7 @@ class Backends(BaseModel):
             "openrouter": self.openrouter,
             "claude-code": self.claude_code,
             "codex-cli": self.codex_cli,
+            "agy": self.agy,
         }
         return profiles[selected]
 

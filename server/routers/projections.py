@@ -522,6 +522,7 @@ async def run_threads_group_propose(
     model: str | None = None,
     backend: str | None = None,
     claude_code_effort: str | None = None,
+    agy_effort: str | None = None,
 ):
     """Stream ``summary_native thread-propose`` (SSE): a model groups the unattached thread notes.
 
@@ -551,6 +552,7 @@ async def run_threads_group_propose(
         request, request_model=model, request_backend=backend, service=service,
         service_name="summary_native.prose",
         request_claude_code_effort=(claude_code_effort or "").strip() or None,
+        request_agy_effort=(agy_effort or "").strip() or None,
     ))
     return _sse_response(cmd)
 

@@ -65,8 +65,10 @@ from campaignlib.constants import config_path
 from campaignlib.npc import DossierLayoutError, refuse_unmigrated_dossier_dir
 from campaignlib.party_config import PARTY_CONFIG_FILENAME
 from server.platform_config_shared import (
+    AGY_EFFORTS,
     LOCAL_CONFIG_NAME,
     PLATFORM_CONFIG_NAME,
+    AgyEffort,
     ConfigError,
     CLAUDE_CODE_EFFORTS,
     CODEX_REASONING_EFFORTS,
@@ -226,6 +228,9 @@ class ResolvedSelection:
     # to CG_CLAUDE_CODE_THINKING; False is a sticky off that beats it.
     claude_code_thinking: bool | None = None
     claude_code_thinking_origin: str = "omitted"
+    agy_effort: AgyEffort | None = None
+    agy_effort_origin: str = "omitted"
+    agy_effort_override: bool = False
 
     @property
     def compatible(self) -> bool:
@@ -247,6 +252,9 @@ class ResolvedSelection:
             "claude_code_effort_override": self.claude_code_effort_override,
             "claude_code_thinking": self.claude_code_thinking,
             "claude_code_thinking_origin": self.claude_code_thinking_origin,
+            "agy_effort": self.agy_effort,
+            "agy_effort_origin": self.agy_effort_origin,
+            "agy_effort_override": self.agy_effort_override,
             "compatible": self.compatible,
             "refusal": self.refusal,
         }
@@ -335,6 +343,7 @@ def resolve_selection(
     request_codex_reasoning_effort: str | None = None,
     request_claude_code_effort: str | None = None,
     request_claude_code_thinking: bool | None = None,
+    request_agy_effort: str | None = None,
     service: ModelSelection | Any | None = None,
     service_name: str | None = None,
     raise_on_incompatible: bool = True,
@@ -419,6 +428,14 @@ def resolve_selection(
         getattr(service, "claude_code_thinking", None)
         if service is not None else None
     )
+    plat_agy_effort = (
+        getattr(runtime, "default_agy_effort", None)
+        if runtime else None
+    )
+    svc_agy_effort = (
+        getattr(service, "agy_effort", None)
+        if service is not None else None
+    )
 
     # A service whose backend is the schema default ("anthropic") while its
     # model is unset is indistinguishable from "unset" — treat it as deferring.
@@ -450,9 +467,9 @@ def resolve_selection(
         # registry for dgx, OpenRouter's for openrouter), which is what
         # happened before 003 and is a *tool* default rather than a
         # substitution of anybody's pick.
-        if backend == "codex-cli":
+        if backend in ("codex-cli", "agy"):
             # Keep the source tier for diagnostics even though the inherited
-            # model is deliberately omitted from the Codex invocation.
+            # model is deliberately omitted from the subscription invocation.
             model, model_origin = None, "platform" if plat_model else "literal"
         else:
             model, model_origin = "", backend_origin
@@ -462,14 +479,23 @@ def resolve_selection(
         model, model_origin = literal_model, "literal"
 
     # A platform/literal model is an inherited default, not an operator's
-    # Codex choice.  Do not forward a Claude default after switching the
-    # backend, but leave explicit request/service values intact so the normal
-    # compatibility refusal remains visible to the caller.
+    # Codex or Antigravity choice.  Do not forward an inherited Claude default
+    # after switching the backend, but leave explicit request/service values
+    # intact so the normal compatibility refusal remains visible to the caller.
     if (
         backend == "codex-cli"
         and model_origin in ("platform", "literal")
         and isinstance(model, str)
         and model.lower().startswith("claude-")
+    ):
+        model = None
+    elif backend == "agy" and (
+        model_origin == "literal"
+        or (
+            model_origin == "platform"
+            and not (getattr(runtime, "default_models", None) or {}).get("agy")
+            and (model == literal_model or (isinstance(model, str) and "/" in model))
+        )
     ):
         model = None
 
@@ -607,6 +633,48 @@ def resolve_selection(
             f'this run resolves to the "{backend}" backend.'
         )
 
+    # ── Antigravity CLI effort (feature 059) ────────────────────────────
+    # Same four-tier precedence as Codex / Claude Code and strictly
+    # independent of both: stored effort on one subscription backend stays
+    # dormant while another backend is active.
+    agy_effort = None
+    agy_effort_origin = "omitted"
+    agy_effort_override = False
+    if backend == "agy":
+        if request_agy_effort is not None:
+            agy_effort = request_agy_effort
+            agy_effort_origin = "request"
+            agy_effort_override = True
+        elif svc_agy_effort is not None:
+            agy_effort = svc_agy_effort
+            agy_effort_origin = "service"
+            agy_effort_override = True
+        elif plat_agy_effort is not None:
+            agy_effort = plat_agy_effort
+            agy_effort_origin = "platform"
+            agy_effort_override = True
+        else:
+            raw_agy = os.environ.get("CG_AGY_EFFORT")
+            if raw_agy is not None and raw_agy.strip():
+                agy_effort = raw_agy.strip()
+                agy_effort_origin = "environment"
+
+        if agy_effort is not None and agy_effort not in AGY_EFFORTS:
+            accepted = ", ".join(AGY_EFFORTS)
+            source = (
+                "CG_AGY_EFFORT"
+                if agy_effort_origin == "environment"
+                else "Antigravity effort"
+            )
+            effort_refusal = (
+                f"{source} value {agy_effort!r} must be one of: {accepted}"
+            )
+    elif request_agy_effort is not None:
+        effort_refusal = (
+            "Antigravity effort applies only to the agy backend; "
+            f'this run resolves to the "{backend}" backend.'
+        )
+
     # ── Batch (feature 005-ui-batch-selection) ──────────────────────────
     # Same request -> service -> platform precedence as backend, above, but
     # resolved independently of it: the pairing rule is a model/backend-only
@@ -666,6 +734,9 @@ def resolve_selection(
         claude_code_effort_override=claude_code_effort_override,
         claude_code_thinking=claude_code_thinking,
         claude_code_thinking_origin=claude_code_thinking_origin,
+        agy_effort=agy_effort,
+        agy_effort_origin=agy_effort_origin,
+        agy_effort_override=agy_effort_override,
     )
     if refusal and raise_on_incompatible:
         raise IncompatibleSelection(resolved, service_name)
@@ -732,6 +803,11 @@ def selection_cli_args(resolved: ResolvedSelection) -> list[str]:
             "--claude-code-thinking" if resolved.claude_code_thinking
             else "--no-claude-code-thinking"
         )
+    if resolved.agy_effort is not None and resolved.agy_effort_override:
+        args += [
+            "--agy-effort",
+            resolved.agy_effort,
+        ]
     return args
 
 

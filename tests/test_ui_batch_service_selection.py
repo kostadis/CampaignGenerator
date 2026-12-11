@@ -52,7 +52,7 @@ RUN_ROUTE = {
 EMPTY_SELECTION = {
     "backend": None, "model": None, "batch": None,
     "claude_code_effort": None, "claude_code_thinking": None,
-    "codex_reasoning_effort": None,
+    "codex_reasoning_effort": None, "agy_effort": None,
 }
 
 @pytest.fixture

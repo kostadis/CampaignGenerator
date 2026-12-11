@@ -1032,6 +1032,8 @@ class TestNoRouteBuildsFromIncompatibleBatchSelection:
             # both True and False are forwarded explicitly, so there is
             # nothing for a separate override flag to distinguish.
             "claude_code_thinking", "claude_code_thinking_origin",
+            # 059 — the Antigravity CLI (agy) twin of the effort keys above.
+            "agy_effort", "agy_effort_origin", "agy_effort_override",
             "compatible", "refusal",
         }
 

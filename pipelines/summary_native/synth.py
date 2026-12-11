@@ -1063,6 +1063,12 @@ def run_state_synth(
     if arc_jobs:
         atomic_write_text(run_dir / f"{doc}.arc.system.md", arc_jobs[0]["system"])
     backend = resolve_cli_model(args, legacy_default=None).backend
+    from campaignlib.api.client import resolve_cli_agy_effort
+    try:
+        agy_intent = resolve_cli_agy_effort(args)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     record = {
         "step": "synth",
         "doc": doc,
@@ -1070,7 +1076,11 @@ def run_state_synth(
         "range": {"since": since, "until": until},
         "backend": backend,
         "model": args.model,
-        "effort": getattr(args, "claude_code_effort", None),
+        "effort": (
+            getattr(args, "codex_reasoning_effort", None) if backend == "codex-cli"
+            else agy_intent.effective_effort if backend == "agy"
+            else getattr(args, "claude_code_effort", None)
+        ),
         "max_tokens": args.max_tokens,
         "inputs": {
             "corpus_manifest_sha256": corpus.sha256_file(range_dir / "manifest.json"),

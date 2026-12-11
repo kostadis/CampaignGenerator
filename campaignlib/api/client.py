@@ -10,9 +10,12 @@ from .backends import (
     _claude_code_always_thinking, _claude_code_thinking,
     claude_code_effort_conflict,
 )
+from .agy_cli import _AgyCliClient
 from .codex_cli import _CodexCliClient
 from ..wiring import wiring_get
 from ..selection import (
+    AGY_EFFORTS,
+    AgyEffort,
     BACKENDS,
     CLAUDE_CODE_EFFORTS,
     CODEX_REASONING_EFFORTS,
@@ -26,7 +29,7 @@ from ..selection import (
 # MAX_THINKING_TOKENS for the `claude -p` subprocess). The real Anthropic SDK
 # would reject it, so it is only forwarded to these.
 _THINKING_EXTRA_CLIENTS = (_OpenAICompatClient, _OpenRouterClient, _ClaudeCodeClient)
-_KEYLESS_CLIENTS = (*_THINKING_EXTRA_CLIENTS, _CodexCliClient)
+_KEYLESS_CLIENTS = (*_THINKING_EXTRA_CLIENTS, _CodexCliClient, _AgyCliClient)
 
 
 @dataclass(frozen=True)
@@ -74,6 +77,18 @@ class ClaudeCodeEffortIntent:
     requested_effort: ClaudeCodeEffort | None
     environment_effort: ClaudeCodeEffort | None
     effective_effort: ClaudeCodeEffort | None
+    source: str
+    emit_override: bool
+
+
+@dataclass(frozen=True)
+class AgyEffortIntent:
+    """Resolved Antigravity CLI (``agy``) effort with truthful provenance."""
+
+    backend: str
+    requested_effort: AgyEffort | None
+    environment_effort: AgyEffort | None
+    effective_effort: AgyEffort | None
     source: str
     emit_override: bool
 
@@ -251,6 +266,78 @@ def resolve_cli_claude_thinking(args) -> bool | None:
     return bool(requested)
 
 
+def _valid_agy_effort(value, *, source: str) -> AgyEffort:
+    accepted = ", ".join(AGY_EFFORTS)
+    if not isinstance(value, str) or not value or value.strip() != value:
+        raise ValueError(f"{source} must be one of: {accepted}")
+    if value not in AGY_EFFORTS:
+        raise ValueError(f"{source} value {value!r} must be one of: {accepted}")
+    return value
+
+
+def resolve_cli_agy_effort(args) -> AgyEffortIntent:
+    """Resolve explicit option, environment fallback, or Antigravity omission.
+
+    Precedence: explicit --agy-effort (or UI selection forwarded as one) >
+    CG_AGY_EFFORT > omission. Mirrors resolve_cli_reasoning's ambient preview
+    guard and cross-backend refusal asymmetry.
+    """
+    backend = _effective_backend(args)
+    requested = getattr(args, "agy_effort", None)
+    origin = getattr(args, "agy_effort_origin", None)
+    override = getattr(args, "agy_effort_override", None)
+    if override is False and origin in {"environment", "omitted"}:
+        requested = None
+
+    if requested is not None:
+        effort = _valid_agy_effort(requested, source="--agy-effort")
+        if backend != "agy":
+            raise ValueError(
+                "--agy-effort applies only to --backend agy; "
+                f"effective backend is {backend!r}"
+            )
+        return AgyEffortIntent(
+            backend=backend,
+            requested_effort=effort,
+            environment_effort=None,
+            effective_effort=effort,
+            source="explicit",
+            emit_override=True,
+        )
+
+    if backend != "agy":
+        return AgyEffortIntent(
+            backend=backend,
+            requested_effort=None,
+            environment_effort=None,
+            effective_effort=None,
+            source="omitted",
+            emit_override=False,
+        )
+
+    raw_environment = os.environ.get("CG_AGY_EFFORT")
+    if raw_environment is None or not raw_environment.strip():
+        return AgyEffortIntent(
+            backend=backend,
+            requested_effort=None,
+            environment_effort=None,
+            effective_effort=None,
+            source="omitted",
+            emit_override=False,
+        )
+    environment = _valid_agy_effort(
+        raw_environment.strip(), source="CG_AGY_EFFORT"
+    )
+    return AgyEffortIntent(
+        backend=backend,
+        requested_effort=None,
+        environment_effort=environment,
+        effective_effort=environment,
+        source="environment",
+        emit_override=True,
+    )
+
+
 def resolve_cli_model(args, *, legacy_default: str | None) -> CLIModelIntent:
     """Resolve a CLI's model without losing omission versus explicit intent.
 
@@ -277,9 +364,14 @@ def resolve_cli_model(args, *, legacy_default: str | None) -> CLIModelIntent:
             f"model {requested!r} is incompatible with backend 'codex-cli': "
             "Claude model ids cannot be used with the Codex subscription"
         )
+    if explicit and backend == "agy" and not compatible(requested, backend):
+        raise ValueError(
+            f"model {requested!r} is incompatible with backend 'agy': "
+            "vendor-namespaced model ids cannot be used with Antigravity CLI"
+        )
 
     effective = requested if explicit else (
-        None if backend == "codex-cli" else legacy_default
+        None if backend in ("codex-cli", "agy") else legacy_default
     )
     return CLIModelIntent(
         backend=backend,
@@ -317,8 +409,8 @@ def _require_anthropic_credential(client) -> None:
     raise SystemExit(
         "ANTHROPIC_API_KEY is not set, and this call goes to the metered "
         "Anthropic API. Export it, or choose a backend that needs no key: "
-        "--backend claude-code or --backend codex-cli (bills your subscription), "
-        "or --backend dgx (local endpoint)."
+        "--backend claude-code, --backend codex-cli, or --backend agy "
+        "(bills your subscription), or --backend dgx (local endpoint)."
     )
 
 
@@ -347,7 +439,9 @@ def make_client(endpoint: str | None = None, model_override: str | None = None,
                 reasoning_effort_source: str | None = None,
                 claude_code_effort: ClaudeCodeEffort | None = None,
                 claude_code_effort_source: str | None = None,
-                claude_code_thinking: bool | None = None):
+                claude_code_thinking: bool | None = None,
+                agy_effort: AgyEffort | None = None,
+                agy_effort_source: str | None = None):
     """Return an LLM client.
 
     Default: an Anthropic client (existing behaviour).
@@ -375,6 +469,12 @@ def make_client(endpoint: str | None = None, model_override: str | None = None,
     at the DGX in the first place.
     """
     backend = backend or os.environ.get("CG_BACKEND")
+    if backend == "agy":
+        return _AgyCliClient(
+            model_override=model_override,
+            agy_effort=agy_effort,
+            agy_effort_source=agy_effort_source,
+        )
     if backend == "codex-cli":
         return _CodexCliClient(
             model_override=model_override,
@@ -485,6 +585,20 @@ def add_claude_code_thinking_arg(parser) -> None:
     )
 
 
+def add_agy_effort_arg(parser) -> None:
+    """Register the one Antigravity CLI effort spelling used by every CLI surface."""
+    parser.add_argument(
+        "--agy-effort",
+        choices=AGY_EFFORTS,
+        default=None,
+        help=(
+            "Antigravity CLI (agy) reasoning effort. Applies only to --backend agy; "
+            "CG_AGY_EFFORT is the fallback. Omit to send no CampaignGenerator "
+            "override (Antigravity default)."
+        ),
+    )
+
+
 def add_backend_args(parser, default_backend: str | None = "anthropic") -> None:
     """Register the uniform --backend/--endpoint selection on a CLI.
 
@@ -510,7 +624,7 @@ def add_backend_args(parser, default_backend: str | None = "anthropic") -> None:
     parser.add_argument(
         "--backend", choices=BACKENDS,
         default=default_backend,
-        help=f"LLM backend ({_default_note}). 'dgx'/'openrouter'/'claude-code'/'codex-cli' route "
+        help=f"LLM backend ({_default_note}). 'dgx'/'openrouter'/'claude-code'/'codex-cli'/'agy' route "
              "through the campaignlib seam; with no flag, behaviour is unchanged.")
     parser.add_argument(
         "--endpoint", default=None, metavar="URL",
@@ -524,6 +638,7 @@ def add_backend_args(parser, default_backend: str | None = "anthropic") -> None:
     add_codex_reasoning_arg(parser)
     add_claude_code_effort_arg(parser)
     add_claude_code_thinking_arg(parser)
+    add_agy_effort_arg(parser)
 
 
 def client_from_args(args, *, endpoint: str | None = None):
@@ -549,6 +664,7 @@ def client_from_args(args, *, endpoint: str | None = None):
     reasoning = resolve_cli_reasoning(args)
     claude_effort = resolve_cli_claude_effort(args)
     claude_thinking = resolve_cli_claude_thinking(args)
+    agy_effort = resolve_cli_agy_effort(args)
     if claude_effort.effective_effort is not None:
         # Fail fast at the edge when the conflict is ALREADY determined: the
         # model and the environment thinking opt-in are both known here. The
@@ -573,9 +689,10 @@ def client_from_args(args, *, endpoint: str | None = None):
                 "--batch requires the Claude API backend (--backend anthropic); "
                 f"backend '{resolved_backend}' has no batch support"
             )
+    eff_backend = _effective_backend(args)
     backend = None if getattr(args, "backend", "anthropic") == "anthropic" else args.backend
-    model_override = getattr(args, "model", None) if backend in (
-        "dgx", "openrouter", "claude-code", "codex-cli"
+    model_override = getattr(args, "model", None) if eff_backend in (
+        "dgx", "openrouter", "claude-code", "codex-cli", "agy"
     ) else None
     resolved_endpoint = endpoint if endpoint is not None else getattr(args, "endpoint", None)
     client_kwargs = {
@@ -594,8 +711,13 @@ def client_from_args(args, *, endpoint: str | None = None):
             claude_code_effort=claude_effort.effective_effort,
             claude_code_effort_source=claude_effort.source,
         )
-    if backend == "claude-code" and claude_thinking is not None:
+    if eff_backend == "claude-code" and claude_thinking is not None:
         client_kwargs.update(claude_code_thinking=claude_thinking)
+    if agy_effort.backend == "agy" and agy_effort.effective_effort is not None:
+        client_kwargs.update(
+            agy_effort=agy_effort.effective_effort,
+            agy_effort_source=agy_effort.source,
+        )
     return make_client(**client_kwargs)
 
 

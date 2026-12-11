@@ -46,7 +46,7 @@ const selectorDisabled = computed(() => !config.loaded || switchingBackend.value
 async function setBackend(b: Backend) {
   if (currentBackend.value === b) return
   modelMemory.value[currentBackend.value] = config.model
-  if (b === 'codex-cli' && modelMemory.value[b] === undefined) modelMemory.value[b] = ''
+  if ((b === 'codex-cli' || b === 'agy') && modelMemory.value[b] === undefined) modelMemory.value[b] = ''
   const nextModel = modelMemory.value[b] ?? (b === 'anthropic' || b === 'claude-code' ? config.defaultModel : '')
   const update: Record<string, unknown> = {
     default_backend: b,
@@ -87,6 +87,7 @@ const suggestedModels = computed(() =>
 const modelPlaceholder = computed(() => {
   switch (currentBackend.value) {
     case 'codex-cli': return 'optional — Codex default'
+    case 'agy': return 'optional — Antigravity default'
     case 'dgx': return 'e.g. Qwen3-Next-80B'
     case 'openrouter': return 'e.g. qwen/qwen3-next-80b'
     // anthropic and claude-code. Naming one id as an example, not as a limit.
@@ -167,6 +168,11 @@ async function setClaudeCodeEffort(value: string) {
   // guessed level would silently take that decision away from them.
   config.claudeCodeEffort = value as typeof config.claudeCodeEffort
   await config.updateRuntime({ default_claude_code_effort: value || null })
+}
+
+async function setAgyEffort(value: string) {
+  config.agyEffort = value as typeof config.agyEffort
+  await config.updateRuntime({ default_agy_effort: value || null })
 }
 
 // Batch selector (app-wide, 005-ui-batch-selection). Platform tier, same
@@ -430,6 +436,13 @@ function navigate(path: string) {
           >Codex</button>
           <button
             class="backend-btn"
+            :class="{ active: currentBackend === 'agy' }"
+            title="Antigravity CLI (agy) — uses the saved Antigravity login, no metered API key"
+            :disabled="selectorDisabled"
+            @click="setBackend('agy')"
+          >Agy</button>
+          <button
+            class="backend-btn"
             :class="{ active: currentBackend === 'dgx' }"
             title="Local DGX / vLLM endpoint"
             :disabled="selectorDisabled"
@@ -512,6 +525,23 @@ function navigate(path: string) {
         </select>
         <div class="batch-help">
           {{ config.codexReasoningCompatibilityError || 'Higher effort can take longer; model support varies. gpt-5.6-sol supports max.' }}
+        </div>
+      </div>
+      <div v-if="currentBackend === 'agy'" class="codex-reasoning-selector">
+        <label class="model-label">EFFORT</label>
+        <select
+          :value="config.agyEffort"
+          class="model-select"
+          :disabled="!config.agyEfforts.length"
+          @change="setAgyEffort(($event.target as HTMLSelectElement).value)"
+        >
+          <option value="">Antigravity default</option>
+          <option v-for="effort in config.agyEfforts" :key="effort" :value="effort">
+            {{ effort }}
+          </option>
+        </select>
+        <div class="batch-help">
+          {{ config.agyCompatibilityError || 'Higher effort can take longer; forwarded as --effort on agy.' }}
         </div>
       </div>
 

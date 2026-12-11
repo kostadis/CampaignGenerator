@@ -67,7 +67,8 @@ from pathlib import Path
 
 from campaignlib.api.client import (
     add_codex_reasoning_arg, add_claude_code_effort_arg, add_claude_code_thinking_arg,
-    resolve_cli_reasoning, resolve_cli_claude_effort,
+    add_agy_effort_arg,
+    resolve_cli_reasoning, resolve_cli_claude_effort, resolve_cli_agy_effort,
 )
 from campaignlib.selection import BACKENDS
 
@@ -77,7 +78,8 @@ def build_extract_cmd(input_path: Path, pass_spec: dict, output_path: Path,
                       chunk_parallel: int = 1,
                       codex_reasoning_effort: str | None = None,
                       claude_code_effort: str | None = None,
-                      claude_code_thinking: bool | None = None) -> list[str]:
+                      claude_code_thinking: bool | None = None,
+                      agy_effort: str | None = None) -> list[str]:
     """Build the extract_facts.py command line for one unit. Pure function —
     all the subprocess/bookkeeping mutation lives in run_unit."""
     cmd = [
@@ -102,6 +104,8 @@ def build_extract_cmd(input_path: Path, pass_spec: dict, output_path: Path,
     if claude_code_thinking is not None:
         cmd += ["--claude-code-thinking" if claude_code_thinking
                 else "--no-claude-code-thinking"]
+    if agy_effort is not None:
+        cmd += ["--agy-effort", agy_effort]
     if pass_spec.get("annotate_pov"):
         cmd += ["--annotate-pov"]
     if pass_spec.get("structural"):
@@ -125,6 +129,7 @@ def run_unit(
     codex_reasoning_effort: str | None = None,
     claude_code_effort: str | None = None,
     claude_code_thinking: bool | None = None,
+    agy_effort: str | None = None,
 ) -> tuple[str, list[dict] | None, str | None, bool]:
     """Run ONE (lens, sample) unit on `endpoint`.
 
@@ -172,6 +177,7 @@ def run_unit(
         codex_reasoning_effort,
         claude_code_effort,
         claude_code_thinking,
+        agy_effort,
     )
 
     where = endpoint or "default endpoint"
@@ -318,6 +324,7 @@ def main() -> None:
     add_codex_reasoning_arg(parser)
     add_claude_code_effort_arg(parser)
     add_claude_code_thinking_arg(parser)
+    add_agy_effort_arg(parser)
     parser.add_argument("--chunk-parallel", type=int, default=4, metavar="N",
                         help="In-flight chunk requests per endpoint, forwarded "
                              "to each extract_facts.py as --parallel (default "
@@ -365,6 +372,7 @@ def main() -> None:
     args = parser.parse_args()
     try:
         resolve_cli_reasoning(args)
+        resolve_cli_agy_effort(args)
     except ValueError as exc:
         parser.error(str(exc))
 
@@ -594,7 +602,8 @@ def main() -> None:
                 timeout=unit_timeout, chunk_parallel=args.chunk_parallel,
                 codex_reasoning_effort=args.codex_reasoning_effort,
                 claude_code_effort=args.claude_code_effort,
-                claude_code_thinking=args.claude_code_thinking)
+                claude_code_thinking=args.claude_code_thinking,
+                agy_effort=getattr(args, "agy_effort", None))
             except Exception as e:  # a worker must never die silently
                 facts, err, timed_out = None, repr(e), False
 

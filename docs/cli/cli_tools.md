@@ -10,7 +10,7 @@ Anthropic Message Batches API at 50% token cost. The command **blocks and
 polls** until the batch completes (progress on stderr; the batch id is
 printed at submission so an orphaned batch can be cancelled by hand).
 Anthropic backend only — combining `--batch` with `--backend dgx/openrouter/
-claude-code/codex-cli` (or `CG_BACKEND`) fails fast before any work. Ctrl-C/SIGTERM
+claude-code/codex-cli/agy` (or `CG_BACKEND`) fails fast before any work. Ctrl-C/SIGTERM
 during the wait cancels the remote batch. Any failed item exits non-zero;
 succeeded items' files stay on disk, so a re-run submits only what's missing.
 
@@ -126,17 +126,64 @@ The Codex adapter supports the direct text shapes used across this command
 family and a separate brokered structured-turn shape for the ensemble polish
 loop. The consistency-auditor and `consistency-check`/`staged-consistency`
 Codex skills remain supported. `--batch` is the Anthropic Message Batches API
-and is always refused with `codex-cli`.
+and is always refused with `codex-cli` and `agy`.
 
-## Canonical command family (31)
+## Shared backend: `agy` (Antigravity CLI) across the CLI family
 
-The shared backend vocabulary covers these 31 production commands: 27 shared-
-registrar entries, the plural-endpoint `facts_to_state` command, and three
-hand-written forwarding dispatchers (`ensemble`, `ensemble_batch`, and
-`ensemble_extract`). `sd_agent` is also a runtime dispatcher even though it uses
-the shared registrar. Every dispatcher forwards the same resolved backend and
-model intent to its children. All commands preserve their existing inputs,
-artifacts, resume/skip behavior, and human checkpoints.
+Every model-bearing CLI and forwarding dispatcher accepts `--backend agy` to
+execute through the locally installed Antigravity CLI (`agy`) using the saved
+Antigravity login — no metered API key is required.
+
+- **Executable discovery**: `CG_AGY_BIN` (strict, no fallback) → `agy` on
+  `PATH` → `~/.local/bin/agy` if executable.
+- **Isolation & billing safety**: Each turn launches a single headless `agy`
+  subprocess piped via `stdin` (`--output-format json`, `--disable-slash-commands`,
+  `--sandbox`) from a fresh ephemeral temporary directory (`cg_agy_*`) with a
+  session-only deny-all `--settings` file blocking `command(*)`, `write_file(*)`,
+  `read_file(*)`, `read_url(*)`, `execute_url(*)`, and `mcp(*)`. Metered provider
+  keys (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `CODEX_API_KEY`,
+  `OPENROUTER_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`) are stripped from
+  the child environment, and `(system, user)` prompts are framed with a per-call
+  random boundary nonce. The temporary directory is always removed on return,
+  error, or timeout.
+- **Models**: Precedence is explicit `--model` > `CG_AGY_MODEL` > omitted
+  (Antigravity login default). Both bare Gemini IDs (`gemini-4-neon-high`, etc.)
+  and Antigravity-hosted bare Claude IDs (`claude-opus-5-5-high`, etc.) are
+  accepted; slash-namespaced OpenRouter/HuggingFace IDs fail fast before child
+  launch. Inherited legacy Anthropic defaults are omitted when `--model` is not
+  supplied.
+- **Effort**: `--agy-effort` accepts `low`, `medium`, `high`, `xhigh`, and
+  `max`, with precedence explicit `--agy-effort` > `CG_AGY_EFFORT` > omitted
+  (Antigravity default). Supplying `--agy-effort` with a non-`agy` backend fails
+  before model work.
+- **Timeout & telemetry**: `CG_AGY_TIMEOUT` sets a positive finite deadline in
+  seconds (default `1800`, forwarded as `--print-timeout <Ns>`). Each turn
+  prints an `Antigravity run:` identity banner recording model, effort,
+  provenance, and `max_tokens` disposition (`ignored` when requested, because
+  `agy` print mode exposes no output-token ceiling).
+- **Brokered polish**: `pipelines/ensemble/polish.py --backend agy` runs the
+  same application-brokered edit loop as `codex-cli`, enforcing the
+  `BrokeredTurnResult` JSON schema via `--json-schema` while the parent process
+  exclusively validates and applies `WorkingDoc` edits.
+- **UI parity**: The global sidebar, `SelectionPanel`, `BackendModelPicker`,
+  Session Doc Editor drawer (`KnobDrawer`), Ensemble setup, NPC Dossiers, and
+  Summary-native / Threads prose controls expose `agy` (with `agy_effort`
+  wherever effort selectors are shown), and Connection Graph inherits the
+  platform `agy` selection while displaying the `Antigravity run:` identity
+  banner. All controls persist independently (`default_agy_effort` in
+  `platform.yaml`, `agy_effort` in service configs, and `agy_efforts` published
+  by `GET /api/config/models`).
+
+## Canonical command family (32)
+
+The shared backend vocabulary covers these 32 production commands: 28 shared-
+registrar entries (including the CLI-only `npc_agent`), the plural-endpoint
+`facts_to_state` command, and three hand-written forwarding dispatchers
+(`ensemble`, `ensemble_batch`, and `ensemble_extract`). `sd_agent` is also a
+runtime dispatcher even though it uses the shared registrar. Every dispatcher
+forwards the same resolved backend and model intent to its children. All
+commands preserve their existing inputs, artifacts, resume/skip behavior, and
+human checkpoints.
 
 | Family | Commands |
 |---|---|

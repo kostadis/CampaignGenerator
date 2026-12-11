@@ -270,13 +270,23 @@ def run_thread_propose(
         atomic_write_text(tdir / f"propose.{i:02d}.user.md", user)
 
     backend = resolve_cli_model(args, legacy_default=None).backend
+    from campaignlib.api.client import resolve_cli_agy_effort
+    try:
+        agy_intent = resolve_cli_agy_effort(args)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     record = {
         "step": "thread-propose",
         "run_id": run_dir.name,
         "range": {"since": since, "until": until},
         "backend": backend,
         "model": args.model,
-        "effort": getattr(args, "claude_code_effort", None),
+        "effort": (
+            getattr(args, "codex_reasoning_effort", None) if backend == "codex-cli"
+            else agy_intent.effective_effort if backend == "agy"
+            else getattr(args, "claude_code_effort", None)
+        ),
         "max_tokens": args.max_tokens,
         "max_input_chars": max_input_chars,
         "dump_only": bool(args.dump_only),

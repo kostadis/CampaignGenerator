@@ -5,13 +5,14 @@ import { apiFetch, apiPut, apiPost, apiDelete } from '../api/client'
 // The server returns this same tuple from GET /api/config/models. Keep the
 // fallback here only for a first-launch/older-server response; selectors use
 // the hydrated `backends` value rather than inventing provider-specific paths.
-export const BACKENDS = ['anthropic', 'dgx', 'openrouter', 'claude-code', 'codex-cli'] as const
+export const BACKENDS = ['anthropic', 'dgx', 'openrouter', 'claude-code', 'codex-cli', 'agy'] as const
 export type Backend = typeof BACKENDS[number]
 export type CodexReasoningEffort = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 // Five values, not six: `claude --effort` has no 'minimal'. The two
 // subscription backends deliberately do NOT share one vocabulary — see
 // specs/021-claude-code-effort/research.md R1.
 export type ClaudeCodeEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+export type AgyEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 
 type BackendModelMemory = Partial<Record<Backend, string>>
 
@@ -40,6 +41,10 @@ function resolveHydratedModel(
   // case so every run can use the saved Codex login default.
   if (backend === 'codex-cli' &&
     (typeof runtimeModel !== 'string' || runtimeModel.trim() === '' || runtimeModel.toLowerCase().startsWith('claude-'))) {
+    return ''
+  }
+  if (backend === 'agy' &&
+    (typeof runtimeModel !== 'string' || runtimeModel.trim() === '' || runtimeModel === fallback || runtimeModel.includes('/'))) {
     return ''
   }
   return runtimeModel ?? fallback
@@ -118,6 +123,9 @@ export const useConfigStore = defineStore('config', () => {
   // '' = defer to CG_CLAUDE_CODE_THINKING, 'on'/'off' = an explicit choice.
   // A boolean ref could not express "defer" separately from "off".
   const claudeCodeThinking = ref<'' | 'on' | 'off'>('')
+  const agyEfforts = ref<AgyEffort[]>([])
+  const agyCompatibilityError = ref('')
+  const agyEffort = ref<AgyEffort | ''>('')
   // The app-wide backend. Feature 003 moved it out of the Session Doc
   // Editor's backends.active (session_doc.yaml) and up to the platform tier
   // beside default_model, so the sidebar's two controls are owned by the same
@@ -181,6 +189,16 @@ export const useConfigStore = defineStore('config', () => {
         claudeCodeCompatibilityError.value =
           'This server does not publish Claude Code effort choices. Update the server to change this setting.'
       }
+      if (Array.isArray(modelsData.agy_efforts)) {
+        agyEfforts.value = modelsData.agy_efforts.filter(
+          (value: unknown): value is AgyEffort => typeof value === 'string',
+        )
+        agyCompatibilityError.value = ''
+      } else {
+        agyEfforts.value = []
+        agyCompatibilityError.value =
+          'This server does not publish Antigravity effort choices. Update the server to change this setting.'
+      }
       const configuredBackends = Array.isArray(modelsData.backends)
         ? modelsData.backends.filter((value: unknown): value is Backend =>
           typeof value === 'string' && (BACKENDS as readonly string[]).includes(value),
@@ -198,6 +216,7 @@ export const useConfigStore = defineStore('config', () => {
       claudeCodeThinking.value = runtime.default_claude_code_thinking === true
         ? 'on'
         : runtime.default_claude_code_thinking === false ? 'off' : ''
+      agyEffort.value = runtime.default_agy_effort || ''
       model.value = resolveHydratedModel(runtime, backend.value, defaultModels.value, modelsData.default)
       batch.value = cfg.resolved?.runtime?.default_batch === true
       cwd.value = status.cwd
@@ -224,6 +243,7 @@ export const useConfigStore = defineStore('config', () => {
     claudeCodeThinking.value = runtime.default_claude_code_thinking === true
       ? 'on'
       : runtime.default_claude_code_thinking === false ? 'off' : ''
+    agyEffort.value = runtime.default_agy_effort || ''
     model.value = resolveHydratedModel(runtime, backend.value, defaultModels.value, defaultModel.value)
     if (resolved.value.runtime?.default_batch !== undefined) {
       batch.value = resolved.value.runtime.default_batch === true
@@ -351,6 +371,9 @@ export const useConfigStore = defineStore('config', () => {
     claudeCodeCompatibilityError,
     claudeCodeEffort,
     claudeCodeThinking,
+    agyEfforts,
+    agyCompatibilityError,
+    agyEffort,
     model,
     cwd,
     loaded,

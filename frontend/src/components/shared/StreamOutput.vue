@@ -17,6 +17,9 @@ const codexRunIdentity = computed(() =>
 const claudeCodeRunIdentity = computed(() =>
   props.text.split(/\r?\n/).find(line => line.startsWith('claude-code run:')) || '',
 )
+const agyRunIdentity = computed(() =>
+  props.text.split(/\r?\n/).find(line => line.startsWith('Antigravity run:')) || '',
+)
 
 watch(() => props.text, async () => {
   await nextTick()
@@ -30,6 +33,7 @@ watch(() => props.text, async () => {
   <div class="stream-shell">
     <div v-if="codexRunIdentity" class="run-identity">{{ codexRunIdentity }}</div>
     <div v-if="claudeCodeRunIdentity" class="run-identity">{{ claudeCodeRunIdentity }}</div>
+    <div v-if="agyRunIdentity" class="run-identity">{{ agyRunIdentity }}</div>
     <pre ref="el" class="stream-output" :style="{ color: color || 'var(--green)' }">{{ text }}</pre>
   </div>
 </template>

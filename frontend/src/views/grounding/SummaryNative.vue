@@ -105,7 +105,17 @@ const auditResumeId = ref('')
 const proseModel = ref('')
 const proseBackend = ref('')
 const proseEffort = ref('')
-const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
+const FALLBACK_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
+const effectiveProseBackend = computed(() => proseBackend.value || storedProse.value.backend || 'claude-code')
+const proseEffortOptions = computed(() => {
+  if (effectiveProseBackend.value === 'agy') {
+    return config.agyEfforts.length ? config.agyEfforts : FALLBACK_EFFORTS
+  }
+  return config.claudeCodeEfforts.length ? config.claudeCodeEfforts : FALLBACK_EFFORTS
+})
+const proseSupportsEffort = computed(() =>
+  effectiveProseBackend.value === 'claude-code' || effectiveProseBackend.value === 'agy',
+)
 
 // Planning-note previews return the authority CLI's JSON envelope.
 interface AuthorityEnvelope<T = Record<string, unknown>> {
@@ -369,7 +379,11 @@ const synthParams = computed(() => ({
   force: forceSynth.value,
   backend: proseBackend.value || undefined,
   model: proseModel.value.trim() || undefined,
-  claude_code_effort: proseEffort.value || undefined,
+  ...(effectiveProseBackend.value === 'agy'
+    ? { agy_effort: proseEffort.value || undefined }
+    : effectiveProseBackend.value === 'claude-code'
+      ? { claude_code_effort: proseEffort.value || undefined }
+      : {}),
 }))
 
 // ── Report and drafts ───────────────────────────────────────────────────────
@@ -908,13 +922,13 @@ onMounted(async () => {
         <div class="num-grid">
           <BackendModelPicker v-model:backend="proseBackend" v-model:model="proseModel" model-label="Prose model"
             config-key="summary_native.prose" :stored-backend="storedProse.backend" :stored-model="storedProse.model" />
-          <div class="field">
-            <label class="field-label">Effort (claude-code)</label>
+          <div v-if="proseSupportsEffort" class="field">
+            <label class="field-label">Effort ({{ effectiveProseBackend }})</label>
             <select class="field-input narrow" v-model="proseEffort" aria-label="Prose effort">
               <option value="">stored default</option>
-              <option v-for="e in EFFORTS" :key="e" :value="e">{{ e }}</option>
+              <option v-for="e in proseEffortOptions" :key="e" :value="e">{{ e }}</option>
             </select>
-            <span class="field-help">Applies only when the prose backend is claude-code.</span>
+            <span class="field-help">Applies when the prose backend is claude-code or agy.</span>
           </div>
         </div>
         <label class="checkbox-label">

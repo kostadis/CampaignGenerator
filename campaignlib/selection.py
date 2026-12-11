@@ -20,7 +20,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict
 
-Backend = Literal["anthropic", "dgx", "openrouter", "claude-code", "codex-cli"]
+Backend = Literal["anthropic", "dgx", "openrouter", "claude-code", "codex-cli", "agy"]
 CodexReasoningEffort = Literal[
     "minimal", "low", "medium", "high", "xhigh", "max"
 ]
@@ -30,9 +30,13 @@ CodexReasoningEffort = Literal[
 # call, which is the dialect Principle XII forbids — see
 # specs/021-claude-code-effort/research.md R1.
 ClaudeCodeEffort = Literal["low", "medium", "high", "xhigh", "max"]
+# Antigravity CLI (`agy --effort`) accepts the same five levels as Claude Code,
+# kept as an independent provider-scoped field on ModelSelection so stored
+# preferences never overwrite or leak across backends (spec 059-agy-backend).
+AgyEffort = Literal["low", "medium", "high", "xhigh", "max"]
 
 BACKENDS: tuple[str, ...] = (
-    "anthropic", "dgx", "openrouter", "claude-code", "codex-cli"
+    "anthropic", "dgx", "openrouter", "claude-code", "codex-cli", "agy"
 )
 CODEX_REASONING_EFFORTS: tuple[CodexReasoningEffort, ...] = (
     "minimal",
@@ -43,6 +47,13 @@ CODEX_REASONING_EFFORTS: tuple[CodexReasoningEffort, ...] = (
     "max",
 )
 CLAUDE_CODE_EFFORTS: tuple[ClaudeCodeEffort, ...] = (
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+)
+AGY_EFFORTS: tuple[AgyEffort, ...] = (
     "low",
     "medium",
     "high",
@@ -138,6 +149,7 @@ class ModelSelection(BaseModel):
     codex_reasoning_effort: CodexReasoningEffort | None = None
     claude_code_effort: ClaudeCodeEffort | None = None
     claude_code_thinking: bool | None = None
+    agy_effort: AgyEffort | None = None
 
     def is_empty(self) -> bool:
         """True when this selection defers entirely to the tier above.
@@ -159,6 +171,7 @@ class ModelSelection(BaseModel):
             and self.codex_reasoning_effort is None
             and self.claude_code_effort is None
             and self.claude_code_thinking is None
+            and self.agy_effort is None
         )
 
 
@@ -194,6 +207,10 @@ def compatible(model: str | None, backend: str | None) -> bool:
         return is_claude
     if backend == "dgx":
         return not is_claude
+    if backend == "agy":
+        # Antigravity serves bare model ids across both Gemini and
+        # Antigravity-hosted Claude families (no vendor-namespace slash).
+        return "/" not in model
     if backend == "openrouter":
         # OpenRouter ids are vendor-namespaced ("anthropic/claude-sonnet-4.6",
         # "qwen/qwen3-next-80b"). A bare "claude-…" is an Anthropic API id and

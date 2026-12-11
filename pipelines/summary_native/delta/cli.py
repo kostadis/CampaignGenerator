@@ -240,6 +240,12 @@ def run(args: argparse.Namespace) -> int:
         # --model is omission, and an explicit Claude id on codex-cli is refused before any client exists.
         try:
             args.model = resolve_cli_model(args, legacy_default=None).effective_model
+            from campaignlib.api.client import resolve_cli_agy_effort
+            if getattr(args, "backend", None) is not None or getattr(args, "agy_effort", None) is not None:
+                # Only validate when a backend was explicitly given on this CLI call; when
+                # backend is omitted here, the bound plan supplies it in the leaf handler.
+                if getattr(args, "backend", None) is not None:
+                    resolve_cli_agy_effort(args)
         except ValueError as exc:
             return refuse(args, DeltaRefusal(str(exc), EXIT_USAGE))
     return DELTA_HANDLERS.get(args.delta_leaf, _not_implemented)(args)

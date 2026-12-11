@@ -9,7 +9,7 @@
 // backend's default" — the placeholder says which.
 import { computed } from 'vue'
 
-const BACKENDS = ['anthropic', 'dgx', 'openrouter', 'claude-code', 'codex-cli'] as const
+const BACKENDS = ['anthropic', 'dgx', 'openrouter', 'claude-code', 'codex-cli', 'agy'] as const
 
 const backend = defineModel<string>('backend', { default: '' })
 const model = defineModel<string>('model', { default: '' })

@@ -244,7 +244,7 @@ class CandidateRun(StrictPromotionModel):
     selection_digest: Sha256
     packet_digest: Sha256
     backend: str
-    model: str
+    model: str | None
     prompt_digest: Sha256
     rule_digest: Sha256
     chunk_ids: tuple[OpaqueId, ...]

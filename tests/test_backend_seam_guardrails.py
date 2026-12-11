@@ -758,7 +758,7 @@ def test_add_backend_args_registers_batch_flag():
     assert ns_on.batch is True
 
 
-@pytest.mark.parametrize("backend", ["dgx", "openrouter", "claude-code", "codex-cli"])
+@pytest.mark.parametrize("backend", ["dgx", "openrouter", "claude-code", "codex-cli", "agy"])
 def test_client_from_args_rejects_batch_for_non_anthropic_backend(backend, monkeypatch):
     """--batch requires the real Anthropic client — none of the façades
     implement messages.batches, so this must fail before construction."""
@@ -1090,9 +1090,25 @@ def test_thinking_is_forwarded_in_both_directions():
             )
 
 
+def test_all_32_agy_surfaces_share_effort_registration():
+    """Feature 059's half of the same inventory: every hand-written parser must
+    register --agy-effort explicitly alongside codex and claude-code."""
+    registrars, hand_written = discover_backend_surfaces()
+    dispatchers = discover_runtime_dispatchers(registrars, hand_written)
+    assert _command_count(registrars | hand_written) == 32
+    assert len(dispatchers) == 4
+
+    for relative_path in sorted(hand_written):
+        tree = _parse(REPO_ROOT / relative_path)
+        calls = {_call_func_name(node) for node in _all_calls(tree)}
+        assert "add_agy_effort_arg" in calls, (
+            f"{relative_path} bypasses the shared Antigravity effort registrar"
+        )
+
+
 def test_add_backend_args_registers_both_subscription_effort_options():
-    """The structural claim the test above depends on: the two registrars are
-    called from the one shared helper, so the 31 CLIs cannot diverge."""
+    """The structural claim the test above depends on: the registrars are
+    called from the one shared helper, so the registrar CLIs cannot diverge."""
     import argparse
 
     from campaignlib.api.client import add_backend_args
@@ -1104,12 +1120,13 @@ def test_add_backend_args_registers_both_subscription_effort_options():
     assert "--codex-reasoning-effort" in flags
     assert "--claude-code-effort" in flags
     assert "--claude-code-thinking" in flags
+    assert "--agy-effort" in flags
 
 
 def test_no_dispatcher_forwards_codex_effort_without_the_claude_code_one():
     """A dispatcher that learned to forward one subscription backend's effort
-    to its children must forward the other's too, or a fan-out silently drops
-    the operator's selection for half the family."""
+    to its children must forward the others' too, or a fan-out silently drops
+    the operator's selection."""
     offenders = []
     for relative_path in sorted(discover_runtime_dispatchers(
             *discover_backend_surfaces())):
@@ -1119,6 +1136,21 @@ def test_no_dispatcher_forwards_codex_effort_without_the_claude_code_one():
             offenders.append(relative_path)
     assert not offenders, (
         f"dispatchers forward Codex effort but not Claude Code effort: {offenders}"
+    )
+
+
+def test_no_dispatcher_forwards_codex_effort_without_the_agy_one():
+    """Every runtime dispatcher forwarding Codex effort must also forward
+    Antigravity effort."""
+    offenders = []
+    for relative_path in sorted(discover_runtime_dispatchers(
+            *discover_backend_surfaces())):
+        source = (REPO_ROOT / relative_path).read_text(encoding="utf-8")
+        if ("--codex-reasoning-effort" in source
+                and "--agy-effort" not in source):
+            offenders.append(relative_path)
+    assert not offenders, (
+        f"dispatchers forward Codex effort but not Antigravity effort: {offenders}"
     )
 
 

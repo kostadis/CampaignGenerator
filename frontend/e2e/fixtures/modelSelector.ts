@@ -31,7 +31,7 @@ export const CURATED_MODELS = [
   'claude-haiku-4-5',
 ]
 
-export const BACKENDS = ['anthropic', 'dgx', 'openrouter', 'claude-code', 'codex-cli']
+export const BACKENDS = ['anthropic', 'dgx', 'openrouter', 'claude-code', 'codex-cli', 'agy']
 
 export interface RuntimeState {
   default_model: string
@@ -42,6 +42,7 @@ export interface RuntimeState {
   default_codex_reasoning_effort: string | null
   default_claude_code_effort: string | null
   default_claude_code_thinking: boolean | null
+  default_agy_effort: string | null
 }
 
 export interface SelectorHarness {
@@ -61,6 +62,7 @@ function freshRuntime(): RuntimeState {
     default_codex_reasoning_effort: null,
     default_claude_code_effort: null,
     default_claude_code_thinking: null,
+    default_agy_effort: null,
   }
 }
 
@@ -95,6 +97,7 @@ export async function installModelSelectorMocks(page: Page): Promise<SelectorHar
       default_backend: harness.runtime.default_backend,
       codex_reasoning_efforts: ['low', 'medium', 'high'],
       claude_code_efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+      agy_efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
     },
   }))
 

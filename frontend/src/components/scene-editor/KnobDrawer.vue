@@ -27,6 +27,8 @@ const props = defineProps<{
   codexReasoning: string
   claudeCodeEffort: string
   claudeCodeThinking: string
+  agyModel: string
+  agyEffort: string
   voicePlayer: string
   voiceFile: string
   voiceUpdate: boolean
@@ -75,6 +77,8 @@ const emit = defineEmits<{
   'update:codexReasoning': [value: string]
   'update:claudeCodeEffort': [value: string]
   'update:claudeCodeThinking': [value: string]
+  'update:agyModel': [value: string]
+  'update:agyEffort': [value: string]
   'update:voicePlayer': [value: string]
   'update:voiceFile': [value: string]
   'update:voiceUpdate': [value: boolean]
@@ -218,8 +222,14 @@ const genreState = computed<'unset' | 'missing' | 'ok'>(() => {
               @click="emit('update:backend', 'codex-cli')"
               title="Route generation through the saved Codex CLI login"
             >Codex CLI</button>
+            <button
+              class="seg-btn"
+              :class="{ active: backend === 'agy' }"
+              @click="emit('update:backend', 'agy')"
+              title="Route generation through the saved Antigravity CLI (agy) login"
+            >Antigravity</button>
           </div>
-          <div class="field-help">Stage 3 (Plan &amp; Check) honors Anthropic, Subscription, or Codex CLI; DGX falls back to the Anthropic API.</div>
+          <div class="field-help">Stage 3 (Plan &amp; Check) honors Anthropic, Subscription, Codex CLI, or Antigravity; DGX falls back to the Anthropic API.</div>
         </div>
         <div v-if="backend === 'dgx'" class="field">
           <label class="field-label">DGX endpoint</label>
@@ -313,6 +323,34 @@ const genreState = computed<'unset' | 'missing' | 'ok'>(() => {
           </select>
           <div class="field-help">
             {{ config.codexReasoningCompatibilityError || 'Higher effort can take longer; model support varies. gpt-5.6-sol supports max.' }}
+          </div>
+        </div>
+        <div v-if="backend === 'agy'" class="field">
+          <label class="field-label">Antigravity model (optional)</label>
+          <input
+            type="text"
+            class="field-input"
+            :value="agyModel"
+            placeholder="Saved Antigravity login default"
+            @input="emit('update:agyModel', ($event.target as HTMLInputElement).value)"
+          />
+          <div class="field-help">Blank preserves the saved Antigravity CLI login's default model.</div>
+        </div>
+        <div v-if="backend === 'agy'" class="field">
+          <label class="field-label">Antigravity effort</label>
+          <select
+            class="field-input"
+            :value="agyEffort"
+            :disabled="!config.agyEfforts.length"
+            @change="emit('update:agyEffort', ($event.target as HTMLSelectElement).value)"
+          >
+            <option value="">Antigravity default</option>
+            <option v-for="effort in config.agyEfforts" :key="effort" :value="effort">
+              {{ effort }}
+            </option>
+          </select>
+          <div class="field-help">
+            {{ config.agyCompatibilityError || 'Higher effort can take longer; forwarded as --effort on agy.' }}
           </div>
         </div>
       </section>
