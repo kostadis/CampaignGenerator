@@ -163,13 +163,13 @@ description: "Task list for spec 060: provenance-only extraction gate and a revi
   - the provenance-only gate and its drop reasons;
   - the nothing-kept failure;
   - the `check_revision` migration (copy `migration.md` §1).
-- [ ] T024 [US1] Validate on the OOTA copy.
+- [x] T024 [US1] Validate on the OOTA copy.
   - Run quickstart steps 1–9, with `PYTHONPATH` set to the worktree.
   - Write `specs/060-claim-provenance-review/validation-stage1.md`: the kept count, the `excerpt_misses` table, drop-reason counts and the zero-call evidence.
   - Run `sha256sum -c $SCRATCH/live_authority.sha`.
-- [ ] T025 [US1] File follow-up issues with `gh`; the GitHub MCP token is currently rejected. Each is a sub-issue of #748:
-  - (a) `aliases_digest` is in the model cache key, so an alias edit forces re-extraction (research R1);
-  - (b) the gitignored `grounding-refresh` skill needs a note-review step before its tables are useful.
+- [x] T025 [US1] File follow-up issues with `gh`; the GitHub MCP token is currently rejected. Each is a sub-issue of #748:
+  - (a) #750: `aliases_digest` is in the model cache key, so an alias edit forces re-extraction (research R1);
+  - (b) #751: the gitignored `grounding-refresh` skill needs a note-review step before its tables are useful.
 
 **Checkpoint**: US1 complete. Open **PR 1** for #748 with T024's numbers, and wait for the GM's go-ahead before merging.
 
