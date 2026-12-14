@@ -17,6 +17,7 @@ No model call (guarded by ``tests/test_summary_native_no_llm.py``).
 
 from __future__ import annotations
 
+import difflib
 import hashlib
 import json
 import re
@@ -587,4 +588,67 @@ def chain(entry: Mapping[str, Any]) -> list[dict]:
     while isinstance(sup, dict):
         out.append({k: v for k, v in sup.items() if k != "supersedes"})
         sup = sup.get("supersedes")
+    return out
+
+
+def plan_diff(root: Path, plan: LineagePlan) -> tuple[str | None, str | None]:
+    """Unified diff between the old published dossier and its replacement (or ``/dev/null`` on retire).
+
+    For a rename, renders the successor through :func:`npc_publish.render_published` using a
+    read-only sign-off bypass so the GM can inspect an apples-to-apples published diff (including
+    ``## Secrets`` and ``[GM]`` citations) *before* signing. Returns ``(diff, None)`` or
+    ``(None, error_reason)`` when either side is missing or unreadable.
+    """
+    root = Path(root).resolve()
+    old_rel = npc_path(plan.old_slug)
+    old_file = root / old_rel
+    if not old_file.is_file():
+        return None, f"old dossier missing on disk: {old_rel}"
+    try:
+        old_text = old_file.read_text(encoding="utf-8")
+    except OSError as exc:
+        return None, f"cannot read {old_rel}: {exc}"
+    old_lines = old_text.splitlines(keepends=True)
+
+    if plan.kind == KIND_RETIRE or plan.new is None:
+        new_lines: list[str] = []
+        tofile = "/dev/null"
+    else:
+        try:
+            item = successor_item(root, plan, signoff_checker=lambda _path, _digest: True)
+            rendered = npc_publish.render_published(item.source, item.body, item.facts)
+        except (LineageRefusal, npc_publish.PublishRefusal, OSError) as exc:
+            return None, str(exc)
+        new_lines = rendered.splitlines(keepends=True)
+        tofile = npc_path(plan.new_slug)
+
+    diff = "".join(difflib.unified_diff(old_lines, new_lines, fromfile=old_rel, tofile=tofile))
+    return diff, None
+
+
+def list_plans(root: Path) -> list[dict[str, Any]]:
+    """Summary dicts for every saved lineage plan under ``LINEAGE_REL``, sorted by ``plan_id``."""
+    root = Path(root).resolve()
+    lineage_dir = root / LINEAGE_REL
+    if not lineage_dir.is_dir():
+        return []
+    out: list[dict[str, Any]] = []
+    for path in sorted(lineage_dir.glob("*.json")):
+        if path.name == "retired.json":
+            continue
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+            plan = plan_from_record(record)
+        except (OSError, ValueError, LineageRefusal):
+            continue
+        applied = (root / receipt_rel(plan.plan_id)).is_file()
+        out.append({
+            "plan_id": plan.plan_id,
+            "kind": plan.kind,
+            "old_slug": plan.old_slug,
+            "new_slug": plan.new_slug,
+            "new_name": plan.new["name"] if plan.new else None,
+            "reason": plan.reason,
+            "applied": applied,
+        })
     return out

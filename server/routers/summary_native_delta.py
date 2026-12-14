@@ -31,7 +31,7 @@ _SERVICE_NAME = "summary_native.delta"
 _FLAG_ORDER: tuple[str, ...] = (
     "campaign_dir", "config", "plan", "product", "stop", "source", "member", "resolve",
     "decision", "reason", "publication", "preview_sha", "review", "claims_report", "request_id",
-    "remote", "branch_ref",
+    "remote", "branch_ref", "lineage_plan",
     "canonical", "old_bytes", "for_plan", "line", "text", "hold_entry", "source_decision",
     "member_decision", "baseline", "reviewer", "backend", "model", "allow_historical_parse", "json", "force",
 )
@@ -153,6 +153,7 @@ class _Body(BaseModel):
     source_decisions: dict[str, str] | None = None
     member_decisions: dict[str, str] | None = None
     baseline: str | None = None
+    lineage_plan: str | None = None
 
 
 def _pairs(values: dict[str, str] | None) -> list[str] | None:
@@ -289,6 +290,7 @@ async def npc_designate_destination(request: Request, body: _Body):
     if not body.remote or not body.branch_ref:
         raise HTTPException(status_code=400, detail="provide both a Git remote alias and its full branch ref")
     return await _json(request, ["npc", "destination"], remote=body.remote, branch_ref=body.branch_ref,
+                       lineage_plan=(body.lineage_plan.strip() or None) if body.lineage_plan else None,
                        timeout_seconds=_NPC_PUBLICATION_TIMEOUT)
 
 

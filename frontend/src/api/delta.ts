@@ -261,8 +261,11 @@ async function publicationResult(request: Promise<NpcPublicationResult>): Promis
 
 const npcPath = `${DELTA_BASE}/npc`
 export const fetchNpcDestination = () => readDelta<NpcDestinationDetails>(`${npcPath}/destination`)
-export const designateNpcDestination = (remote: string, branchRef: string) =>
-  postDelta<NpcDestinationDetails>(`${npcPath}/destination`, { remote, branch_ref: branchRef })
+export const designateNpcDestination = (remote: string, branchRef: string, lineagePlan?: string) => {
+  const body: Record<string, string> = { remote, branch_ref: branchRef }
+  if (lineagePlan?.trim()) body.lineage_plan = lineagePlan.trim()
+  return postDelta<NpcDestinationDetails>(`${npcPath}/destination`, body)
+}
 export const fetchNpcPublicationStatus = (planId: string) =>
   readDelta<{ requests: NpcPublicationResult[] }>(`${npcPath}/publication/status?plan=${encodeURIComponent(planId)}`)
 export const retryNpcPublication = (requestId: string) =>

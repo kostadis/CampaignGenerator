@@ -118,8 +118,19 @@ def _checks(root: Path, plan: npc_lineage.LineagePlan) -> dict:
 def _show(root: Path, args) -> int:
     plan = npc_lineage.load_plan(root, args.plan)
     checks = _checks(root, plan)
+    log = npc_lineage.parse_log(npc_lineage.disk_reader(root))
+    old_entry = log.get(plan.old_slug)
+    lineage_preview = npc_lineage.chain(old_entry) if old_entry else []
+    diff, diff_error = npc_lineage.plan_diff(root, plan)
     lines = [_summary(plan), *(f"{name}: {value}" for name, value in checks.items())]
-    _emit(args, {**plan.record(), "checks": checks, "plan_sha256": npc_lineage.plan_sha256(plan)}, "\n".join(lines))
+    _emit(args, {
+        **plan.record(),
+        "checks": checks,
+        "plan_sha256": npc_lineage.plan_sha256(plan),
+        "lineage_preview": lineage_preview,
+        "diff": diff,
+        "diff_error": diff_error,
+    }, "\n".join(lines))
     return EXIT_OK
 
 
@@ -133,27 +144,73 @@ def _publish(root: Path, args) -> int:
     return EXIT_OK
 
 
+def _published_slugs(root: Path, log: dict[str, dict]) -> list[dict]:
+    read = npc_lineage.disk_reader(root)
+    out: list[dict] = []
+    for slug in sorted(log):
+        entry = log[slug]
+        raw = read(npc_lineage.npc_path(slug))
+        if raw is None:
+            live_patched: bool | None = None
+        else:
+            try:
+                facts = npc_lineage._old_target_facts(read, slug, entry)
+                live_patched = (
+                    facts["body_sha256"] != entry.get("published_sha256")
+                    or facts["header_sha256"] != entry.get("published_sha256")
+                )
+            except npc_lineage.LineageRefusal:
+                live_patched = None
+        out.append({
+            "slug": slug,
+            "range": entry.get("range"),
+            "run": entry.get("run"),
+            "live_patched": live_patched,
+            "has_predecessor": bool(entry.get("supersedes")),
+        })
+    return out
+
+
 def _status(root: Path, args) -> int:
     log = npc_lineage.parse_log(npc_lineage.disk_reader(root))
-    slugs = [args.slug] if args.slug else sorted(s for s, e in log.items() if e.get("supersedes"))
-    rows = {}
-    for slug in slugs:
-        entry = log.get(slug)
-        if entry is None:
-            raise DeltaRefusal(f"{npc_lineage.NOT_PUBLISHED}: {slug!r} is not in the publish log")
-        rows[slug] = npc_lineage.chain(entry)
     receipts_dir = root / npc_lineage.RECEIPTS_REL
-    retired = []
+    all_retired = []
     for path in sorted(receipts_dir.glob("*.json")) if receipts_dir.is_dir() else []:
         try:
             r = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
         if r.get("successor") is None and r.get("retired"):
-            retired.append({"plan_id": r.get("plan_id"), **{k: r["retired"].get(k) for k in ("slug", "reason", "run", "range")}})
+            all_retired.append({"plan_id": r.get("plan_id"), **{k: r["retired"].get(k) for k in ("slug", "reason", "run", "range")}})
+
+    if args.slug:
+        target = args.slug
+        rows = {}
+        if target in log:
+            rows[target] = npc_lineage.chain(log[target])
+        for slug, entry in sorted(log.items()):
+            if slug in rows:
+                continue
+            ch = npc_lineage.chain(entry)
+            if any(c.get("slug") == target for c in ch):
+                rows[slug] = ch
+        retired = [r for r in all_retired if r.get("slug") == target]
+        if not rows and not retired:
+            raise DeltaRefusal(f"{npc_lineage.NOT_PUBLISHED}: {target!r} is not in the publish log")
+    else:
+        slugs = sorted(s for s, e in log.items() if e.get("supersedes"))
+        rows = {slug: npc_lineage.chain(log[slug]) for slug in slugs}
+        retired = all_retired
+
     lines = [f"{slug}: " + (" <- ".join(c["slug"] for c in chain) or "no predecessor") for slug, chain in rows.items()]
     lines += [f"retired {r['slug']} ({r['reason']}) by plan {r['plan_id']}" for r in retired]
-    _emit(args, {"lineage": rows, "retired": retired}, "\n".join(lines) or "No lineage recorded.")
+    _emit(args, {
+        "lineage": rows,
+        "retired": retired,
+        "published_slugs": _published_slugs(root, log),
+        "plans": npc_lineage.list_plans(root),
+        "destination_configured": npc_lineage_apply.destination_configured(root),
+    }, "\n".join(lines) or "No lineage recorded.")
     return EXIT_OK
 
 
@@ -170,5 +227,7 @@ def run(args: argparse.Namespace) -> int:
         print(f"Error: {exc.message}", file=sys.stderr)
         return exc.exit_code
     except (npc_publish.PublishRefusal, AuthorityError, ReviewStoreError) as exc:
+        if args.json:
+            print(json.dumps({"error": str(exc), "exit_code": EXIT_REFUSAL}))
         print(f"Error: {exc}", file=sys.stderr)
         return EXIT_REFUSAL
