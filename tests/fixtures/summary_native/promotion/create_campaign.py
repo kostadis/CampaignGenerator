@@ -177,7 +177,7 @@ def create_campaign(campaign_dir: Path, *, baseline: str = "legacy") -> Path:
     _write(root / "config/players.yaml", "version: 1\nplayers:\n  - name: Fixture Player\n    plays: [Mara Vale]\n")
     _write(root / "docs/entity_registry.yaml", "version: 1\ncampaign: promotion-fixture\nentities: []\n")
     _write(root / "docs/thread_registry.yaml", "version: 1\nthreads: []\n")
-    _write(root / "config/party.yaml", "version: 1\ncharacters: []\n")
+    _write(root / "config/party.yaml", "characters: []\n")
     _write(root / "config/planning.yaml", "version: 1\ntracked: []\n")
     _write(root / "docs/mechanics/fixture-clock.md", "# Fixture Clock\n\nNo score is asserted.\n")
     _write(root / "docs/tracking/fixture.txt", "Lantern Road survey\n")
