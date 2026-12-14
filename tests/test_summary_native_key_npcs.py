@@ -418,3 +418,144 @@ class TestFlags:
         assert rc == 2 and "party selects no NPCs; these apply to planning and world_state" in err
         rc, _, err = cs.run_cli(["synth", "planning", *cs.common(extracted), "--fallback-npc-lines", "--dump-only"])
         assert "does not apply" not in err and "applies to" not in err
+
+
+# ── unchanged-attestation carryover (spec 061 / issue #754) ─────────────────
+
+
+class TestAttestedCarryoverCli:
+    @staticmethod
+    def _publish_real(root: Path, slug: str, name: str, identity: str, state: str, *, rng: str) -> str:
+        from pipelines.summary_native import npc_publish
+
+        body = f"# {name}\n\n## Identity\n\n{identity}\n\n## Last Observed State\n\n{state}\n"
+        facts = npc_publish.PublishFacts(
+            source="summary_native",
+            npc=name,
+            range=rng,
+            run="fixture",
+            draft_sha="0" * 64,
+            authored_sha="none",
+            verify="pass",
+        )
+        text = npc_publish.render_published("summary_native", body, facts)
+        (root / "docs" / "npcs" / f"{slug}.md").write_text(text, encoding="utf-8")
+        body_sha, _ = npc_publish.published_body_sha(text)
+        assert body_sha is not None
+        return body_sha
+
+    @staticmethod
+    def _attest(root: Path, att_id: str, slug: str, subject: str, pub_sha: str, chapter: int) -> None:
+        from pipelines.summary_native.delta import npc_baseline
+
+        manifest = json.loads((cs.range_dir(root) / "manifest.json").read_text(encoding="utf-8"))
+        ch_entry = next(f for f in manifest["files"] if int(f["chapter"]) == chapter)
+        att_dir = root / npc_baseline.ATTESTATIONS_REL
+        att_dir.mkdir(parents=True, exist_ok=True)
+        (att_dir / f"{att_id}.json").write_text(
+            json.dumps({
+                "id": att_id,
+                "slug": slug,
+                "subject": subject,
+                "publication_sha256": pub_sha,
+                "horizon": chapter - 1,
+                "added_sources": [{"path": ch_entry["path"], "sha256": ch_entry["sha256"]}],
+                "added_evidence": [],
+                "links": [],
+                "rulings": {},
+                "reason": "Incidental mention in added chapter only; dossier unchanged.",
+                "scope": "unchanged_through_added_sources",
+                "plan_id": "plan-ch005",
+                "created_at": "2026-12-14T00:00:00+00:00",
+            }, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+    def test_world_state_succeeds_under_remote_latch_when_touched_npc_attested(self, extracted, fm):
+        # Kalan is published only through ch002-004 and mentioned in ch 005; remote-publication latch enabled.
+        kalan_sha = self._publish_real(
+            extracted, "kalan", "Kalan",
+            "A drow who holds the gate. [ch 004 / entry]", "Holds the gate. [ch 004 / 004.01]",
+            rng="ch002-004",
+        )
+        self._publish_real(
+            extracted, "sarith-kzekarit", "Sarith Kzekarit",
+            "A guard. [ch 002 / entry]", "Died at the stair. [ch 004 / 004.01]",
+            rng=RNG,
+        )
+        (extracted / "config" / "summary-native-publication.json").write_text(
+            json.dumps({"mode": "remote", "remote": "origin"}) + "\n", encoding="utf-8",
+        )
+        self._attest(extracted, "att-kalan-ch005", "kalan", "Kalan", kalan_sha, chapter=5)
+        kalan_before = (extracted / "docs" / "npcs" / "kalan.md").read_bytes()
+
+        rc, out, err = cs.run_cli(synth_args(extracted))
+        assert rc == 0, err
+        assert "→ docs/npcs/kalan.md" in key_section(extracted)
+        assert schema.KEY_NPC_FALLBACK_MARK not in key_section(extracted)
+        assert (extracted / "docs" / "npcs" / "kalan.md").read_bytes() == kalan_before
+        report = (cs.range_dir(extracted) / schema.STATE_DIR / "drafts" / "key_npcs_report.md").read_text(encoding="utf-8")
+        assert "- Kalan: carried over from ch002-004 (unchanged attestation: att-kalan-ch005)" in report
+        assert "Incidental mention in added chapter only" not in report
+        rec = synth_record(extracted)
+        sel = {s["name"]: s for s in rec["key_npcs"]["selected"]}
+        assert sel["Kalan"]["carried_from"] == "ch002-004"
+        assert sel["Kalan"]["carried_attestations"] == ["att-kalan-ch005"]
+
+    def test_world_state_refuses_missing_and_stale_attestations_with_guidance(self, extracted, fm):
+        kalan_sha = self._publish_real(
+            extracted, "kalan", "Kalan",
+            "A drow who holds the gate. [ch 004 / entry]", "Holds the gate. [ch 004 / 004.01]",
+            rng="ch002-004",
+        )
+        self._publish_real(
+            extracted, "sarith-kzekarit", "Sarith Kzekarit",
+            "A guard. [ch 002 / entry]", "Died at the stair. [ch 004 / 004.01]",
+            rng=RNG,
+        )
+        # Case 1: no attestation yet -> exit 2 before any model call or draft write, with delta attest hint
+        rc, _, err = cs.run_cli(synth_args(extracted))
+        assert rc == 2
+        assert not fm.prose_calls
+        assert not (cs.range_dir(extracted) / schema.STATE_DIR / "drafts" / "world_state.draft.md").exists()
+        assert "(no covering unchanged attestation)" in err
+        assert f'summary_native delta npc attest --plan <plan-id> "Kalan" --publication {kalan_sha}' in err
+        assert "summary_native npc-publish --since 2 --until 5 --name" in err
+        assert "--fallback-npc-lines" in err
+        missing = json.loads((cs.range_dir(extracted) / schema.STATE_DIR / schema.MISSING_DOSSIERS_FILE).read_text())
+        assert missing["refused"] is True
+        assert missing["npcs"] == [{
+            "name": "Kalan",
+            "state": (
+                "published for ch002-004, not ch002-005; "
+                "checked notes name this NPC in the added chapters (no covering unchanged attestation)"
+            ),
+        }]
+
+        # Case 2: attestation bound to stale ch005 summary digest -> exit 2 naming ch 005
+        from pipelines.summary_native.delta import npc_baseline
+        manifest = json.loads((cs.range_dir(extracted) / "manifest.json").read_text(encoding="utf-8"))
+        ch5_entry = next(f for f in manifest["files"] if int(f["chapter"]) == 5)
+        att_dir = extracted / npc_baseline.ATTESTATIONS_REL
+        att_dir.mkdir(parents=True, exist_ok=True)
+        (att_dir / "att-kalan-stale-summary.json").write_text(
+            json.dumps({
+                "id": "att-kalan-stale-summary",
+                "slug": "kalan",
+                "subject": "Kalan",
+                "publication_sha256": kalan_sha,
+                "horizon": 4,
+                "added_sources": [{"path": ch5_entry["path"], "sha256": "a" * 64}],
+                "added_evidence": [],
+                "links": [],
+                "rulings": {},
+                "reason": "Checked earlier revision.",
+                "scope": "unchanged_through_added_sources",
+                "plan_id": "plan-ch005",
+                "created_at": "2026-12-14T00:00:00+00:00",
+            }, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        rc, _, err = cs.run_cli(synth_args(extracted))
+        assert rc == 2 and not fm.prose_calls
+        assert "unchanged attestation is stale (added chapter summary changed: ch 005)" in err

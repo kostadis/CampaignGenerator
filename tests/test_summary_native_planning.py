@@ -637,6 +637,60 @@ class TestSynthNpcDossiers:
         rc, _, err = cs.run_cli(["synth", "party", *cp.common(root), *BACKEND, "--fallback-npc-lines"])
         assert rc == 2 and "applies to world_state and planning only" in err
 
+    def test_attested_carryover_succeeds_for_planning_under_remote_latch(self, pcamp):
+        from pipelines.summary_native import npc_publish
+        from pipelines.summary_native.delta import npc_baseline
+
+        root, pm = pcamp
+        # Re-publish Ilvara Mizzrym for ch002-002 with a real matching body SHA while ch003/ch004 mention her.
+        old = (root / "docs" / "npcs" / "ilvara-mizzrym.md").read_text(encoding="utf-8")
+        body = old.split("\n", 1)[1]
+        facts = npc_publish.PublishFacts(
+            source="summary_native", npc="Ilvara Mizzrym", range="ch002-002",
+            run="fixture", draft_sha="0" * 64, authored_sha="none", verify="pass",
+        )
+        repub = npc_publish.render_published("summary_native", body, facts)
+        (root / "docs" / "npcs" / "ilvara-mizzrym.md").write_text(repub, encoding="utf-8")
+        pub_sha, _ = npc_publish.published_body_sha(repub)
+        assert pub_sha is not None
+        (root / "config" / "summary-native-publication.json").write_text(
+            json.dumps({"mode": "remote", "remote": "origin"}) + "\n", encoding="utf-8",
+        )
+        manifest = json.loads((cp.range_dir(root) / "manifest.json").read_text(encoding="utf-8"))
+        added = [{"path": f["path"], "sha256": f["sha256"]} for f in manifest["files"] if int(f["chapter"]) > 2]
+        att_dir = root / npc_baseline.ATTESTATIONS_REL
+        att_dir.mkdir(parents=True, exist_ok=True)
+        (att_dir / "att-ilvara-plan.json").write_text(
+            json.dumps({
+                "id": "att-ilvara-plan",
+                "slug": "ilvara-mizzrym",
+                "subject": "Ilvara Mizzrym",
+                "publication_sha256": pub_sha,
+                "horizon": 2,
+                "added_sources": added,
+                "added_evidence": [],
+                "links": [],
+                "rulings": {},
+                "reason": "Incidental mentions only; dossier unchanged.",
+                "scope": "unchanged_through_added_sources",
+                "plan_id": "plan-ch003-004",
+                "created_at": "2026-12-14T00:00:00+00:00",
+            }, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        rc, out, err = synth_planning(root)
+        assert rc == 0, out + err
+        assert POINTER in section(draft_text(root), "## NPC Dossiers")
+        assert schema.KEY_NPC_FALLBACK_MARK not in section(draft_text(root), "## NPC Dossiers")
+        report = (drafts(root) / "planning_npcs_report.md").read_text(encoding="utf-8")
+        assert "- Ilvara Mizzrym: carried over from ch002-002 (unchanged attestation: att-ilvara-plan)" in report
+        assert "Incidental mentions only" not in report
+        run = sorted((cp.range_dir(root) / "state" / "runs").iterdir())[-1]
+        rec = json.loads((run / "record.json").read_text(encoding="utf-8"))
+        sel = {s["name"]: s for s in rec["key_npcs"]["selected"]}
+        assert sel["Ilvara Mizzrym"]["carried_from"] == "ch002-002"
+        assert sel["Ilvara Mizzrym"]["carried_attestations"] == ["att-ilvara-plan"]
+
 
 # ── The whole planning document through the CLI ──────────────────────────────
 
