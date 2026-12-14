@@ -43,7 +43,7 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from server.migrate_common import UI_STATE_NAME
+UI_STATE_NAME = "ui_state.yaml"
 from server.platform_config_service import PlatformConfigService, TRACKED_CONFIG_NAME
 from server.routers import config_routes, scene_editor
 from server.session_editor_config_service import SessionEditorConfigService

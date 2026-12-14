@@ -21,7 +21,7 @@ class PromotionStaleError(PromotionError):
         super().__init__(message, code="PROMOTION_STALE_PREVIEW")
 
 
-MIGRATION_COMMAND = "migrate_grounding_bundle --campaign-dir {campaign} --dry-run --json"
+MIGRATION_COMMAND = "cg migrate grounding_bundle --campaign-dir {campaign} --dry-run --json"
 
 
 def migration_command(campaign_dir: object | None = None) -> str:
@@ -37,7 +37,7 @@ class PromotionMigrationRequired(PromotionError):
         command = migration_command(campaign_dir)
         if message is None:
             message = f"managed grounding bundle migration is required; run `{command}`"
-        elif "migrate_grounding_bundle" not in message:
+        elif "migrate grounding_bundle" not in message:
             message = f"{message}; run `{command}`"
         super().__init__(message, code="PROMOTION_MIGRATION_REQUIRED")
 

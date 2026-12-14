@@ -268,7 +268,7 @@ def test_a_retired_player_field_is_reported_as_an_error(tmp_path, capsys):
     assert main(["check", "--campaign-dir", str(campaign)]) == 1
     err = capsys.readouterr().err
     assert "retired 'player' field" in err
-    assert "migrate_players_config" in err
+    assert "cg migrate players_config" in err
 
 
 def test_the_check_writes_nothing(tmp_path):

@@ -740,7 +740,7 @@ WHOLE_BUNDLE_REQUIRED_MESSAGE = (
     "--since N --until N --review REVIEW --check-report REPORT --dry-run`, then "
     "commit the exact preview, or use Grounding → Summary-native → Promotion. "
     "A campaign still on the loose layout migrates first with "
-    "`migrate_grounding_bundle --campaign-dir <campaign> --dry-run --json`."
+    "`cg migrate grounding_bundle --campaign-dir <campaign> --dry-run --json`."
 )
 
 

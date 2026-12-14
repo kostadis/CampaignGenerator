@@ -612,10 +612,10 @@ def test_migration_required_names_the_exact_migration_command(
 ) -> None:
     """Defect (XIII): PROMOTION_MIGRATION_REQUIRED said only "migration is
     required", never the command to run."""
-    assert "migrate_grounding_bundle --campaign-dir <campaign> --dry-run --json" in str(PromotionMigrationRequired())
+    assert "cg migrate grounding_bundle --campaign-dir <campaign> --dry-run --json" in str(PromotionMigrationRequired())
     filled = PromotionMigrationRequired(campaign_dir="/srv/campaign")
-    assert "migrate_grounding_bundle --campaign-dir /srv/campaign --dry-run --json" in str(filled)
+    assert "cg migrate grounding_bundle --campaign-dir /srv/campaign --dry-run --json" in str(filled)
     root = FACTORY.create_campaign(tmp_path / "campaign", baseline="legacy")
     _rc, payload = _cli(_promote(root, "--dry-run"), capsys)
     gate = next(gate for gate in payload["data"]["preview"]["gates"] if gate["gate"] == "managed-layout")
-    assert f"migrate_grounding_bundle --campaign-dir {root} --dry-run --json" in gate["message"]
+    assert f"cg migrate grounding_bundle --campaign-dir {root} --dry-run --json" in gate["message"]

@@ -162,10 +162,10 @@ grounding bundle. From the workspace root:
 ```bash
 summary_native authority init --campaign-dir . --json
 summary_native review init --campaign-dir . --json
-migrate_grounding_bundle --campaign-dir . --dry-run --json
+cg migrate grounding_bundle --campaign-dir . --dry-run --json
 # review the plan, then apply exactly that plan by its digest:
-migrate_grounding_bundle --campaign-dir . --plan-sha256 <data.plan_sha256 from the dry run> --json
-migrate_grounding_bundle --campaign-dir . --verify --json
+cg migrate grounding_bundle --campaign-dir . --plan-sha256 <data.plan_sha256 from the dry run> --json
+cg migrate grounding_bundle --campaign-dir . --verify --json
 ```
 
 The first two commands create `docs/authority.yaml` (with its lock) and

@@ -1,3 +1,13 @@
+<!--
+Sync Impact Report:
+- Version change: 2.0.0 -> 2.1.0 (MINOR: added Principle XIV for top-level `cg` command discovery)
+- Modified principles: None
+- Added sections: Core Principles -> XIV. Every CLI Command Is Discoverable Through `cg`
+- Removed sections: None
+- Governance update: updated compliance gate count from thirteen to fourteen principles
+- Follow-up TODOs: None (existing specs/*/plan.md and specs/*/checklists/ left as-is per 1.3.0/2.0.0 precedent)
+-->
+
 # CampaignGenerator Constitution
 
 This is a **sister doctrine** to the [mneme constitution](https://github.com/kostadis/mneme/blob/main/.specify/memory/constitution.md). Both descend from the Kostadis architectural doctrine; both name the anti-pattern each principle kills. The division of labor between them:
@@ -143,6 +153,20 @@ The migrators are the shape to copy: `server/migrate_*.py`, sharing `--campaign-
 
 *Kills: the Silent Schema Break* — a state change that reaches a workspace as an unexplained failure, or as data quietly discarded, months after the author has forgotten it.
 
+### XIV. Every CLI Command Is Discoverable Through `cg`
+
+Every user-facing CLI command MUST be registered in the top-level `cg` discovery hub in the same feature that introduces it — never left as an unregistered module path (`python -m ...`), a bare script, or a follow-up task. An operator looking for a capability opens `cg --help` (or the Setup UI's Command reference); a command that does not appear there with a meaningful description and group effectively does not exist.
+
+Three concrete obligations apply to every new command:
+
+- **Installed entry point:** Declare the command under `[project.scripts]` in `pyproject.toml` so `pipelines/cli.py:_inventory()` discovers and dispatches it via `cg <command> [args]` without eager imports.
+- **Explicit description and group:** Add a clear one-line description in `pipelines/cli.py`'s `_DESCRIPTIONS` (or `_SERVER_HELP` for stdio MCP servers, so `cg <server> --help` exits safely without starting the server) and ensure its module prefix maps to a named section in `_GROUPS` rather than falling into `"Other commands"` or a raw name-only fallback.
+- **Verified by the hub tests:** `tests/test_cg_cli.py` guards duplicate registrations, lazy loading, server help safety, and descriptive index entries; any new command family or MCP server entry MUST stay green under `tests/test_cg_cli.py`.
+
+Only internal helper modules with no standalone CLI entrypoint are exempt. A deliberately internal or experimental script that is not part of the supported toolset lives under `experiments/` rather than presenting a half-registered CLI inside `pipelines/`, `session_doc/`, `entity_registry/`, `provenance/`, or `server/`.
+
+*Kills: Hidden Tools* — CLI commands that exist in the repository but cannot be found or invoked through the single `cg` discovery hub.
+
 ## Architecture is Destiny
 
 Bad architectural choices are liabilities, and in this system the currency is twofold: **token spend** and **precision failures at the table**.
@@ -165,7 +189,7 @@ Humans author structure, identity, and schema. The LLM — including Spec Kit it
 This constitution supersedes conflicting specs, plans, and tasks. A conflict requires written justification or an amendment — not a silent override.
 
 - **Principle precedence:** I (Disk is Truth) and II (The Human Checkpoint) outrank all other principles. When a convenience, a performance gain, or a cleaner abstraction collides with truth-on-disk or the human gate, truth and the gate win.
-- Every spec and plan is tested, by name, against all thirteen principles before implementation begins.
+- Every spec and plan is tested, by name, against all fourteen principles before implementation begins.
 - Amendments require a stated rationale, a version bump, and a check that dependent templates and docs stay in sync.
 - Semantic versioning of this document:
   - **MAJOR** — a principle removed or redefined in a backward-incompatible way.
@@ -174,8 +198,10 @@ This constitution supersedes conflicting specs, plans, and tasks. A conflict req
 
 Runtime development guidance lives in `CLAUDE.md` (this repo) and `~/.claude/CLAUDE.md` (global). Where those and this constitution agree, this is the canonical statement; where they drift, amend one to match the other.
 
-**Version**: 2.0.0 | **Ratified**: 2026-06-27 | **Last Amended**: 2026-09-07
+**Version**: 2.1.0 | **Ratified**: 2026-06-27 | **Last Amended**: 2026-12-14
 
+> **2.1.0** (MINOR) — Added **XIV** (*Every CLI Command Is Discoverable Through `cg`*), requiring every new user-facing CLI command to register in `pyproject.toml` `[project.scripts]` and declare an explicit description and group in `pipelines/cli.py` (covered by `tests/test_cg_cli.py`) in the same feature that adds it, so no command ships invisible to `cg --help` or the Setup UI's Command reference. Recorded assessments in `specs/*/plan.md` and `specs/*/checklists/` are left as-is per the 1.3.0 and 2.0.0 precedent.
+>
 > **2.0.0** (MAJOR) — **IV** (*Verbatim is Sacred*) is scoped by declared claim rather than asserted universally, and its two guarantees are separated. Exactness now binds wherever an artifact *claims* it, in the vocabulary the code already uses (`session_doc/io.py`'s `CLAIM_VERBATIM` / `CLAIM_VOICED` / `CLAIM_NONE`); traceability stays universal, because dropping the exactness claim narrows what was promised about wording and never licenses invention. Re-attribution is named as II's, not IV's, so "derived prose may adapt wording" cannot be read as "may reassign speakers". Two ratified rulings had already moved this boundary without the doctrine following: **#250-R5** took `scene_extractions_smoothed/` off the exactness axis by renaming its heading (refusals 18 → 0, verdict counts unchanged), and **#408** ruled narration to be campaign fan fiction. The scar is **#397** — `/code-review` filed a defect against the narration prompt, correctly, because the prompt licensed adaptation that IV as written forbade. The report was sound and the doctrine was stale; a principle its own codebase violates by design teaches reviewers to discount it. MAJOR because behaviour that was a violation is now compliant. Recorded assessments in `specs/*/plan.md` and `specs/*/checklists/` are left as-is per the 1.3.0 precedent — they record what those features were reviewed against, and back-dating them would falsify the record.
 >
 > **1.3.0** (MINOR) — Added three principles governing how a feature reaches the human and how it changes state underneath them. **XI** (*Parity is Bidirectional*) closes the loop VI and IX left open: every CLI capability is reachable from the UI in the same feature that adds it, and a CLI-only capability is an explicitly recorded ruling, never an omission — #323's hardcoded `?force=1` is the scar. **XII** (*One Spelling per Option*) forbids CLI dialect drift: an option is introduced across its whole family with one name, one meaning and one default, declared once in the config model that owns it. **XIII** (*Breaking State Changes Migrate Out of Band*) requires a separate one-shot migration CLI rather than a lazy in-place upgrade or a dual-location back-compat probe, and makes a migration document part of the feature's output.

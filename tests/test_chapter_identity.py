@@ -65,7 +65,7 @@ def _run_split(tmp_path: Path, bible: str, *extra: str) -> subprocess.CompletedP
 def test_split_refuses_drifted_bible_and_writes_nothing(tmp_path):
     proc = _run_split(tmp_path, _drifted_bible())
     assert proc.returncode == 1
-    assert "renumber_chapters.py" in proc.stderr
+    assert "cg renumber_chapters" in proc.stderr
     assert not list((tmp_path / "chapters").glob("*.md")) if (tmp_path / "chapters").exists() else True
 
 

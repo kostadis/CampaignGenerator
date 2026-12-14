@@ -127,6 +127,7 @@ EXPECTED_REGISTRAR_FILES = frozenset(
         "pipelines/ensemble/extract_facts.py",
         "pipelines/ensemble/narrate_chapter.py",
         "pipelines/ensemble/polish.py",
+        "pipelines/who_is_who/cli.py",
         "scabard_sdk/scabard_sync.py",
     }
 )
@@ -351,11 +352,11 @@ def test_production_backend_surface_inventory_is_exact():
     """
     registrars, hand_written = discover_backend_surfaces()
 
-    assert len(registrars) == 30, sorted(registrars)
+    assert len(registrars) == 31, sorted(registrars)
     assert registrars == EXPECTED_REGISTRAR_FILES
     assert len(hand_written) == 4, sorted(hand_written)
     assert hand_written == EXPECTED_HAND_WRITTEN_FILES
-    assert _command_count(registrars | hand_written) == 32
+    assert _command_count(registrars | hand_written) == 33
 
 
 def test_runtime_dispatcher_inventory_is_exact():
@@ -597,6 +598,20 @@ _UI_REACHABILITY: dict[str, _UIReachability] = {
         ("frontend/src/views/session/ReviewAssemble.vue",),
         ("polish",),
     ),
+    "who_is_who": _UIReachability(
+        "direct",
+        ("server/routers/who_is_who.py",),
+        (
+            "frontend/src/views/npcs/WhoIsWho.vue",
+            "frontend/src/api/whoIsWho.ts",
+            "frontend/src/components/layout/AppSidebar.vue",
+        ),
+        {
+            "frontend/src/views/npcs/WhoIsWho.vue": ("streamWhoIsWhoStage", "Who Is Who"),
+            "frontend/src/api/whoIsWho.ts": ("/api/who-is-who/",),
+            "frontend/src/components/layout/AppSidebar.vue": ("/npcs/who-is-who", "Who Is Who"),
+        },
+    ),
 }
 
 
@@ -624,8 +639,8 @@ def _has_console_script(tree: ast.Module, command: str) -> bool:
 
 
 def test_every_canonical_inventory_row_has_ui_reachability_mapping():
-    """The 32-row capability inventory cannot silently lose a UI mapping."""
-    assert len(_inventory_command_names()) == 32
+    """The 33-row capability inventory cannot silently lose a UI mapping."""
+    assert len(_inventory_command_names()) == 33
     assert set(_UI_REACHABILITY) == set(_inventory_command_names()) - _CLI_ONLY_COMMANDS
     assert {row.kind for row in _UI_REACHABILITY.values()} == {
         "direct", "transitive", "new-face"
@@ -1007,10 +1022,10 @@ def test_batch_flag_only_built_by_selection_cli_args():
     )
 
 
-def test_all_32_codex_surfaces_share_reasoning_effort_registration():
+def test_all_33_codex_surfaces_share_reasoning_effort_registration():
     registrars, hand_written = discover_backend_surfaces()
     dispatchers = discover_runtime_dispatchers(registrars, hand_written)
-    assert _command_count(registrars | hand_written) == 32
+    assert _command_count(registrars | hand_written) == 33
     assert len(dispatchers) == 4
 
     for relative_path in sorted(hand_written):
@@ -1024,7 +1039,7 @@ def test_all_32_codex_surfaces_share_reasoning_effort_registration():
         )
 
 
-def test_all_32_claude_code_surfaces_share_effort_registration():
+def test_all_33_claude_code_surfaces_share_effort_registration():
     """Feature 021's half of the same inventory.
 
     The registrars get the option for free, because `add_backend_args` calls
@@ -1037,7 +1052,7 @@ def test_all_32_claude_code_surfaces_share_effort_registration():
     """
     registrars, hand_written = discover_backend_surfaces()
     dispatchers = discover_runtime_dispatchers(registrars, hand_written)
-    assert _command_count(registrars | hand_written) == 32
+    assert _command_count(registrars | hand_written) == 33
     assert len(dispatchers) == 4
 
     for relative_path in sorted(hand_written):
@@ -1048,12 +1063,12 @@ def test_all_32_claude_code_surfaces_share_effort_registration():
         )
 
 
-def test_all_32_claude_code_surfaces_share_thinking_registration():
+def test_all_33_claude_code_surfaces_share_thinking_registration():
     """Issue #365. The effort control offers two levels (`xhigh`, `max`) that
     only a thinking-enabled run can use, so a CLI that accepts effort without
     thinking hands the operator a choice that always fails there."""
     registrars, hand_written = discover_backend_surfaces()
-    assert _command_count(registrars | hand_written) == 32
+    assert _command_count(registrars | hand_written) == 33
     for relative_path in sorted(hand_written):
         tree = _parse(REPO_ROOT / relative_path)
         calls = {_call_func_name(node) for node in _all_calls(tree)}
@@ -1090,12 +1105,12 @@ def test_thinking_is_forwarded_in_both_directions():
             )
 
 
-def test_all_32_agy_surfaces_share_effort_registration():
+def test_all_33_agy_surfaces_share_effort_registration():
     """Feature 059's half of the same inventory: every hand-written parser must
     register --agy-effort explicitly alongside codex and claude-code."""
     registrars, hand_written = discover_backend_surfaces()
     dispatchers = discover_runtime_dispatchers(registrars, hand_written)
-    assert _command_count(registrars | hand_written) == 32
+    assert _command_count(registrars | hand_written) == 33
     assert len(dispatchers) == 4
 
     for relative_path in sorted(hand_written):

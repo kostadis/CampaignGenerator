@@ -62,7 +62,7 @@ def test_imports_and_commands_work_away_from_checkout(installed: InstalledDistri
         installed.run(str(installed.scripts / command), "--help")
     for command in ("ensemble", "ensemble_batch", "grounding_sections"):
         installed.run(str(installed.scripts / command), "--help")
-    installed.run(str(installed.scripts / "migrate_wiring"), "--help")
+    installed.run(str(installed.scripts / "migrate"), "wiring", "--help")
 
 
 def test_installed_command_writes_only_to_workspace(installed: InstalledDistribution) -> None:
@@ -104,7 +104,8 @@ def test_installed_migrator_moves_temporary_legacy_wiring(installed: InstalledDi
     source.write_text("dgx_endpoint: http://example.invalid:9000\n", encoding="utf-8")
     target = installed.away / "new-config" / "wiring.yaml"
     installed.run(
-        str(installed.scripts / "migrate_wiring"),
+        str(installed.scripts / "migrate"),
+        "wiring",
         "--source-checkout", str(checkout), "--target", str(target),
     )
     assert not source.exists() and target.is_file()

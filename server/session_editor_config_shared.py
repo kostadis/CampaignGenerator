@@ -319,7 +319,7 @@ class NarrateKnobs(BaseModel):
                 f"{sizes} — the genre rulebook is now a file, addressed by "
                 f"paths.genre_file (#276).\n"
                 f"    -> this value is NOT reaching Pass 5. Relocate it with:\n"
-                f"       python -m server.migrate_narrate_genre --campaign-dir <DIR>",
+                f"       cg migrate narrate_genre --campaign-dir <DIR>",
                 file=sys.stderr,
             )
         if odd:

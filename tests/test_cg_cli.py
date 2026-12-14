@@ -1,11 +1,31 @@
 """Command discovery and forwarding from the package's public inventory."""
 
 from importlib import metadata
+import ast
+from pathlib import Path
 import sys
+import tomllib
 
 import pytest
 
 from pipelines import cli
+from server import migrate_cli
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+_CLI_SCAN_DIRS = (
+    "pipelines",
+    "session_doc",
+    "entity_registry",
+    "provenance",
+    "server",
+    "scabard_sdk",
+)
+_NON_CLI_ALLOWLIST = frozenset({
+    "server.main",
+    "pipelines.summary_native.claims.cli",
+    "pipelines.rlm.mempalace_client",
+    "pipelines.integrations.kanka.kanka_client",
+})
 
 
 class Entry:
@@ -197,3 +217,82 @@ def test_index_explains_commands_beyond_their_names(monkeypatch, capsys):
     assert (
         "Run a session document stage, check its output, and stop for review." in index
     )
+
+
+def _pyproject_scripts() -> dict[str, str]:
+    data = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    return dict(data["project"]["scripts"])
+
+
+def _has_cli_entrypoint(path: Path) -> bool:
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.If) and isinstance(node.test, ast.Compare):
+            if len(node.test.ops) == 1 and isinstance(node.test.ops[0], ast.Eq) and len(node.test.comparators) == 1:
+                sides = (node.test.left, node.test.comparators[0])
+                has_name = any(isinstance(s, ast.Name) and s.id == "__name__" for s in sides)
+                has_main = any(isinstance(s, ast.Constant) and s.value == "__main__" for s in sides)
+                if has_name and has_main:
+                    return True
+        if isinstance(node, ast.Call):
+            func = node.func
+            if isinstance(func, ast.Name) and func.id == "ArgumentParser":
+                return True
+            if isinstance(func, ast.Attribute) and func.attr == "ArgumentParser":
+                return True
+    return False
+
+
+def _module_name(path: Path) -> str:
+    rel = path.relative_to(REPO_ROOT).with_suffix("")
+    parts = list(rel.parts)
+    if parts and parts[-1] == "__init__":
+        parts.pop()
+    return ".".join(parts)
+
+
+def test_every_registered_script_has_explicit_description_and_named_group():
+    """Constitution Principle XIV: every cg command has an explicit description and named group."""
+    scripts = {name: target for name, target in _pyproject_scripts().items() if name != "cg"}
+    missing_desc = sorted(
+        name for name in scripts
+        if name not in cli._DESCRIPTIONS and name not in cli._SERVER_HELP
+    )
+    stale_desc = sorted(name for name in cli._DESCRIPTIONS if name not in scripts)
+    stale_server_help = sorted(name for name in cli._SERVER_HELP if name not in scripts)
+    ungrouped = sorted(
+        name for name, target in scripts.items()
+        if cli._group(Entry(name, module=target.partition(":")[0])) == "Other commands"
+    )
+    assert not missing_desc, f"Registered commands missing from pipelines/cli.py _DESCRIPTIONS: {missing_desc}"
+    assert not stale_desc, f"Stale _DESCRIPTIONS entries not in pyproject.toml [project.scripts]: {stale_desc}"
+    assert not stale_server_help, f"Stale _SERVER_HELP entries not in pyproject.toml [project.scripts]: {stale_server_help}"
+    assert not ungrouped, f"Registered commands falling into 'Other commands': {ungrouped}"
+
+
+def test_every_standalone_cli_module_is_registered_in_cg_or_migrate():
+    """Constitution Principle XIV: every standalone CLI module is discoverable via cg or cg migrate."""
+    scripts = _pyproject_scripts()
+    registered_modules = {
+        target.partition(":")[0] for target in scripts.values()
+    } | {
+        module_name for module_name, _ in migrate_cli.MIGRATIONS.values()
+    }
+    discovered: set[str] = set()
+    for root_name in _CLI_SCAN_DIRS:
+        root = REPO_ROOT / root_name
+        if not root.is_dir():
+            continue
+        for path in sorted(root.rglob("*.py")):
+            if "__pycache__" in path.parts:
+                continue
+            if _has_cli_entrypoint(path):
+                discovered.add(_module_name(path))
+
+    unregistered = sorted(discovered - registered_modules - _NON_CLI_ALLOWLIST)
+    stale_allowlist = sorted(_NON_CLI_ALLOWLIST - discovered)
+    assert not unregistered, (
+        "Standalone CLI modules not registered in pyproject.toml [project.scripts] "
+        f"or server.migrate_cli.MIGRATIONS: {unregistered}"
+    )
+    assert not stale_allowlist, f"Stale entries in _NON_CLI_ALLOWLIST: {stale_allowlist}"

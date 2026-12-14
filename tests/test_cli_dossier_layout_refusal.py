@@ -48,7 +48,7 @@ def test_cli_refuses_without_a_traceback(tmp_path, monkeypatch, capsys, name):
         mod.main()
     assert exc.value.code == 1
     err = capsys.readouterr().err
-    assert "Error:" in err and "server.migrate_npc_dossiers" in err
+    assert "Error:" in err and "cg migrate npc_dossiers" in err
 
 
 def test_helper_prints_the_migration_command_and_exits(tmp_path, capsys):
@@ -57,7 +57,7 @@ def test_helper_prints_the_migration_command_and_exits(tmp_path, capsys):
         load_alias_map_or_exit(npcs / "distilled", exit_code=7)
     assert exc.value.code == 7
     err = capsys.readouterr().err
-    assert err.startswith("Error:") and "server.migrate_npc_dossiers" in err
+    assert err.startswith("Error:") and "cg migrate npc_dossiers" in err
 
 
 # scene_extract and sd_narrate need a whole session fixture to reach the alias load, so
@@ -96,4 +96,4 @@ def test_registry_import_frontmatter_refuses_without_a_traceback(tmp_path, capsy
     npcs, _ = _unmigrated(tmp_path)
     assert registry.main(["init", str(tmp_path)]) == 0
     assert registry.main(["import-frontmatter", str(tmp_path), str(npcs / "distilled")]) == 1
-    assert "server.migrate_npc_dossiers" in capsys.readouterr().err
+    assert "cg migrate npc_dossiers" in capsys.readouterr().err

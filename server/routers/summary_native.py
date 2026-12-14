@@ -444,7 +444,7 @@ def _promotion_inspection_command(root: Path, action: str, operation: str | None
 
 
 def _migration_command(root: Path, mode: str, value: str | None = None) -> list[str]:
-    command = [console_script("migrate_grounding_bundle"), "--campaign-dir", str(root)]
+    command = [console_script("migrate"), "grounding_bundle", "--campaign-dir", str(root)]
     if mode == "apply":
         command.extend(("--plan-sha256", value or ""))
     else:

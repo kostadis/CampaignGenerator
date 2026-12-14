@@ -467,7 +467,7 @@ def apply(campaign_dir: Path | str, *, force: bool = False,
 # ── CLI ──────────────────────────────────────────────────────────────────────
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], prog="migrate_npc_dossiers")
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], prog="cg migrate npc_dossiers")
     parser.add_argument("--campaign-dir", required=True, metavar="DIR")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--propose", action="store_true",

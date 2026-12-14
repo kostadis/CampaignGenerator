@@ -24,7 +24,7 @@ def installed_distribution(tmp_path_factory: pytest.TempPathFactory) -> Installe
     (
         ("summary_native", ("promote", "--help"), "--check-report"),
         ("summary_native", ("claims", "selection", "save", "--help"), "--reviewer"),
-        ("migrate_grounding_bundle", ("--help",), "--recover"),
+        ("migrate", ("grounding_bundle", "--help"), "--recover"),
     ),
 )
 def test_installed_console_dispatch_runs_away_from_checkout(

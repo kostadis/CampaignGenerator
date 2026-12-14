@@ -29,9 +29,7 @@ session_doc/sd_corrections.py  # CLI: generate *.transcript.cleaned.vtt from the
 session_doc/                # Post-session pipeline CLIs (sd_*, assemble, scene_extract,
                              #   enhance_summary, …) + shared helpers (io, voice,
                              #   roster, examples, narrate)
-server/migrate_session_doc.py # CLI: one-shot ui_state.yaml → session_doc.yaml — python -m server.migrate_session_doc --campaign-dir /path/to/campaign
-server/migrate_ensemble_config.py # CLI: one-shot ui.ensemble → ensemble.yaml — python -m server.migrate_ensemble_config --campaign-dir /path/to/campaign
-server/migrate_narrate_genre.py # CLI: one-shot narrate.genre (a paste) → paths.genre_file (a path) — python -m server.migrate_narrate_genre --campaign-dir /path/to/campaign
+server/migrate_cli.py       # CLI: unified one-shot migration hub — cg migrate <name> (grounding_bundle, narrate_genre, npc_dossiers, players_config, wiring)
 pipelines/grounding/npc_table.py        # CLI: generate NPC reference table
 pipelines/grounding/distill.py          # CLI: convert summaries → world_state.md
 pipelines/grounding/campaign_state.py   # CLI: generate completed-content grounding doc
@@ -149,16 +147,16 @@ Three services own a dedicated, strict (`extra="forbid"`) config file instead of
 
 | Service | File | Route | Migrate an existing campaign |
 |---|---|---|---|
-| Session Doc Editor | `<config>/session_doc.yaml` | `GET`/`PUT /api/editor/config` | `python -m server.migrate_session_doc --campaign-dir DIR` |
-| Ensemble | `<config>/ensemble.yaml` | `GET`/`PUT /api/ensemble/config` | `python -m server.migrate_ensemble_config --campaign-dir DIR` |
+| Session Doc Editor | `<config>/session_doc.yaml` | `GET`/`PUT /api/editor/config` | *(retired `ui_state.yaml` migration removed in #763)* |
+| Ensemble | `<config>/ensemble.yaml` | `GET`/`PUT /api/ensemble/config` | *(retired `ui_state.yaml` migration removed in #763)* |
 | Planning | `<config>/planning.yaml` | `/api/planning/*` CRUD | *(no migration — same file all along)* |
-| Players | `<config>/players.yaml` | `/api/players/*` CRUD | `python -m server.migrate_players_config --campaign-dir DIR` |
+| Players | `<config>/players.yaml` | `/api/players/*` CRUD | `cg migrate players_config --campaign-dir DIR` |
 
 Plus the platform tier: `<config>/platform.yaml` (`runtime.default_model`, `session_dir`) via `PUT /runtime`.
 
-One more one-shot migration sits alongside these, inside the Session Doc Editor's own file: `python -m server.migrate_narrate_genre --campaign-dir DIR` relocates the genre rulebook from `narrate.genre` (the document's *text*, pasted) to `paths.genre_file` (a path). See "The genre rulebook is a file" below.
+One more one-shot migration sits alongside these, inside the Session Doc Editor's own file: `cg migrate narrate_genre --campaign-dir DIR` relocates the genre rulebook from `narrate.genre` (the document's *text*, pasted) to `paths.genre_file` (a path). See "The genre rulebook is a file" below.
 
-The migrations are one-shot and idempotent-ish (they refuse to clobber without `--force`) and report unrecognised keys rather than dropping them. **Skipping one is safe but not free:** `UIState` is `extra="allow"`, so a stale `ui.ensemble`/`ui.session_doc` block loads and is silently ignored — the page then starts from schema defaults, quietly losing hand-tuned selections like per-stage DGX backends and endpoint lists. Run the migration once per campaign before relying on those.
+The live migrations are one-shot and idempotent-ish (they refuse to clobber without `--force`) and report unrecognised keys rather than dropping them. Run `cg migrate --help` to list all live migrations.
 
 ### A player is an entity; every other copy of them is rendered
 
@@ -350,7 +348,7 @@ This rule exists because the previous arrangement — a chat-driven spell pass e
 `docs/npcs/<slug>.md` is what the gm-assistant skills read. It holds **only published dossiers**, plus
 three subdirectories: `authored/` (everything a person writes: `<slug>.authored.yaml` and hand-built
 dossiers such as `gm-npc-build` output), `distilled/` (the retired distilled pipeline's files, moved
-there by `server.migrate_npc_dossiers`) and `summary_native/` (generated range folders and
+there by `cg migrate npc_dossiers`) and `summary_native/` (generated range folders and
 `publish_log.json`). Four rules, enforced rather than documented:
 
 - **`authored/` is never written by a tool.** `npc-compose --init` creates an empty file only when none

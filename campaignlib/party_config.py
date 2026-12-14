@@ -165,7 +165,7 @@ class PartyCharacter(BaseModel):
             raise ValueError(
                 f"{prefix}character {name!r} still carries the retired 'player' "
                 f"field. Who plays a character is recorded in players.yaml now.\n"
-                f"  Fix: python -m server.migrate_players_config "
+                f"  Fix: cg migrate players_config "
                 f"--campaign-dir <campaign>"
             )
         name = entry.get("name")
