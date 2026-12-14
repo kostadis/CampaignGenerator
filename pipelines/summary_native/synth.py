@@ -910,6 +910,12 @@ def run_state_synth(
         named = [forms.get(n.strip().casefold(), n.strip()) for n in args.name or ()]
         npc_dir = npc_root or Path(root) / schema.DEFAULT_NPC_ROOT
         dossier_paths = support.paths_under(Path(root) / schema.NPCS_DIR, "*.md") if support is not None else None
+        attestation_paths = () if support is not None else None
+        chapter_sources = {
+            int(entry["chapter"]): (str(entry["path"]), str(entry["sha256"]))
+            for entry in manifest.get("files", [])
+            if isinstance(entry, dict) and "chapter" in entry and "path" in entry and "sha256" in entry
+        }
         scopes = key_npcs.registry_npc_scopes(registry_path, reader=support.bytes_for if support is not None else None)
         try:
             if doc == "world_state":
@@ -919,13 +925,15 @@ def run_state_synth(
                 )
                 key_plan = key_npcs.plan_key_npcs(
                     chosen, root, npc_root=npc_dir, rng=rng_name, results=results, forms=forms,
-                    dossier_paths=dossier_paths, reader=support.bytes_for if support is not None else None)
+                    dossier_paths=dossier_paths, reader=support.bytes_for if support is not None else None,
+                    chapter_sources=chapter_sources, attestation_paths=attestation_paths)
             else:
                 npc_plan = key_npcs.plan_planning_npcs(
                     select.read_corpus_dossiers(range_dir), scopes, pcs, forms, [e.name for e in planning.npcs],
                     range_until=until, recent_chapters=recent_chapters, recurring_min=recurring_min, named=named,
                     campaign=Path(root), npc_root=npc_dir, rng=rng_name, results=results,
                     dossier_paths=dossier_paths, reader=support.bytes_for if support is not None else None,
+                    chapter_sources=chapter_sources, attestation_paths=attestation_paths,
                 )
                 key_plan = npc_plan.npcs
         except select.SelectionError as e:
@@ -1125,7 +1133,9 @@ def run_state_synth(
             "selected": [
                 {"name": k.name, "reason": k.reason, "dossier": f"{schema.NPCS_DIR}/{k.slug}.md" if k.view else None,
                  "sha256": freshness.sha_file(Path(root) / schema.NPCS_DIR / f"{k.slug}.md") if k.view else None,
-                 "missing": k.missing}
+                 "missing": k.missing,
+                 "carried_from": k.carried_from,
+                 "carried_attestations": list(k.carried_attestations)}
                 for k in key_plan
             ],
         } if doc in ("world_state", "planning") else None,

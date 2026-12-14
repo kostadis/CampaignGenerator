@@ -19,6 +19,7 @@ else the file holds can reach a prompt or an output. Guarded by ``tests/test_sum
 
 from __future__ import annotations
 
+import json
 import re
 import tempfile
 from collections.abc import Sequence
@@ -27,6 +28,7 @@ from pathlib import Path
 
 from campaignlib.registry import load_registry
 from pipelines.summary_native import notes, npc_check, npc_compose, npc_publish, npc_slug, schema, select, state_sections
+from pipelines.summary_native.delta import npc_baseline
 
 #: The only two sections ever read. Anything else in a dossier is discarded unread.
 TAKE: tuple[str, str] = ("## Identity", "## Last Observed State")
@@ -46,6 +48,11 @@ _ENTRY_CITE_RE = re.compile(r"(ch \d{3} / )entry\b")
 _FAILURE_RE = re.compile(r"^- ([a-z][a-z-]*) \(", re.M)
 _NPC_NOTE_RE = re.compile(r"^- \[NPC\] \*\*.+?\*\* — (.*)$", re.S)
 _BLANK = {"", "—", "-"}
+
+
+_SHA64_RE = re.compile(r"^[0-9a-f]{64}$")
+_UNCHANGED_SCOPE = "unchanged_through_added_sources"
+_ADDED_MENTION_REASON = "checked notes name this NPC in the added chapters"
 
 
 class NotPublished(Exception):
@@ -69,6 +76,16 @@ class PublishedView:
 
 
 @dataclass(frozen=True)
+class AttestationCheck:
+    """Result of evaluating unchanged-attestation coverage for one NPC over touched added chapters."""
+
+    status: str  # "covered" | "missing" | "stale_dossier" | "stale_summary" | "incomplete"
+    attestation_ids: tuple[str, ...] = ()
+    uncovered_chapters: tuple[int, ...] = ()
+    stale_chapters: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True)
 class KeyNpc:
     """One selected NPC. ``view`` is its usable published dossier, or ``None`` when it has none."""
 
@@ -80,6 +97,8 @@ class KeyNpc:
     view: PublishedView | None = None
     missing: str | None = None  # why there is no usable dossier
     carried_from: str | None = None
+    carried_attestations: tuple[str, ...] = ()
+    published_sha: str | None = None
 
 
 # ── Reading a published dossier ─────────────────────────────────────────────
@@ -90,8 +109,10 @@ def _norm(text: str) -> str:
     return _ENTRY_CITE_RE.sub(r"\1npcs", text)
 
 
-def _read_sections(path: Path, take: Sequence[str], reader=None) -> tuple["re.Match[str]", dict[str, str]]:
-    """``(header match, {heading: normalised body})`` for the ``take`` sections of one published dossier.
+def _read_sections(
+    path: Path, take: Sequence[str], reader=None,
+) -> tuple["re.Match[str]", dict[str, str], str | None, str | None]:
+    """``(header match, {heading: normalised body}, body_sha, header_sha)`` for ``take`` sections.
 
     One pass over the lines: a line is kept only while a ``take`` heading is current, so no other
     section is ever held, parsed or returned. Raises ``NotPublished`` for any other file.
@@ -100,6 +121,7 @@ def _read_sections(path: Path, take: Sequence[str], reader=None) -> tuple["re.Ma
     m = _PUBLISHED_RE.match(text.split("\n", 1)[0])
     if m is None:
         raise NotPublished("not a summary_native publication")
+    body_sha, header_sha = npc_publish.published_body_sha(text)
     kept: dict[str, list[str]] = {h: [] for h in take}
     current = None
     for line in text.splitlines()[1:]:
@@ -107,7 +129,17 @@ def _read_sections(path: Path, take: Sequence[str], reader=None) -> tuple["re.Ma
             current = line.rstrip() if line.rstrip() in kept else None
         elif current is not None:
             kept[current].append(line)
-    return m, {h: _norm("\n".join(kept[h]).strip("\n")) for h in take}
+    return m, {h: _norm("\n".join(kept[h]).strip("\n")) for h in take}, body_sha, header_sha
+
+
+def _read_published_view(path: Path, *, reader=None) -> tuple[PublishedView, str | None, str | None]:
+    """``(PublishedView, body_sha, header_sha)`` in one pass without adding fields to ``PublishedView``."""
+    m, got, body_sha, header_sha = _read_sections(path, TAKE, reader)
+    ident, state = (got[h] for h in TAKE)
+    if not state:
+        raise NotPublished("no Last Observed State")
+    view = PublishedView(m.group("npc"), Path(path).stem, m.group("range"), m.group("verify"), ident, state)
+    return view, body_sha, header_sha
 
 
 def published_view(path: Path, *, reader=None) -> PublishedView:
@@ -115,11 +147,8 @@ def published_view(path: Path, *, reader=None) -> PublishedView:
 
     Reads only the ``TAKE`` sections (see :func:`_read_sections`).
     """
-    m, got = _read_sections(path, TAKE, reader)
-    ident, state = (got[h] for h in TAKE)
-    if not state:
-        raise NotPublished("no Last Observed State")
-    return PublishedView(m.group("npc"), Path(path).stem, m.group("range"), m.group("verify"), ident, state)
+    view, _, _ = _read_published_view(path, reader=reader)
+    return view
 
 
 #: planning's NPC Dossiers read four sections: the two above plus the NPC's motives and relationships.
@@ -151,7 +180,7 @@ def planning_view(path: Path, *, reader=None) -> PlanningView:
 
     The same one-pass, held-heading-only reader, with ``PLANNING_TAKE`` as its take-set.
     """
-    m, got = _read_sections(path, PLANNING_TAKE, reader)
+    m, got, _, _ = _read_sections(path, PLANNING_TAKE, reader)
     ident, pers, state, rels = (got[h] for h in PLANNING_TAKE)
     if not state:
         raise NotPublished("no Last Observed State")
@@ -165,8 +194,10 @@ def _range_numbers(rng: str) -> tuple[int, int]:
     return int(match[1]), int(match[2])
 
 
-def _touched(name: str, after: int, until: int, results: Sequence[notes.CheckedChunk], forms: dict[str, str]) -> bool:
-    """Any checked note citing new chapters that names this NPC, including prose mentions.
+def _touched_chapters(
+    name: str, after: int, until: int, results: Sequence[notes.CheckedChunk], forms: dict[str, str],
+) -> set[int]:
+    """Added chapter numbers (``after < chapter <= until``) in which any checked note names this NPC.
 
     Match whole registry names/aliases only, casefolded as in the status table. Similar spellings
     and ambiguous registry forms are never inferred. Inspect every citation, not just the first.
@@ -174,52 +205,294 @@ def _touched(name: str, after: int, until: int, results: Sequence[notes.CheckedC
     canon = forms.get(name.casefold(), name).casefold()
     aliases = {f for f, n in forms.items() if n.casefold() == canon} | {canon}
     pattern = re.compile(r"(?<!\w)(?:" + "|".join(re.escape(f) for f in sorted(aliases, key=len, reverse=True)) + r")(?!\w)")
+    touched: set[int] = set()
     for chunk in results:
         for note in chunk.notes:
-            if not any(after < chapter <= until for _, chapter, _ in notes.cites(note.text)):
+            added = {chapter for _, chapter, _ in notes.cites(note.text) if after < chapter <= until}
+            if not added:
                 continue
             subject = note.subject or ""
             if forms.get(subject.casefold(), subject).casefold() == canon or pattern.search(note.text.casefold()):
-                return True
-    return False
+                touched.update(added)
+    return touched
 
 
-def published_dossiers(
-    campaign: Path, rng: str, *, results: Sequence[notes.CheckedChunk] | None = None,
-    forms: dict[str, str] | None = None, paths: Sequence[Path] | None = None, reader=None,
-) -> tuple[dict[str, PublishedView], dict[str, str]]:
-    """Usable/unusable publications keyed by canonical casefolded name.
+def _touched(name: str, after: int, until: int, results: Sequence[notes.CheckedChunk], forms: dict[str, str]) -> bool:
+    """Any checked note citing new chapters that names this NPC, including prose mentions."""
+    return bool(_touched_chapters(name, after, until, results, forms))
 
-    Same-range publications pass as before. An earlier end with the same start is safe only
-    when checked notes were supplied and none in the added chapters names this NPC. Different
-    starts stay refused: their evidence coverage differs. Future end chapters always refuse.
+
+def _load_npc_attestations(
+    campaign: Path,
+    slug: str,
+    name: str,
+    forms: dict[str, str],
+    *,
+    reader=None,
+    attestation_paths: Sequence[Path] | None = None,
+) -> list[dict]:
+    """Load attestation JSON records belonging to ``slug``/``name``, failing closed on bad JSON.
+
+    When ``reader`` is provided (restricted-audience snapshot), raw filesystem access under
+    ``ATTESTATIONS_REL`` is never performed; only explicitly passed ``attestation_paths`` are read.
     """
+    if reader is not None:
+        if not attestation_paths:
+            return []
+        paths = sorted(Path(p) for p in attestation_paths)
+    elif attestation_paths is not None:
+        paths = sorted(Path(p) for p in attestation_paths)
+    else:
+        att_dir = Path(campaign) / npc_baseline.ATTESTATIONS_REL
+        if not att_dir.is_dir():
+            return []
+        paths = sorted(att_dir.glob("*.json"))
+
+    canon = forms.get(name.casefold(), name).casefold()
+    matched: list[dict] = []
+    for p in paths:
+        try:
+            raw = reader(p).decode("utf-8") if reader is not None else p.read_text(encoding="utf-8")
+            rec = json.loads(raw)
+        except (OSError, UnicodeDecodeError, ValueError):
+            continue
+        if not isinstance(rec, dict):
+            continue
+        rec_slug = rec.get("slug")
+        rec_subject = rec.get("subject")
+        subject_canon = (
+            forms.get(rec_subject.casefold(), rec_subject).casefold()
+            if isinstance(rec_subject, str) and rec_subject.strip()
+            else ""
+        )
+        if (isinstance(rec_slug, str) and rec_slug == slug) or (subject_canon and subject_canon == canon):
+            matched.append(rec)
+    return matched
+
+
+def _norm_rel_path(path: str) -> str:
+    """Normalize a campaign-relative POSIX path for stale-summary diagnostics."""
+    norm = Path(path.replace("\\", "/")).as_posix()
+    while norm.startswith("./"):
+        norm = norm[2:]
+    return norm
+
+
+def _valid_attestation_record(rec: dict) -> bool:
+    """Minimum structural validity for an unchanged-attestation record."""
+    if rec.get("scope") != _UNCHANGED_SCOPE:
+        return False
+    att_id = rec.get("id")
+    reason = rec.get("reason")
+    pub_sha = rec.get("publication_sha256")
+    sources = rec.get("added_sources")
+    return (
+        isinstance(att_id, str) and bool(att_id.strip())
+        and isinstance(reason, str) and bool(reason.strip())
+        and isinstance(pub_sha, str) and bool(_SHA64_RE.fullmatch(pub_sha))
+        and isinstance(sources, list)
+    )
+
+
+def _check_attestation_coverage(
+    campaign: Path,
+    view: PublishedView,
+    body_sha: str | None,
+    header_sha: str | None,
+    touched_chapters: set[int],
+    forms: dict[str, str],
+    *,
+    chapter_sources: dict[int, tuple[str, str]] | None,
+    publish_log: dict[str, dict],
+    reader=None,
+    attestation_paths: Sequence[Path] | None = None,
+) -> AttestationCheck:
+    """Evaluate unchanged-attestation coverage for ``view`` across ``touched_chapters``."""
+    ordered = tuple(sorted(touched_chapters))
+    if reader is not None and not attestation_paths:
+        return AttestationCheck("missing", uncovered_chapters=ordered)
+
+    raw = _load_npc_attestations(
+        campaign, view.slug, view.name, forms, reader=reader, attestation_paths=attestation_paths,
+    )
+    valid = [r for r in raw if _valid_attestation_record(r)]
+    if not valid:
+        return AttestationCheck("missing", uncovered_chapters=ordered)
+
+    dossier_intact = bool(body_sha and header_sha and body_sha == header_sha)
+    if dossier_intact and reader is None and publish_log:
+        logged = publish_log.get(view.slug)
+        logged_sha = logged.get("published_sha256") if isinstance(logged, dict) else None
+        if isinstance(logged_sha, str) and logged_sha and logged_sha != body_sha:
+            dossier_intact = False
+
+    current = [r for r in valid if dossier_intact and r["publication_sha256"] == body_sha]
+    if not current:
+        return AttestationCheck("stale_dossier", uncovered_chapters=ordered)
+
+    if chapter_sources is None:
+        return AttestationCheck("missing", uncovered_chapters=ordered)
+
+    covering_ids: list[str] = []
+    uncovered: list[int] = []
+    stale: list[int] = []
+    for ch in ordered:
+        src = chapter_sources.get(ch)
+        if src is None:
+            uncovered.append(ch)
+            continue
+        rel_path, cur_sha = src
+        norm_rel = _norm_rel_path(rel_path)
+        matched_id: str | None = None
+        for rec in reversed(current):
+            if any(
+                isinstance(entry, dict)
+                and isinstance(entry.get("sha256"), str)
+                and _SHA64_RE.fullmatch(entry["sha256"])
+                and entry["sha256"] == cur_sha
+                for entry in rec["added_sources"]
+            ):
+                matched_id = rec["id"].strip()
+                break
+        if matched_id is not None:
+            if matched_id not in covering_ids:
+                covering_ids.append(matched_id)
+            continue
+        uncovered.append(ch)
+        if any(
+            isinstance(entry, dict)
+            and isinstance(entry.get("path"), str)
+            and _norm_rel_path(entry["path"]) == norm_rel
+            and entry.get("sha256") != cur_sha
+            for rec in current
+            for entry in rec["added_sources"]
+        ):
+            stale.append(ch)
+
+    if not uncovered:
+        return AttestationCheck("covered", attestation_ids=tuple(covering_ids))
+    if stale:
+        return AttestationCheck(
+            "stale_summary",
+            attestation_ids=tuple(covering_ids),
+            uncovered_chapters=tuple(uncovered),
+            stale_chapters=tuple(stale),
+        )
+    if covering_ids:
+        return AttestationCheck(
+            "incomplete",
+            attestation_ids=tuple(covering_ids),
+            uncovered_chapters=tuple(uncovered),
+        )
+    return AttestationCheck("missing", uncovered_chapters=tuple(uncovered))
+
+
+def _format_attestation_refusal(chk: AttestationCheck) -> str:
+    """Format the added-chapter refusal suffix for ``chk`` (contract FR-007)."""
+    if chk.status == "stale_dossier":
+        return f"; {_ADDED_MENTION_REASON}; unchanged attestation is stale (published dossier changed)"
+    if chk.status == "stale_summary":
+        chs = ", ".join(f"ch {c:03d}" for c in chk.stale_chapters)
+        return f"; {_ADDED_MENTION_REASON}; unchanged attestation is stale (added chapter summary changed: {chs})"
+    if chk.status == "incomplete":
+        chs = ", ".join(f"ch {c:03d}" for c in chk.uncovered_chapters)
+        return f"; {_ADDED_MENTION_REASON}; unchanged attestation is incomplete (uncovered added chapters: {chs})"
+    return f"; {_ADDED_MENTION_REASON} (no covering unchanged attestation)"
+
+
+def _scan_published_dossiers(
+    campaign: Path,
+    rng: str,
+    *,
+    results: Sequence[notes.CheckedChunk] | None = None,
+    forms: dict[str, str] | None = None,
+    paths: Sequence[Path] | None = None,
+    reader=None,
+    chapter_sources: dict[int, tuple[str, str]] | None = None,
+    npc_root: Path | None = None,
+    attestation_paths: Sequence[Path] | None = None,
+) -> tuple[dict[str, PublishedView], dict[str, str], dict[str, tuple[str, ...]], dict[str, str]]:
+    """Scan published dossiers, returning ``(usable, unusable, attestations_by_key, refused_shas)``."""
     forms = forms or {}
     since, until = _range_numbers(rng)
     usable: dict[str, PublishedView] = {}
     unusable: dict[str, str] = {}
+    attestations_by_key: dict[str, tuple[str, ...]] = {}
+    refused_shas: dict[str, str] = {}
+
+    publish_log: dict[str, dict] = {}
+    if reader is None:
+        nroot = Path(npc_root) if npc_root is not None else Path(campaign) / schema.DEFAULT_NPC_ROOT
+        try:
+            publish_log = npc_publish.read_publish_log(Path(campaign), nroot)
+        except npc_publish.PublishRefusal:
+            publish_log = {}
+
     candidates = sorted(paths) if paths is not None else sorted((Path(campaign) / schema.NPCS_DIR).glob("*.md"))
     for p in candidates:
         try:
-            v = published_view(p, reader=reader)
+            v, body_sha, header_sha = _read_published_view(p, reader=reader)
         except (NotPublished, OSError, UnicodeDecodeError):
             continue
         key = forms.get(v.name.casefold(), v.name).casefold()
         previous_since, previous_until = _range_numbers(v.range)
         why = None
-        if v.range != rng:
-            why = f"published for {v.range}, not {rng}"
-            if previous_since == since and previous_until < until and results is not None:
-                if _touched(v.name, previous_until, until, results, forms):
-                    why += "; checked notes name this NPC in the added chapters"
-                else:
-                    why = None
         if v.verify != "pass":
             why = f"failed verification (published with verify: {v.verify}; published for {v.range}, build {rng})"
+        elif v.range != rng:
+            why = f"published for {v.range}, not {rng}"
+            if previous_since == since and previous_until < until and results is not None:
+                touched = _touched_chapters(v.name, previous_until, until, results, forms)
+                if not touched:
+                    why = None
+                else:
+                    chk = _check_attestation_coverage(
+                        Path(campaign),
+                        v,
+                        body_sha,
+                        header_sha,
+                        touched,
+                        forms,
+                        chapter_sources=chapter_sources,
+                        publish_log=publish_log,
+                        reader=reader,
+                        attestation_paths=attestation_paths,
+                    )
+                    if chk.status == "covered":
+                        why = None
+                        attestations_by_key[key] = chk.attestation_ids
+                    else:
+                        why += _format_attestation_refusal(chk)
+                        logged = publish_log.get(v.slug) if reader is None else None
+                        logged_sha = logged.get("published_sha256") if isinstance(logged, dict) else None
+                        log_ok = not (isinstance(logged_sha, str) and logged_sha and logged_sha != body_sha)
+                        if body_sha and header_sha and body_sha == header_sha and log_ok:
+                            refused_shas[key] = body_sha
         if why:
             unusable[key] = why
         else:
             usable[key] = v
+    return usable, unusable, attestations_by_key, refused_shas
+
+
+def published_dossiers(
+    campaign: Path, rng: str, *, results: Sequence[notes.CheckedChunk] | None = None,
+    forms: dict[str, str] | None = None, paths: Sequence[Path] | None = None, reader=None,
+    chapter_sources: dict[int, tuple[str, str]] | None = None,
+    npc_root: Path | None = None,
+    attestation_paths: Sequence[Path] | None = None,
+) -> tuple[dict[str, PublishedView], dict[str, str]]:
+    """Usable/unusable publications keyed by canonical casefolded name.
+
+    Same-range publications pass as before. An earlier end with the same start is safe when
+    checked notes were supplied and every added chapter naming this NPC is either untouched or
+    covered by valid unchanged attestation(s). Different starts stay refused: their evidence
+    coverage differs. Future end chapters always refuse.
+    """
+    usable, unusable, _, _ = _scan_published_dossiers(
+        campaign, rng, results=results, forms=forms, paths=paths, reader=reader,
+        chapter_sources=chapter_sources, npc_root=npc_root, attestation_paths=attestation_paths,
+    )
     return usable, unusable
 
 
@@ -310,21 +583,33 @@ def plan_key_npcs(
     chosen: Sequence[tuple[select.Dossier, str]], campaign: Path, *, npc_root: Path, rng: str,
     results: Sequence[notes.CheckedChunk] | None = None, forms: dict[str, str] | None = None,
     dossier_paths: Sequence[Path] | None = None, reader=None,
+    chapter_sources: dict[int, tuple[str, str]] | None = None,
+    attestation_paths: Sequence[Path] | None = None,
 ) -> list[KeyNpc]:
     """Attach to each selected NPC its usable dossier, or the reason it has none."""
-    usable, unusable = published_dossiers(campaign, rng, results=results, forms=forms, paths=dossier_paths, reader=reader)
-    try:
-        log = npc_publish.read_publish_log(Path(campaign), Path(npc_root))
-    except npc_publish.PublishRefusal:
-        log = {}  # an unreadable log only loses a hint; the headers above are the authority
+    usable, unusable, attestations_by_key, refused_shas = _scan_published_dossiers(
+        campaign, rng, results=results, forms=forms, paths=dossier_paths, reader=reader,
+        chapter_sources=chapter_sources, npc_root=npc_root, attestation_paths=attestation_paths,
+    )
+    log: dict[str, dict] = {}
+    if reader is None:
+        try:
+            log = npc_publish.read_publish_log(Path(campaign), Path(npc_root))
+        except npc_publish.PublishRefusal:
+            log = {}  # an unreadable log only loses a hint; the headers above are the authority
     out = []
     for d, reason in chosen:
         slug = npc_slug.slug_for(d.subject)
-        view = usable.get(d.subject.casefold())
+        key = d.subject.casefold()
+        view = usable.get(key)
         missing = None if view else missing_dossier_state(
             d.subject, d.stem, slug, npc_root=npc_root, rng=rng, unusable=unusable, log=log)
-        out.append(KeyNpc(d.subject, d.stem, view.slug if view else slug, reason, d.last_chapter, view, missing,
-                          view.range if view is not None and view.range != rng else None))
+        out.append(KeyNpc(
+            d.subject, d.stem, view.slug if view else slug, reason, d.last_chapter, view, missing,
+            view.range if view is not None and view.range != rng else None,
+            attestations_by_key.get(key, ()) if view is not None else (),
+            refused_shas.get(key) if view is None else None,
+        ))
     return out
 
 
@@ -350,8 +635,17 @@ def refusal_message(
         f"  summary_native npc-verify {rng} --name {names}",
         f"  summary_native npc-compose {rng} --name {names}",
         f"  summary_native npc-publish {rng} --name {names}",
-        f"or pass --fallback-npc-lines to write a code-built line {FALLBACK_MARK} for each of them.",
     ]
+    attestable = [k for k in missing if _ADDED_MENTION_REASON in (k.missing or "")]
+    if attestable:
+        lines.append("or, if an NPC is unchanged through the added chapter(s), attest them via the delta workflow:")
+        for k in attestable:
+            sha = k.published_sha or "<published-sha256>"
+            lines.append(
+                f'  summary_native delta npc attest --plan <plan-id> "{k.name}" '
+                f'--publication {sha} --reason "<why unchanged>"'
+            )
+    lines.append(f"or pass --fallback-npc-lines to write a code-built line {FALLBACK_MARK} for each of them.")
     return "\n".join(lines)
 
 
@@ -525,6 +819,16 @@ def section_body(a: Assembled, n_published: int, n_total: int) -> str:
     return "\n".join(a.lines) + "\n\n" + note
 
 
+def _carryover_report_line(k: KeyNpc) -> str:
+    """Format one carried-over report line, recording covering unchanged attestation ID(s) when present."""
+    if k.carried_attestations:
+        return (
+            f"- {k.name}: carried over from {k.carried_from} "
+            f"(unchanged attestation: {', '.join(k.carried_attestations)})"
+        )
+    return f"- {k.name}: carried over from {k.carried_from}"
+
+
 def report_md(plan: Sequence[KeyNpc], a: Assembled, per: int, words: int, budget: int) -> str:
     """``key_npcs_report.md``: who was selected and why, what the model wrote, what code replaced."""
     out = [
@@ -534,7 +838,7 @@ def report_md(plan: Sequence[KeyNpc], a: Assembled, per: int, words: int, budget
         f"{per} words per model line.", "", "## Selected (order)", "",
     ]
     out += [f"- {k.name} ({k.reason}) — " + (f"docs/npcs/{k.slug}.md" if k.view else f"no dossier: {k.missing}") for k in plan]
-    out += [f"- {k.name}: carried over from {k.carried_from}" for k in plan if k.carried_from]
+    out += [_carryover_report_line(k) for k in plan if k.carried_from]
     out += ["", "## Substitutions, fallbacks and discards", ""] + (a.report or ["(none)"])
     return "\n".join(out) + "\n"
 
@@ -576,6 +880,8 @@ def plan_planning_npcs(
     npc_root: Path,
     rng: str,
     results: Sequence[notes.CheckedChunk] | None = None, dossier_paths: Sequence[Path] | None = None, reader=None,
+    chapter_sources: dict[int, tuple[str, str]] | None = None,
+    attestation_paths: Sequence[Path] | None = None,
 ) -> PlanningPlan:
     """planning's NPCs, chosen by code (FR-011): the NPCs the planning config tracks, in config order and
     canonicalised by ``forms``, then the ones ``--name`` forces, then the recent and recurring ones.
@@ -610,7 +916,8 @@ def plan_planning_npcs(
             taken.add(d.subject.casefold())
             ordered.append((d, reason))
     plan = plan_key_npcs(ordered, campaign, npc_root=npc_root, rng=rng, results=results, forms=forms,
-                         dossier_paths=dossier_paths, reader=reader)
+                         dossier_paths=dossier_paths, reader=reader,
+                         chapter_sources=chapter_sources, attestation_paths=attestation_paths)
     views = {k.view.slug: planning_view(Path(campaign) / schema.NPCS_DIR / f"{k.view.slug}.md", reader=reader)
              for k in plan if k.view is not None}
     return PlanningPlan(plan, views)
@@ -758,7 +1065,7 @@ def planning_report_md(plan: PlanningPlan, a: PlanningAssembled, per: int, words
     ]
     out += [
         f"- {k.name} ({k.reason}) — " + (f"docs/npcs/{k.slug}.md" if k.view else f"no dossier: {k.missing}") for k in plan.npcs]
-    out += [f"- {k.name}: carried over from {k.carried_from}" for k in plan.npcs if k.carried_from]
+    out += [_carryover_report_line(k) for k in plan.npcs if k.carried_from]
     out += ["", "## Substitutions, fallbacks and discards", ""] + (a.report or ["(none)"])
     if faction_report is not None:
         out += ["", "## Faction States", ""] + (list(faction_report) or ["(none)"])
