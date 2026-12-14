@@ -550,6 +550,11 @@ def status(service: EnsembleConfigService = Depends(get_ensemble_service)):
     Phase 3 dropped a dead ``chapters`` query parameter: it carried its own
     copy of the chapter glob and the body never referenced it. The frontend
     (``EnsembleWorkflow.vue``) has always called this with no params.
+
+    The former ``review`` stage (which inferred per-document ``promoted`` status
+    from ``live.st_mtime >= draft.st_mtime``) is retired alongside ``/promote``
+    (#548 FR-003, #137): live grounding publication is whole-bundle and
+    digest-bound via ``summary_native promote``, never filesystem mtime.
     """
     cfg = service.resolved()
     cwd = Path.cwd()
@@ -558,9 +563,6 @@ def status(service: EnsembleConfigService = Depends(get_ensemble_service)):
     draft_rels = {name: _draft_path(name, cfg.paths.drafts_dir) for name in GROUNDING_DOCS}
     drafts = [name for name, draft_rel in draft_rels.items()
               if (cwd / draft_rel).exists()]
-    promoted = [name for name, live_rel in GROUNDING_DOCS.items()
-                if (cwd / live_rel).exists() and (cwd / draft_rels[name]).exists()
-                and (cwd / live_rel).stat().st_mtime >= (cwd / draft_rels[name]).stat().st_mtime]
 
     def st(done: bool) -> str:
         return "complete" if done else "not_started"
@@ -569,9 +571,8 @@ def status(service: EnsembleConfigService = Depends(get_ensemble_service)):
         {"id": "extract", "status": st(bool(per_chapter)), "artifacts": len(per_chapter)},
         {"id": "bundle", "status": st(bool(dossiers)), "artifacts": len(dossiers)},
         {"id": "synthesize", "status": st(bool(drafts)), "drafts": drafts},
-        {"id": "review", "status": st(bool(promoted)), "promoted": promoted},
     ]
-    current = next((s["id"] for s in stages if s["status"] != "complete"), "review")
+    current = next((s["id"] for s in stages if s["status"] != "complete"), "synthesize")
     return {"campaign_dir": str(cwd.resolve()), "stages": stages, "current_stage": current}
 
 
