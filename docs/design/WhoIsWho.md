@@ -63,25 +63,38 @@ change is asked).
 
 ## Running it on a new campaign
 
-`prepare.py` in `20261107-unnamed-identity` is wired to the Curse of the Hags file layout
-(`summaries/chapter_enhance_review/unnamed_review_items.json`, `notes/vtt_known_additions.md`).
-For another campaign, write the same `payload.json` shape (`{"chapters": {"NN": {chapter,
-file, text, questions: [{id, question, reviewer_evidence, canon_candidates}]}}}`), then:
+The unnamed-character workflow has been promoted into the campaign-agnostic `who_is_who` CLI
+(also reachable via `cg who_is_who` and the CampaignGenerator web UI at `/npcs/who-is-who`;
+see `specs/062-who-is-who-cli/`):
 
 ```sh
-python experiments/20261107-unnamed-identity/run_models.py --run <dir> \
-    --model claude-opus-5-5 --effort medium --arm context --arm question_only
-python experiments/20261107-unnamed-identity/evaluate.py --run <dir>
+# 1. Freeze campaign party (config/party.yaml), canon (docs/entity_registry.yaml + optional
+#    notes/vtt_known_additions.md), single-source chapter texts (summaries/ by default, or
+#    explicit --source chapters for docs/chapters/), hashes, and cross-chapter hits:
+who_is_who prepare --campaign-dir <campaign> --questions <questions.json> \
+    --run <private-run-dir> [--source summaries|chapters]
+
+# 2. Run proposal arms (context, question_only, cross_chapter) through campaignlib.api.client:
+who_is_who run --run <private-run-dir> --arm context --arm question_only --arm cross_chapter \
+    --backend claude-code --model claude-opus-5-5 --claude-code-effort medium
+
+# 3. Deterministically verify quotes (with curly-quote normalization), forward clues, and control abstention:
+who_is_who evaluate --run <private-run-dir>
+
+# 4. Emit review-pages cards (review_items.json + review_map.json; --build-bundle optional):
+who_is_who cards --run <private-run-dir>
+
+# 5. After GM adjudication in review-pages, record rulings to docs/identity/identity_rulings.yaml:
+who_is_who record --campaign-dir <campaign> --decisions <review-results.json> \
+    --map <private-run-dir>/cards/review_map.json
 ```
 
-**Known defect:** `run_models.py`'s system prompt hard-codes the Curse of the Hags party
-(Slerdax, Wukong, Gaxim, Marron/Merrin). On another campaign (todq, 2026-12-04) the model
-was told the wrong party. Parameterise the party from `config/party.yaml` before reuse.
+**Guardrails enforced by the CLI:**
+- `--run` and `cards --out` refuse any git-tracked directory that is not git-ignored (`git_guard`).
+- `--source summaries` (default) and `--source chapters` enforce single-source provenance per run with no silent fallback.
+- Cross-chapter retrieval is frozen during `prepare` (`pipelines/who_is_who/retrieval.py`), keeping retrieval strictly separate from model invocation (`pipelines/who_is_who/run.py`).
+- Any evidence quote from a chapter numbered later than the question's chapter is marked as a forward clue (`has_forward_leak: true`, `summary_rewrite_allowed: false`).
+- `who_is_who` never modifies `summaries/`, `docs/chapters/`, or `docs/entity_registry.yaml`; every identification requires an explicit GM ruling.
 
-**Limit:** the evidence is one chapter. Questions whose answer lives in another chapter
-(todq ch 25's "little girl from the Island" is plausibly Elisande of ch 3) come back
-`ambiguous`. A cross-chapter arm (search the corpus for the surface's cues, pass the hits)
-is the missing piece.
-
-Campaign text, prompts and raw responses stay out of git (`private-runtime/` or a session
-scratchpad). Promoting `prepare.py` to a campaign-agnostic CLI is the obvious next step.
+The original Curse of the Hags prototype scripts remain archived under
+`experiments/20261107-unnamed-identity/`.

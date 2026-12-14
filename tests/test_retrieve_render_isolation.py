@@ -176,3 +176,26 @@ def test_delta_package_does_not_mix_retrieval_or_rendering():
             assert not (calls & RETRIEVAL_NAMES and calls & RENDER_NAMES), (
                 f"{path.relative_to(REPO_ROOT)}::{name} mixes retrieval and render"
             )
+
+
+def test_who_is_who_package_does_not_mix_retrieval_or_rendering():
+    """spec 062: who_is_who keeps cross-chapter retrieval in prepare/retrieval and calls in run."""
+    root = REPO_ROOT / "pipelines" / "who_is_who"
+    if not root.is_dir():
+        pytest.skip("pipelines/who_is_who/ does not exist yet")
+    for path in sorted(root.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        calls_all = _collect_call_names(tree)
+        if path.name in {"retrieval.py", "prepare.py", "evaluate.py", "cards.py", "record.py", "status.py"}:
+            assert not (calls_all & RENDER_NAMES), (
+                f"{path.relative_to(REPO_ROOT)} must not invoke render/LLM APIs: {sorted(calls_all & RENDER_NAMES)}"
+            )
+        if path.name == "run.py":
+            assert not (calls_all & RETRIEVAL_NAMES), (
+                f"{path.relative_to(REPO_ROOT)} must not invoke retrieval APIs: {sorted(calls_all & RETRIEVAL_NAMES)}"
+            )
+        for name, node in _function_bodies(tree):
+            calls = _collect_call_names(node)
+            assert not (calls & RETRIEVAL_NAMES and calls & RENDER_NAMES), (
+                f"{path.relative_to(REPO_ROOT)}::{name} mixes retrieval and render"
+            )

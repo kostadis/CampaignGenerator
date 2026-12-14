@@ -22,7 +22,7 @@ _GROUPS = (
     ("Library and retrieval", ("pipelines.library", "pipelines.rlm")),
     (
         "Sources and entities",
-        ("pipelines.content_ingest", "entity_registry", "provenance"),
+        ("pipelines.content_ingest", "entity_registry", "provenance", "pipelines.who_is_who"),
     ),
     ("Integrations", ("pipelines.integrations", "scabard_sdk")),
 )
@@ -105,6 +105,7 @@ _DESCRIPTIONS = {
     "transform": "Convert a dossier into session prep input.",
     "voice_lint": "Flag recurring narration tics in assembled prose.",
     "vtt_voice_compare": "Compare a player's transcript lines with their voice guide.",
+    "who_is_who": "Propose, verify, review, and record identities for unnamed campaign characters.",
 }
 
 
