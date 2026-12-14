@@ -193,13 +193,13 @@ def test_non_json_process_failure_is_sanitized(
         (lambda request: summary_native_routes.promotion_recover(request, summary_native_routes.PromotionOperationRequest(operation="op-1")),
          ["summary_native", "promotion", "recover", "--config", "CONFIG", "--operation", "op-1", "--json"]),
         (lambda request: summary_native_routes.migration_preview(request),
-         ["migrate_grounding_bundle", "--campaign-dir", "ROOT", "--dry-run", "--json"]),
+         ["migrate", "grounding_bundle", "--campaign-dir", "ROOT", "--dry-run", "--json"]),
         (lambda request: summary_native_routes.migration_status(request),
-         ["migrate_grounding_bundle", "--campaign-dir", "ROOT", "--status", "--json"]),
+         ["migrate", "grounding_bundle", "--campaign-dir", "ROOT", "--status", "--json"]),
         (lambda request: summary_native_routes.migration_verify(request),
-         ["migrate_grounding_bundle", "--campaign-dir", "ROOT", "--verify", "--json"]),
+         ["migrate", "grounding_bundle", "--campaign-dir", "ROOT", "--verify", "--json"]),
         (lambda request: summary_native_routes.migration_recover(request, summary_native_routes.PromotionOperationRequest(operation="migration-1")),
-         ["migrate_grounding_bundle", "--campaign-dir", "ROOT", "--recover", "--operation", "migration-1", "--json"]),
+         ["migrate", "grounding_bundle", "--campaign-dir", "ROOT", "--recover", "--operation", "migration-1", "--json"]),
     ],
 )
 def test_inspection_and_migration_routes_are_exact_installed_cli_adapters(
@@ -216,7 +216,7 @@ def test_inspection_and_migration_routes_are_exact_installed_cli_adapters(
     normalized = [
         "CONFIG" if item == str(campaign / "config/config.yaml") else
         "ROOT" if item == str(campaign) else
-        Path(item).name if item in {console_script("summary_native"), console_script("migrate_grounding_bundle")} else item
+        Path(item).name if item in {console_script("summary_native"), console_script("migrate")} else item
         for item in captured["command"]
     ]
     assert normalized == expected
@@ -242,7 +242,7 @@ def test_commit_and_migration_apply_forward_only_typed_digest_bound_inputs(
     asyncio.run(summary_native_routes.migration_apply(_request(campaign), apply))
     assert "--dry-run" not in commands[0]
     assert commands[0][-4:] == ["--preview-sha256", "a" * 64, "--request-id", "request-1"]
-    assert commands[1] == [console_script("migrate_grounding_bundle"), "--campaign-dir", str(campaign),
+    assert commands[1] == [console_script("migrate"), "grounding_bundle", "--campaign-dir", str(campaign),
                            "--plan-sha256", "b" * 64, "--json"]
 
 

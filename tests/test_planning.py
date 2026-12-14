@@ -988,7 +988,7 @@ def test_build_dossiers_refuses_unmigrated_docs_npcs(monkeypatch, fake_stream_ap
     with pytest.raises(SystemExit) as exc:
         planning.main()
     assert exc.value.code == 2
-    assert "server.migrate_npc_dossiers" in capsys.readouterr().err
+    assert "cg migrate npc_dossiers" in capsys.readouterr().err
     assert len(fake_stream_api.calls) == 0
 
 

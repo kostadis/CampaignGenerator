@@ -37,7 +37,7 @@ def test_route_forwards_only_selected_cli_arguments(monkeypatch):
     ))
     assert result == {"returncode": 0, "output": "Moved external wiring"}
     assert seen == [[
-        config_routes.python_exe(), "-m", "server.migrate_wiring",
+        config_routes.console_script("migrate"), "wiring",
         "--source-checkout", "/old/checkout", "--target", "/new/wiring.yaml", "--force",
     ]]
 

@@ -172,7 +172,7 @@ def inspect_layout(campaign_dir: Path) -> GroundingLayout:
     grounding = docs / "grounding"
     _raw_no_symlink(grounding, raw_root)
     if (grounding / "migration-pending.json").exists():
-        raise PromotionRecoveryRequired("grounding migration is pending; run migrate_grounding_bundle --recover")
+        raise PromotionRecoveryRequired("grounding migration is pending; run cg migrate grounding_bundle --recover")
     operations = grounding / "operations"
     if operations.is_dir():
         for state_path in sorted(operations.glob("*/state.json")):

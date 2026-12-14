@@ -361,19 +361,26 @@ def test_new_workspace_note_names_a_sequence_that_actually_migrates(tmp_path, mo
     note = (workspace / "docs/grounding-migration-required.md").read_text(encoding="utf-8")
     block = note.split("```bash\n", 1)[1].split("```", 1)[0]
     commands = [line.split() for line in block.splitlines() if line and not line.startswith("#")]
+    from server import migrate_cli
+
     assert [command[0] for command in commands] == [
         "summary_native", "summary_native",
-        "migrate_grounding_bundle", "migrate_grounding_bundle", "migrate_grounding_bundle",
+        "cg", "cg", "cg",
     ]
     monkeypatch.chdir(workspace)
     capsys.readouterr()
     plan_sha = None
     for command in commands:
-        argv = command[1:]
+        if command[0] == "summary_native":
+            argv = command[1:]
+            runner = summary_native.main
+        else:
+            assert command[:3] == ["cg", "migrate", "grounding_bundle"]
+            argv = command[2:]
+            runner = migrate_cli.main
         if "--plan-sha256" in argv:
             # the note's placeholder is the dry run's data.plan_sha256
             argv = argv[:argv.index("--plan-sha256") + 1] + [plan_sha, "--json"]
-        runner = summary_native.main if command[0] == "summary_native" else migration.main
         assert runner(argv) == 0, (command, capsys.readouterr().out)
         payload = json.loads(capsys.readouterr().out)
         assert payload["ok"] is True, payload

@@ -38,7 +38,7 @@ def campaign(tmp_path: Path) -> Path:
 def _normalize(root: Path, command: list[str]) -> list[str]:
     return [
         "summary_native" if value == console_script("summary_native") else
-        "migrate_grounding_bundle" if value == console_script("migrate_grounding_bundle") else
+        "migrate" if value == console_script("migrate") else
         "CONFIG" if value == str(root / "config/config.yaml") else
         "ROOT" if value == str(root) else value
         for value in command
@@ -88,11 +88,11 @@ def test_promotion_and_every_migration_mode_have_exact_cli_argv(campaign: Path) 
         for action in ("status", "receipt", "recover")
     ]
     assert [_normalize(campaign, routes._migration_command(campaign, mode, "x")) for mode in ("dry-run", "apply", "status", "verify", "recover")] == [
-        ["migrate_grounding_bundle", "--campaign-dir", "ROOT", "--dry-run", "--json"],
-        ["migrate_grounding_bundle", "--campaign-dir", "ROOT", "--plan-sha256", "x", "--json"],
-        ["migrate_grounding_bundle", "--campaign-dir", "ROOT", "--status", "--json"],
-        ["migrate_grounding_bundle", "--campaign-dir", "ROOT", "--verify", "--json"],
-        ["migrate_grounding_bundle", "--campaign-dir", "ROOT", "--recover", "--operation", "x", "--json"],
+        ["migrate", "grounding_bundle", "--campaign-dir", "ROOT", "--dry-run", "--json"],
+        ["migrate", "grounding_bundle", "--campaign-dir", "ROOT", "--plan-sha256", "x", "--json"],
+        ["migrate", "grounding_bundle", "--campaign-dir", "ROOT", "--status", "--json"],
+        ["migrate", "grounding_bundle", "--campaign-dir", "ROOT", "--verify", "--json"],
+        ["migrate", "grounding_bundle", "--campaign-dir", "ROOT", "--recover", "--operation", "x", "--json"],
     ]
 
 

@@ -274,7 +274,7 @@ def test_resolve_name_tool_carries_the_migration_command_on_a_layout_refusal(tmp
     (tmp_path / "docs" / "npcs").mkdir(parents=True)
     (tmp_path / "docs" / "npcs" / "loose.md").write_text("not published\n", encoding="utf-8")
     out = rm.registry_resolve_name(tmp_path, "Anyone")
-    assert "server.migrate_npc_dossiers" in out and "--propose" in out
+    assert "cg migrate npc_dossiers" in out and "--propose" in out
 
 
 def test_check_and_import_frontmatter_tools_carry_the_migration_command(tmp_path):
@@ -284,8 +284,8 @@ def test_check_and_import_frontmatter_tools_carry_the_migration_command(tmp_path
     npcs = tmp_path / "docs" / "npcs"
     npcs.mkdir(parents=True)
     (npcs / "loose.md").write_text("not published\n", encoding="utf-8")
-    assert "server.migrate_npc_dossiers" in rm.registry_import_frontmatter(tmp_path, str(npcs / "distilled"))
-    assert "server.migrate_npc_dossiers" in _check_via_mcp(tmp_path)
+    assert "cg migrate npc_dossiers" in rm.registry_import_frontmatter(tmp_path, str(npcs / "distilled"))
+    assert "cg migrate npc_dossiers" in _check_via_mcp(tmp_path)
 
 
 def _check_via_mcp(campaign_dir):

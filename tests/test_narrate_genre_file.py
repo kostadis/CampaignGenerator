@@ -57,7 +57,7 @@ def test_stale_genre_key_loads_but_is_announced(capsys):
     assert "relocated" in err
     assert "16303 chars" in err          # names the size, so a document is visible
     assert "paths.genre_file" in err     # says where it went
-    assert "migrate_narrate_genre" in err  # says how to move it
+    assert "cg migrate narrate_genre" in err  # says how to move it
     assert "NOT reaching Pass 5" in err  # says what it costs meanwhile
 
 
@@ -252,7 +252,7 @@ def test_a_real_paste_is_still_announced_loudly(capsys):
     assert not hasattr(knobs, "genre")
     err = capsys.readouterr().err
     assert "relocated" in err
-    assert "migrate_narrate_genre" in err
+    assert "cg migrate narrate_genre" in err
     assert "chars" in err
 
 
@@ -290,7 +290,7 @@ def test_a_non_string_genre_is_discarded_without_bogus_advice(capsys):
     err = capsys.readouterr().err
     assert "not text" in err
     assert "(list)" in err
-    assert "migrate_narrate_genre" not in err   # no advice that cannot work
+    assert "cg migrate narrate_genre" not in err   # no advice that cannot work
 
 
 def test_an_empty_list_genre_is_silent(capsys):

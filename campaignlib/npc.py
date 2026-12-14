@@ -12,7 +12,7 @@ from .party_md import parse_party_md
 PUBLISH_HEADER_PREFIX = "<!-- published by summary_native npc-publish"
 
 #: The command a refusal points the GM at (spec 032 FR-022b).
-MIGRATE_COMMAND = "python -m server.migrate_npc_dossiers --campaign-dir DIR"
+MIGRATE_COMMAND = "cg migrate npc_dossiers --campaign-dir DIR"
 
 
 class DossierLayoutError(ValueError):

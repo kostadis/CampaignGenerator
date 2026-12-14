@@ -884,7 +884,7 @@ def _envelope(ok: bool, code: str, message: str, data: dict[str, Any]) -> dict[s
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="migrate_grounding_bundle")
+    parser = argparse.ArgumentParser(prog="cg migrate grounding_bundle")
     parser.add_argument("--campaign-dir", type=Path, required=True)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--dry-run", action="store_true")
@@ -913,7 +913,7 @@ def _prerequisite_guidance(root: Path, code: str) -> str:
     return (
         "; initialize the campaign's authority and review storage first: "
         + " then ".join(f"`{step}`" for step in steps)
-        + f", then preview again with `migrate_grounding_bundle --campaign-dir {root} --dry-run --json`"
+        + f", then preview again with `cg migrate grounding_bundle --campaign-dir {root} --dry-run --json`"
     )
 
 

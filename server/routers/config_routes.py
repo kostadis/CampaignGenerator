@@ -23,7 +23,7 @@ from server.platform_config_shared import (
     AGY_EFFORTS, BACKENDS, CLAUDE_CODE_EFFORTS, CODEX_REASONING_EFFORTS,
 )
 from server.platform_config_service import PlatformConfigService, require_platform
-from server.subprocess_runner import python_exe, run_command_capture
+from server.subprocess_runner import console_script, run_command_capture
 
 router = APIRouter()
 
@@ -53,7 +53,7 @@ async def migrate_wiring_route(update: WiringMigrationRequest):
     source = update.source_checkout.strip()
     if not source:
         raise HTTPException(status_code=400, detail="source checkout is required")
-    cmd = [python_exe(), "-m", "server.migrate_wiring", "--source-checkout", source]
+    cmd = [console_script("migrate"), "wiring", "--source-checkout", source]
     if update.target and update.target.strip():
         cmd.extend(["--target", update.target.strip()])
     if update.force:

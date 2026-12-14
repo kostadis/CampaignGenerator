@@ -53,7 +53,7 @@ def test_a_roster_still_carrying_player_is_refused(tmp_path):
     assert "Soma" in msg
     assert "player" in msg
     # The message has to say what to run, not only what is wrong.
-    assert "migrate_players_config" in msg
+    assert "cg migrate players_config" in msg
 
 
 def test_the_model_does_not_accept_a_player_field():

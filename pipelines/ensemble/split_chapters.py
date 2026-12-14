@@ -179,7 +179,7 @@ def main() -> int:
                 "split (nothing written).\n"
                 "The positional index is the canonical chapter number (issue #213); "
                 "fix the bible headings first:\n"
-                "  python pipelines/ensemble/renumber_chapters.py --bible "
+                "  cg renumber_chapters --bible "
                 f"{args.input} --chapters-dir {args.output_dir}\n",
                 file=sys.stderr,
             )

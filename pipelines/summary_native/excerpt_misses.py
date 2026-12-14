@@ -1,4 +1,4 @@
-"""``python -m pipelines.summary_native.excerpt_misses --range DIR``: why do support excerpts miss?
+"""``cg excerpt_misses --range DIR``: why do support excerpts miss?
 
 A diagnostic for spec 060 (SC-002, quickstart step 2). It re-reads a range's raw extraction output
 (``state/notes/chunk*.out.md``), and for every ``@support`` excerpt that does **not** occur at its cited
@@ -133,7 +133,7 @@ def scan(range_dir: Path, summaries_dir: Path) -> tuple[int, Counter]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="python -m pipelines.summary_native.excerpt_misses", description=__doc__.split("\n\n")[0])
+    ap = argparse.ArgumentParser(prog="cg excerpt_misses", description=__doc__.split("\n\n")[0])
     ap.add_argument("--range", required=True, type=Path, help="a range directory, docs/summary_native/chNNN-MMM")
     ap.add_argument("--summaries-dir", type=Path, default=None,
                     help="the session summaries (default: docs/summaries beside docs/summary_native)")

@@ -402,7 +402,7 @@ def speaker_map_from_configs(
             "speaker_map_from_configs: no player entity was given.\n"
             "  -> pass --players-config <campaign>/config/players.yaml. If the "
             "campaign has not been adopted yet, run:\n"
-            "     python -m server.migrate_players_config --campaign-dir DIR",
+            "     cg migrate players_config --campaign-dir DIR",
             file=sys.stderr,
         )
         return None
@@ -415,7 +415,7 @@ def speaker_map_from_configs(
             "characters have no player bound to them:\n"
             + "\n".join(f"  - {c}" for c in unbound)
             + "\n  -> record who plays them in players.yaml (Setup -> Players), "
-            "or run `python -m server.migrate_players_config --campaign-dir DIR`.",
+            "or run `cg migrate players_config --campaign-dir DIR`.",
             file=sys.stderr,
         )
         return None

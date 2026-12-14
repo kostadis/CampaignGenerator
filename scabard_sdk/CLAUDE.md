@@ -9,7 +9,6 @@ scabard_sdk/
   __init__.py          # re-exports all public symbols
   scabard_client.py    # ScabardClient, data types, exceptions
   scabard_sync.py      # campaign docs → Scabard pages (LLM extract, then sync)
-  test_scabard_api.py  # integration test script (standalone, requires live credentials)
   SCABARD_SDK.md       # user-facing documentation
   CLAUDE.md            # this file
 ```
@@ -27,12 +26,6 @@ thing_id = client.create_page(121, "character", "Grundar", aliases=["Grundar Q."
 client.update_page(121, "character", thing_id, secrets="Kraken Society.")  # partial
 page = client.get_page(121, "character", thing_id)      # Page, with .connections
 ```
-
-Run the live tests from the **project root**:
-```bash
-python -m scabard_sdk.test_scabard_api --username <u> --access-key <k> --campaign-id <id>
-```
-They create two pages and one connection per run, and the API cannot delete them.
 
 ## ScabardClient methods
 

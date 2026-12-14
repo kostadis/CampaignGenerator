@@ -46,7 +46,7 @@ def assert_no_retired_wiring(source_checkout: str | os.PathLike) -> None:
     if retired.exists():
         raise RuntimeError(
             f"retired wiring remains at {retired}; run "
-            f"migrate_wiring --source-checkout {checkout} and update mneme's "
+            f"cg migrate wiring --source-checkout {checkout} and update mneme's "
             "CampaignGenerator config_target before starting"
         )
 

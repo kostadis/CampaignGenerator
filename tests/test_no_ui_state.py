@@ -13,10 +13,11 @@ a structural rule gets a test, not a paragraph in a doc. Without it the cheapest
 way to give a new page some persistence is to add a seventh loose section, which
 is how the first six got there.
 
-**The migration CLIs are the deliberate exception.** ``server/migrate_*.py``
-read ``ui_state.yaml`` raw, by design, so they can rescue fields no live schema
-declares. Retiring the reader must not retire the rescuers — a campaign
-restored from an old backup still needs them. They are allowlisted below.
+**No exceptions remain outside this guard file.** The July 2026
+``ui_state.yaml`` migration CLIs (``server/migrate_{session_doc,ensemble_config,
+grounding_config,platform_config,default_backend}.py`` and ``migrate_common.py``)
+were retired in #763 once every active campaign moved to isolated
+``config/*.yaml`` files.
 """
 
 from __future__ import annotations
@@ -28,14 +29,8 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-# The migration CLIs and their shared constant module — the one place
-# ui_state.yaml is still legitimately named. Plus this file.
+# This guard file itself is the only file that may name ui_state.yaml.
 _ALLOWED = {
-    "server/migrate_common.py",
-    "server/migrate_session_doc.py",
-    "server/migrate_ensemble_config.py",
-    "server/migrate_grounding_config.py",
-    "server/migrate_platform_config.py",
     "tests/test_no_ui_state.py",
 }
 
@@ -176,24 +171,20 @@ def test_the_server_never_names_the_retired_document():
         if "ui_state" in code
     ]
     assert not offenders, (
-        "ui_state.yaml is not read by the server any more — only by the "
-        f"migration CLIs (allowlisted). Referenced at: {', '.join(offenders)}"
+        "ui_state.yaml is retired and must not be referenced anywhere in the repo. "
+        f"Referenced at: {', '.join(offenders)}"
     )
 
 
-def test_the_migration_clis_still_read_it():
-    """The inverse guard, and the reason the allowlist is not just a mute
-    button: if a future cleanup deletes the migrators along with the tier, a
-    campaign that never migrated loses its data silently. Each CLI must still
-    name the file it exists to rescue."""
+def test_retired_ui_state_migrators_are_gone():
+    """#763 (2026-12-14): the July 2026 ui_state.yaml migrators were retired
+    after all active campaigns moved to isolated config/*.yaml files."""
     for name in (
+        "migrate_common",
+        "migrate_default_backend",
         "migrate_session_doc",
         "migrate_ensemble_config",
         "migrate_grounding_config",
         "migrate_platform_config",
     ):
-        source = (REPO_ROOT / "server" / f"{name}.py").read_text(encoding="utf-8")
-        assert "UI_STATE_NAME" in source, (
-            f"server/{name}.py no longer reads ui_state.yaml — an unmigrated "
-            "campaign would have no way to recover its data"
-        )
+        assert not (REPO_ROOT / "server" / f"{name}.py").exists()

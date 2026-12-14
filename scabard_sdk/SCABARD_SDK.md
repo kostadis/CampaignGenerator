@@ -142,14 +142,3 @@ All exceptions inherit from `ScabardError` and expose `.status_code` and `.detai
 The client retries `429 Too Many Requests` with exponential backoff: waits of 5, 10, 20 and 40 seconds, then raises `ScabardRateLimitError`.
 
 For bulk work, pause between calls (`time.sleep(0.4)`). `update_page` makes two requests.
-
-## Running the Integration Tests
-
-```bash
-python test_scabard_api.py \
-    --username <username> \
-    --access-key <key> \
-    --campaign-id <id>
-```
-
-The script creates two test pages and one connection, checks every endpoint (including that a partial update keeps untouched fields), then relabels the pages `[TEST PAGE - SAFE TO DELETE]`. Delete them by hand in Scabard. Use `--keep` to skip the relabel.

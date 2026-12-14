@@ -28,7 +28,7 @@ Dry-run by default; ``--apply`` writes. Idempotent: a second run reports
 nothing to do.
 
 Usage:
-  python renumber_chapters.py --bible docs/ensemble/chapters.md \\
+  cg renumber_chapters --bible docs/ensemble/chapters.md \\
       --chapters-dir docs/chapters [--summary-map docs/ensemble/summary_map.yaml] \\
       [--apply]
 """
@@ -147,9 +147,12 @@ def normalise(text: str, prefix: str) -> str:
     return body.strip()
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+        prog="cg renumber_chapters",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     parser.add_argument("--bible", type=Path, required=True, help="Bible/master document")
     parser.add_argument("--chapters-dir", type=Path, required=True,
                         help="Directory of chapter_NN_<slug>.md split files")
@@ -159,7 +162,7 @@ def main() -> int:
                         help="Heading prefix (default: '# Chapter ')")
     parser.add_argument("--apply", action="store_true",
                         help="Write changes (default: dry-run report only)")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     if not args.bible.is_file():
         print(f"error: bible not found: {args.bible}", file=sys.stderr)

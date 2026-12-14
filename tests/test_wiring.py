@@ -56,7 +56,7 @@ def test_no_checkout_or_cwd_fallback(tmp_path, monkeypatch):
     (tmp_path / "config/wiring.yaml").write_text("dgx_model: retired\n")
     monkeypatch.chdir(tmp_path)
     assert load_wiring() == {}
-    with pytest.raises(RuntimeError, match="migrate_wiring --source-checkout"):
+    with pytest.raises(RuntimeError, match="cg migrate wiring --source-checkout"):
         assert_no_retired_wiring(tmp_path)
     assert (tmp_path / "config/wiring.yaml").is_file()
 
@@ -78,7 +78,7 @@ def test_checkout_startup_refuses_retired_file_before_build(tmp_path):
         capture_output=True, text=True,
     )
     assert result.returncode != 0
-    assert f"migrate_wiring --source-checkout {tmp_path}" in result.stderr
+    assert f"cg migrate wiring --source-checkout {tmp_path}" in result.stderr
     assert retired.is_file()
 
 

@@ -80,7 +80,7 @@ def test_guard_refuses_a_loose_md_without_the_publish_header(tmp_path):
     (npcs / "distilled").mkdir()
     with pytest.raises(DossierLayoutError) as exc:
         refuse_unmigrated_dossier_dir(npcs / "distilled")
-    assert "server.migrate_npc_dossiers" in str(exc.value)
+    assert "cg migrate npc_dossiers" in str(exc.value)
     assert "--propose" in str(exc.value) and "--apply" in str(exc.value)
     assert "eelrich-vane.md" in str(exc.value)
 
@@ -89,7 +89,7 @@ def test_guard_refuses_docs_npcs_itself_and_names_the_migration(tmp_path):
     npcs = _npcs(tmp_path)
     with pytest.raises(DossierLayoutError) as exc:
         refuse_unmigrated_dossier_dir(npcs)
-    assert "server.migrate_npc_dossiers" in str(exc.value)
+    assert "cg migrate npc_dossiers" in str(exc.value)
     with pytest.raises(DossierLayoutError):
         load_alias_map(npcs)
 
@@ -132,7 +132,7 @@ def test_registry_check_refuses_an_unmigrated_campaign(tmp_path, capsys):
     (camp / "docs" / "npcs").mkdir(parents=True)
     (camp / "docs" / "npcs" / "loose.md").write_text("x\n", encoding="utf-8")
     assert registry.main(["check", str(camp)]) == 1
-    assert "server.migrate_npc_dossiers" in capsys.readouterr().err
+    assert "cg migrate npc_dossiers" in capsys.readouterr().err
 
 
 def test_registry_check_reads_distilled_state_not_the_loose_dir(tmp_path, capsys):
@@ -158,7 +158,7 @@ def test_platform_discovery_refuses_unmigrated_with_409(tmp_path):
     (camp / "docs" / "npcs" / "loose.md").write_text("x\n", encoding="utf-8")
     with pytest.raises(HTTPException) as exc:
         PlatformConfigService.discover_campaign_paths(str(camp), str(camp))
-    assert exc.value.status_code == 409 and "server.migrate_npc_dossiers" in exc.value.detail
+    assert exc.value.status_code == 409 and "cg migrate npc_dossiers" in exc.value.detail
 
 
 def test_dossier_dir_default_is_the_single_declared_distilled_dir():
@@ -225,4 +225,4 @@ def test_get_context_refuses_an_unmigrated_docs_npcs_with_409(tmp_path):
                      encoding="utf-8")
     with pytest.raises(HTTPException) as exc:
         get_context("a", dossier_dir=str(npcs / "distilled"), cache_path=str(cache))
-    assert exc.value.status_code == 409 and "server.migrate_npc_dossiers" in exc.value.detail
+    assert exc.value.status_code == 409 and "cg migrate npc_dossiers" in exc.value.detail
