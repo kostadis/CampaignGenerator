@@ -158,6 +158,11 @@ const routes = [
         component: () => import('./views/grounding/SharedReview.vue'),
         meta: { reviewContext: 'npc' },
       },
+      {
+        path: 'who-is-who',
+        name: 'who-is-who',
+        component: () => import('./views/npcs/WhoIsWho.vue'),
+      },
     ],
   },
   {

@@ -16,7 +16,7 @@ from server.routers import (
     config_routes, connections, ensemble, grounding, prep,
     scene_editor, setup, planning_routes, party_routes, players_routes,
     projections, integrations, narration_wiki, npc_dossiers, summary_native,
-    review_routes, summary_native_delta, summary_native_lineage, story,
+    review_routes, summary_native_delta, summary_native_lineage, story, who_is_who,
 )
 
 app = FastAPI(title="CampaignGenerator")
@@ -77,6 +77,7 @@ app.include_router(players_routes.router, prefix="/api/players", tags=["players"
 app.include_router(projections.router, prefix="/api/projections", tags=["projections"])
 app.include_router(integrations.router, prefix="/api/integrations", tags=["integrations"])
 app.include_router(narration_wiki.router, prefix="/api/narration-wiki", tags=["narration-wiki"])
+app.include_router(who_is_who.router, prefix="/api/who-is-who", tags=["who-is-who"])
 
 # ── Static files (Vue build) ────────────────────────────────────────────────
 

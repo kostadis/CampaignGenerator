@@ -304,6 +304,7 @@ const navGroups: NavGroup[] = [
         items: [
           { label: 'NPC Dossiers', path: '/npcs/dossiers' },
           { label: 'Shared review', path: '/npcs/review' },
+          { label: 'Who Is Who', path: '/npcs/who-is-who' },
         ],
       },
     ],
