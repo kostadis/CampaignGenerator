@@ -16,7 +16,7 @@ from server.routers import (
     config_routes, connections, ensemble, grounding, prep,
     scene_editor, setup, planning_routes, party_routes, players_routes,
     projections, integrations, narration_wiki, npc_dossiers, summary_native,
-    review_routes, summary_native_delta, story,
+    review_routes, summary_native_delta, summary_native_lineage, story,
 )
 
 app = FastAPI(title="CampaignGenerator")
@@ -62,6 +62,7 @@ app.include_router(config_routes.router, prefix="/api/config", tags=["config"])
 app.include_router(grounding.router, prefix="/api/grounding", tags=["grounding"])
 app.include_router(summary_native.router, prefix="/api/grounding/summary-native", tags=["grounding"])
 app.include_router(summary_native_delta.router, prefix="/api/summary-native/delta", tags=["summary-native-delta"])
+app.include_router(summary_native_lineage.router, prefix="/api/summary-native/npc-lineage", tags=["summary-native-npc-lineage"])
 app.include_router(review_routes.router, prefix="/api/reviews", tags=["reviews"])
 app.include_router(npc_dossiers.router, prefix="/api/npc-dossiers", tags=["npc-dossiers"])
 app.include_router(ensemble.router, prefix="/api/ensemble", tags=["ensemble"])

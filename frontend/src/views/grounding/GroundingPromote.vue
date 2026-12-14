@@ -68,7 +68,8 @@ function claimsSelectionSaved(path: string) { sharedClaimsSelection.value = path
       <p class="subtitle">
         Check the drafted bundle for cross-document conflicts, then publish the four documents, timeline and
         references together. Drafts are built on <RouterLink to="/grounding/summary-native">Summary-native</RouterLink>;
-        sign-offs are recorded on <RouterLink to="/grounding/review">Shared review</RouterLink>.
+        sign-offs are recorded on <RouterLink to="/grounding/review">Shared review</RouterLink>;
+        published NPC renames and retirements live on <RouterLink to="/grounding/npc-lineage">NPC lineage</RouterLink>.
       </p>
       <p v-if="sharedClaimsSelection" class="subtitle selection-line" data-test="shared-claims-selection">
         Current server-saved claims selection: <code>{{ sharedClaimsSelection }}</code>

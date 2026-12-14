@@ -108,6 +108,11 @@ const routes = [
         name: 'grounding-authority',
         component: () => import('./views/grounding/GroundingAuthority.vue'),
       },
+      {
+        path: 'npc-lineage',
+        name: 'grounding-npc-lineage',
+        component: () => import('./views/grounding/NpcLineage.vue'),
+      },
     ],
   },
   {
