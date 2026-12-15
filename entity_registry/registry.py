@@ -1726,7 +1726,8 @@ def cmd_mark_vtt_only(args: argparse.Namespace) -> int:
                 body, eol = line[:-1], "\n"
             else:
                 body, eol = line, ""
-            raw_lines[idx] = f"{body.rstrip(' \t')} [vtt-only]{eol}"
+            cleaned_body = body.rstrip(" \t")
+            raw_lines[idx] = f"{cleaned_body} [vtt-only]{eol}"
         updated = "".join(raw_lines)
         fd, tmp_name = tempfile.mkstemp(prefix=".vtt_known_additions.", dir=str(ka_path.parent))
         try:
