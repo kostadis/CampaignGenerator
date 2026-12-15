@@ -24,6 +24,7 @@ typically — 24h SLA worst case):
 """
 
 import argparse
+import re
 import sys
 from pathlib import Path
 
@@ -158,8 +159,111 @@ def _build_prompts(vtt_path: Path, gm_path: Path,
     return system, user, dialogue, gmassist_body
 
 
-def _write_output(out_path: Path, enriched: str, declarations: dict[str, str]) -> None:
+_HEADING_RE = re.compile(r"^(#{2,3})\s+(.+?)\s*#*\s*$")
+_FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
+_SCENE_PREFIX_RE = re.compile(
+    r"^(?:scene\s+\d+\s*[:.\-\u2013\u2014]\s*|\d+(?:\.\d+)+\s*[:.\-\u2013\u2014]?\s*|\d+[.)]\s*)",
+    re.IGNORECASE,
+)
+_QUOTE_DASH_TABLE = str.maketrans({
+    "\u2018": "'",
+    "\u2019": "'",
+    "\u201c": '"',
+    "\u201d": '"',
+    "\u2013": "-",
+    "\u2014": "-",
+})
+
+
+def _normalize_heading(text: str, *, strip_scene_prefix: bool = False) -> str:
+    s = text.strip().translate(_QUOTE_DASH_TABLE)
+    s = re.sub(r"[*_`]+", "", s).strip()
+    if strip_scene_prefix:
+        s = _SCENE_PREFIX_RE.sub("", s).strip()
+    s = s.rstrip(":;.").strip()
+    return re.sub(r"\s+", " ", s).lower()
+
+
+def extract_expected_headings(markdown: str) -> dict[str, list[str]]:
+    """Extract top-level ``##`` sections and ``###`` scene headings under ``## Scenes``."""
+    sections: list[str] = []
+    scenes: list[str] = []
+    in_fence = False
+    in_scenes = False
+    for line in markdown.splitlines():
+        if _FENCE_RE.match(line):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        m = _HEADING_RE.match(line)
+        if not m:
+            continue
+        hashes, title = m.group(1), m.group(2).strip()
+        if hashes == "##":
+            sections.append(title)
+            in_scenes = _normalize_heading(title) == "scenes"
+        elif hashes == "###" and in_scenes:
+            scenes.append(title)
+    return {"sections": sections, "scenes": scenes}
+
+
+def check_completeness(
+    gmassist_or_expected: str | dict[str, list[str]],
+    enriched: str,
+    out_path: Path | None = None,
+) -> list[str]:
+    """Deterministically verify that every ``##`` section and ``###`` scene from
+    ``gm-assist.md`` survived into ``enriched`` in order. Prints warnings to stderr.
+    """
+    expected = (
+        extract_expected_headings(gmassist_or_expected)
+        if isinstance(gmassist_or_expected, str)
+        else gmassist_or_expected
+    )
+    actual = extract_expected_headings(enriched)
+    label = str(out_path) if out_path is not None else "session-summary.md"
+    findings: list[str] = []
+
+    actual_sections = {_normalize_heading(s) for s in actual["sections"]}
+    for sec in expected.get("sections", []):
+        if _normalize_heading(sec) not in actual_sections:
+            findings.append(f"{label}: missing section from gm-assist: ## {sec}")
+
+    actual_scene_positions: dict[str, int] = {}
+    for idx, sc in enumerate(actual["scenes"]):
+        key = _normalize_heading(sc, strip_scene_prefix=True)
+        actual_scene_positions.setdefault(key, idx)
+
+    surviving: list[tuple[str, int]] = []
+    for sc in expected.get("scenes", []):
+        key = _normalize_heading(sc, strip_scene_prefix=True)
+        if key not in actual_scene_positions:
+            findings.append(f"{label}: missing scene from gm-assist: ### {sc}")
+        else:
+            surviving.append((sc, actual_scene_positions[key]))
+
+    for (prev_name, prev_pos), (cur_name, cur_pos) in zip(surviving, surviving[1:]):
+        if cur_pos < prev_pos:
+            findings.append(
+                f"{label}: scenes reordered relative to gm-assist: "
+                f"### {cur_name} appears before ### {prev_name}"
+            )
+
+    for finding in findings:
+        print(f"Warning: {finding}", file=sys.stderr)
+    return findings
+
+
+def _write_output(
+    out_path: Path,
+    enriched: str,
+    declarations: dict[str, str],
+    expected_headings: dict[str, list[str]] | None = None,
+) -> None:
     review_pronouns(enriched, declarations, out_path)
+    if expected_headings is not None:
+        check_completeness(expected_headings, enriched, out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(enriched.rstrip() + "\n", encoding="utf-8")
     print(f"\nWrote enriched summary to {out_path} ({len(enriched):,} chars)")
@@ -195,12 +299,23 @@ def _run_streaming(args, system: str, user: str, vtt_path: Path,
         verbose=args.verbose,
     )
     print("=" * 60)
-    _write_output(out_path, enriched, args.pronoun_declarations)
+    _write_output(
+        out_path,
+        enriched,
+        args.pronoun_declarations,
+        expected_headings=extract_expected_headings(gmassist_body),
+    )
     if not args.no_log:
         _save_log(out_path, vtt_path, dialogue_len, gmassist_body, enriched, None)
 
 
-def _submit(args, system: str, user: str, out_path: Path) -> str:
+def _submit(
+    args,
+    system: str,
+    user: str,
+    out_path: Path,
+    expected_headings: dict[str, list[str]] | None = None,
+) -> str:
     client = client_from_args(args)
     request = build_batch_request(
         custom_id=CUSTOM_ID,
@@ -214,7 +329,7 @@ def _submit(args, system: str, user: str, out_path: Path) -> str:
           f"system: {len(system):,} chars | user: {len(user):,} chars]")
     batch_id = submit_batch(client, [request])
     sidecar = _sidecar_path(out_path)
-    write_batch_sidecar(sidecar, {
+    sidecar_payload = {
         "kind": SIDECAR_KIND,
         "batch_id": batch_id,
         "model": args.model,
@@ -222,7 +337,10 @@ def _submit(args, system: str, user: str, out_path: Path) -> str:
         "output": str(out_path),
         "pronoun_declarations": args.pronoun_declarations,
         "submitted_at": utc_now_iso(),
-    })
+    }
+    if expected_headings is not None:
+        sidecar_payload["expected_headings"] = expected_headings
+    write_batch_sidecar(sidecar, sidecar_payload)
     print(f"  Batch ID: {batch_id}")
     print(f"  Sidecar:  {sidecar}")
     return batch_id
@@ -232,7 +350,8 @@ def _collect_and_write(args, batch_id: str, out_path: Path,
                        vtt_path: Path | None = None,
                        dialogue_len: int | None = None,
                        gmassist_body: str | None = None,
-                       sidecar: Path | None = None) -> None:
+                       sidecar: Path | None = None,
+                       expected_headings: dict[str, list[str]] | None = None) -> None:
     client = client_from_args(args)
     print(f"\n[Collecting batch {batch_id}...]")
     results = collect_batch(client, batch_id)
@@ -246,7 +365,14 @@ def _collect_and_write(args, batch_id: str, out_path: Path,
               f"{record['status']} — {record.get('error')}", file=sys.stderr)
         sys.exit(1)
     enriched = record["text"] or ""
-    _write_output(out_path, enriched, args.pronoun_declarations)
+    if expected_headings is None and gmassist_body is not None:
+        expected_headings = extract_expected_headings(gmassist_body)
+    _write_output(
+        out_path,
+        enriched,
+        args.pronoun_declarations,
+        expected_headings=expected_headings,
+    )
     if record.get("usage"):
         print(f"  Usage: {record['usage']}")
     if sidecar and sidecar.exists():
@@ -354,7 +480,13 @@ def main() -> None:
                 args.pronoun_declarations = load_declarations(roster_path, out_path)
         except ValueError as exc:
             parser.error(str(exc))
-        _collect_and_write(args, batch_id, out_path, sidecar=sidecar)
+        _collect_and_write(
+            args,
+            batch_id,
+            out_path,
+            sidecar=sidecar,
+            expected_headings=payload.get("expected_headings"),
+        )
         return
 
     # ── Everything else: need VTT + gm-assist ──
@@ -406,8 +538,9 @@ def main() -> None:
         return
 
     # ── --batch --submit-only: detached, sidecar-based (unchanged; FR-012) ──
+    expected_headings = extract_expected_headings(gmassist_body)
     if args.submit_only:
-        _submit(args, system, user, out_path)
+        _submit(args, system, user, out_path, expected_headings=expected_headings)
         print("\nSubmit-only: exiting. Run with --batch --collect to retrieve later.")
         return
 
@@ -427,7 +560,12 @@ def main() -> None:
               file=sys.stderr)
         sys.exit(1)
     enriched = record["text"] or ""
-    _write_output(out_path, enriched, args.pronoun_declarations)
+    _write_output(
+        out_path,
+        enriched,
+        args.pronoun_declarations,
+        expected_headings=expected_headings,
+    )
     if record.get("usage"):
         print(f"  Usage: {record['usage']}")
     if not args.no_log:

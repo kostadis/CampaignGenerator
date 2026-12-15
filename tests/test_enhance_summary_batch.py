@@ -194,3 +194,175 @@ def test_legacy_undeclared_roster_needs_no_sheets_or_speaker_migration(tmp_path)
     )
 
     assert load_declarations(None, tmp_path / "gm-assist.md") == {}
+
+
+# ── Deterministic section & scene completeness check (#775) ──────────────
+
+
+RICH_GMASSIST = """\
+# Chapter 14: Tharok's Fury
+
+## Summary
+
+The party navigated the monastery and confronted Tharok.
+
+## Scenes
+
+### World Map Exposition & Political Tensions
+#### DM explains Verbobonc politics.
+- Bullet 1
+
+### The Library Riddle
+- Solved the water-cycle riddle.
+
+### The Ritual Chamber Battle
+- Fought High Cultist Tharok.
+
+## NPCs
+
+### High Cultist Tharok
+- Earth cultist leader.
+
+## Locations
+
+### Abandoned Monastery
+
+## Memorable Moments
+
+- "Not the chest!"
+"""
+
+
+def test_extract_expected_headings_scopes_scenes_and_ignores_code_fences():
+    md = RICH_GMASSIST + "\n```markdown\n## Fake Section\n### Fake Scene\n```\n"
+    expected = enhance_summary.extract_expected_headings(md)
+    assert expected["sections"] == [
+        "Summary", "Scenes", "NPCs", "Locations", "Memorable Moments"
+    ]
+    assert expected["scenes"] == [
+        "World Map Exposition & Political Tensions",
+        "The Library Riddle",
+        "The Ritual Chamber Battle",
+    ]
+
+
+def test_check_completeness_clean_with_minor_formatting_tolerances(capsys):
+    enriched = """\
+# Chapter 14: Tharok’s Fury
+
+## Summary
+Expanded summary.
+
+## Scenes
+
+### Scene 1: World Map Exposition & Political Tensions
+- Details.
+
+### **2. The Library Riddle**
+- Details.
+
+### 014.03 The Ritual Chamber Battle:
+- Details.
+
+## NPCs
+### High Cultist Tharok
+
+## Locations
+### Abandoned Monastery
+
+## Memorable Moments
+- Quotes.
+"""
+    findings = enhance_summary.check_completeness(RICH_GMASSIST, enriched, Path("session-summary.md"))
+    assert findings == []
+    assert capsys.readouterr().err == ""
+
+
+def test_check_completeness_detects_missing_section_missing_scene_and_reorder(capsys):
+    dropped = """\
+## Summary
+Short.
+
+## Scenes
+
+### The Ritual Chamber Battle
+- Moved before first scene.
+
+### World Map Exposition & Political Tensions
+- Still here, but reordered.
+
+## NPCs
+## Locations
+"""
+    findings = enhance_summary.check_completeness(RICH_GMASSIST, dropped, Path("out.md"))
+    err = capsys.readouterr().err
+    assert any("Memorable Moments" in f for f in findings)
+    assert any("The Library Riddle" in f for f in findings)
+    assert any("reordered" in f.lower() for f in findings)
+    assert "Warning:" in err
+    assert "Memorable Moments" in err
+    assert "The Library Riddle" in err
+
+
+def test_streaming_and_batch_collect_run_completeness_check(monkeypatch, tmp_path, capsys):
+    vtt_path = tmp_path / "session.vtt"
+    vtt_path.write_text(VTT_SAMPLE, encoding="utf-8")
+    gm_path = tmp_path / "gm-assist.md"
+    gm_path.write_text(RICH_GMASSIST, encoding="utf-8")
+    truncated = "## Summary\n\nOnly the summary survived.\n"
+
+    # 1. Live streaming path
+    stream_out = tmp_path / "stream-summary.md"
+    monkeypatch.setattr(enhance_summary, "client_from_args", lambda *a, **kw: object())
+    monkeypatch.setattr(enhance_summary, "stream_api", lambda *a, **kw: truncated)
+    monkeypatch.setattr(sys, "argv", [
+        "enhance_summary", str(vtt_path),
+        "--gmassist", str(gm_path),
+        "--output", str(stream_out),
+        "--no-log",
+    ])
+    enhance_summary.main()
+    err = capsys.readouterr().err
+    assert stream_out.exists()
+    assert "missing section" in err.lower() and "Scenes" in err
+    assert "The Library Riddle" in err
+
+    # 2. Detached --batch --submit-only -> --batch --collect (no --gmassist on collect)
+    batch_out = tmp_path / "batch-summary.md"
+    monkeypatch.setattr(enhance_summary, "submit_batch", lambda client, reqs: "batch-775")
+    monkeypatch.setattr(sys, "argv", [
+        "enhance_summary", str(vtt_path),
+        "--gmassist", str(gm_path),
+        "--output", str(batch_out),
+        "--batch", "--submit-only", "--no-log",
+    ])
+    enhance_summary.main()
+    sidecar = enhance_summary._sidecar_path(batch_out)
+    payload = campaignlib.read_batch_sidecar(sidecar)
+    assert payload["expected_headings"]["scenes"] == [
+        "World Map Exposition & Political Tensions",
+        "The Library Riddle",
+        "The Ritual Chamber Battle",
+    ]
+
+    monkeypatch.setattr(enhance_summary, "poll_batch", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        enhance_summary,
+        "collect_batch",
+        lambda client, bid: {
+            enhance_summary.CUSTOM_ID: {
+                "status": "succeeded", "text": truncated,
+                "stop_reason": "end_turn", "error": None, "usage": None,
+            }
+        },
+    )
+    capsys.readouterr()
+    monkeypatch.setattr(sys, "argv", [
+        "enhance_summary", "--output", str(batch_out),
+        "--batch", "--collect", "--no-log",
+    ])
+    enhance_summary.main()
+    collect_err = capsys.readouterr().err
+    assert batch_out.exists()
+    assert "Memorable Moments" in collect_err
+    assert "The Library Riddle" in collect_err
