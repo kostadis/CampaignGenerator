@@ -14,7 +14,7 @@ CampaignGenerator integrates with three external tools to give the AI and the GM
 
 - `kind: "drawer"` — MemPalace hit (verbatim prose / table) joined with rpglib metadata.
 - `kind: "statblock"` — MemPalace hit in `wing_bestiary`. Compact creature reference.
-- `kind: "candidate"`, `cost: "cheap"` — entity in the canonical 5etools tree (`fivetools_catalog`) that's not yet in the palace. Carries a `fivetools_ingest --filter` one-liner.
+- `kind: "candidate"`, `cost: "cheap"` — entity in the campaign-scoped 5etools index (`fivetools_catalog`, covering in-scope canonical books plus declared non-canonical `refs:` JSONs from `config/refs.yaml`) that's not yet in the palace. Carries a `fivetools_ingest --filter` one-liner. Pass `--full-library` (or `full_library=True` on MCP) to explicitly widen search to the entire canonical corpus.
 - `kind: "candidate"`, `cost: "expensive"` — PDF in rpg-library with no canonical-JSON equivalent. Carries a `pdf_to_5etools_v2.py convert` + `fivetools_ingest` command pair plus the `(book_id, relative_path, product_id)` identifier triple.
 
 Hard tier order: drawer/statblock > passage > cheap > expensive. No score normalization across sources. See `rlm_architecture.md` §9 for the canonical contract.
@@ -29,8 +29,12 @@ Writes go through **MemPalace's MCP server** (`pipelines/rlm/mempalace_client.py
 # 1. Convert (runs pdf-translators; review the JSON in adventure_editor afterwards)
 convert_book /mnt/g/path/to/book.pdf
 
-# 2. Ingest the approved JSON into MemPalace
-fivetools_ingest /mnt/g/path/to/book.json --book-id 7421
+# 2. Ingest the approved JSON into MemPalace (optionally enforcing campaign refs.yaml scope)
+cg fivetools_ingest /mnt/g/path/to/book.json --palace abyss --campaign-dir . --book-id 7421
+
+# Or batch-ingest declared refs: (and any explicitly chosen in-scope --canonical-source)
+cg fivetools_ingest --from-refs --campaign-dir . --palace abyss --dry-run
+cg fivetools_ingest --from-refs --campaign-dir . --palace abyss
 ```
 
 - Stat blocks route to `wing_bestiary/room_<sanitized-book-title>`.

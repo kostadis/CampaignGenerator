@@ -55,7 +55,7 @@ _DESCRIPTIONS = {
     "excerpt_misses": "Classify why summary-native support excerpts miss their cited targets.",
     "extract_facts": "Extract campaign facts from a session summary.",
     "facts_to_state": "Project extracted facts into entity state.",
-    "fivetools_catalog": "Build a name index for canonical 5etools data.",
+    "fivetools_catalog": "Build and search a 5etools name index (canonical and campaign-scoped).",
     "fivetools_ingest": "Import a 5etools JSON document into MemPalace.",
     "grounding_sections": "Build grounding documents from projected state.",
     "kanka_push": "Publish a world state document to Kanka.",

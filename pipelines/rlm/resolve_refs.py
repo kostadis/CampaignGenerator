@@ -258,7 +258,7 @@ def list_canonical_sources(data_root: Path) -> list[str]:
 
 def resolve_canonical(
     refs_doc: dict,
-    data_root: Path,
+    data_root: Path | None,
 ) -> tuple[str, list[str], list[str]]:
     """Return (mode, sources_in_scope, sources_excluded).
 
@@ -275,6 +275,10 @@ def resolve_canonical(
     excludes = {str(s) for s in excludes_raw}
 
     if canonical == "all" or canonical is None:
+        if data_root is None:
+            raise SystemExit(
+                "resolve_refs: fivetools_data root is required when 'canonical: all'"
+            )
         all_sources = list_canonical_sources(data_root)
         in_scope = [s for s in all_sources if s not in excludes]
         # Excluded items the user named but that don't exist in canonical — warn,
@@ -285,18 +289,24 @@ def resolve_canonical(
         return "all", in_scope, excluded_present
 
     if isinstance(canonical, list):
+        if excludes:
+            raise SystemExit(
+                "resolve_refs: 'canonical_exclude:' only applies when 'canonical: all'. "
+                "Remove the exclude list or switch canonical back to 'all'."
+            )
         whitelist = [str(s) for s in canonical]
+        if not whitelist:
+            return "whitelist", [], []
+        if data_root is None:
+            raise SystemExit(
+                "resolve_refs: fivetools_data root is required for canonical whitelist"
+            )
         all_sources = set(list_canonical_sources(data_root))
         unknown = [s for s in whitelist if s not in all_sources]
         if unknown:
             raise SystemExit(
                 f"resolve_refs: canonical whitelist contains unknown source code(s): {unknown}. "
                 f"Run with --status to see the canonical source list."
-            )
-        if excludes:
-            raise SystemExit(
-                "resolve_refs: 'canonical_exclude:' only applies when 'canonical: all'. "
-                "Remove the exclude list or switch canonical back to 'all'."
             )
         return "whitelist", whitelist, []
 
@@ -318,6 +328,51 @@ def in_scope_source_codes(scope: ResolvedScope) -> set[str] | None:
     if scope.canonical_mode == "all" and not scope.canonical_excluded:
         return None
     return set(scope.canonical_sources)
+
+
+def in_scope_ref_paths(scope: ResolvedScope) -> tuple[Path, ...]:
+    """Sorted, deduplicated absolute JSON paths for non-canonical ``refs:`` in scope."""
+    return tuple(sorted({ref.json_path.resolve() for ref in scope.refs}))
+
+
+def _stat_sig(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+def scope_file_signature(
+    campaign_dir: Path,
+) -> tuple[tuple[int, int] | None, tuple[int, int] | None]:
+    """Return ``(refs_sig, local_sig)`` stat pairs for live-reload change detection."""
+    campaign_dir = Path(campaign_dir).expanduser().resolve()
+    refs_path = config_path(campaign_dir, REFS_FILENAME)
+    local_path = config_path(campaign_dir, LOCAL_FILENAME)
+    return (_stat_sig(refs_path), _stat_sig(local_path))
+
+
+def resolve_campaign_scope(
+    campaign_dir: Path,
+    *,
+    required: bool = False,
+) -> ResolvedScope | None:
+    """Resolve ``<campaign_dir>/config/refs.yaml`` with fail-loudly semantics.
+
+    * When ``config/refs.yaml`` is absent: returns ``None`` if ``required=False``,
+      or raises ``SystemExit`` if ``required=True``.
+    * When ``config/refs.yaml`` is present: always resolves via :func:`resolve`;
+      any syntax, schema, unknown-source, missing-root, or missing-ref error
+      raises ``SystemExit`` rather than silently degrading to unrestricted scope.
+    """
+    campaign_dir = Path(campaign_dir).expanduser().resolve()
+    refs_path = config_path(campaign_dir, REFS_FILENAME)
+    if not refs_path.is_file():
+        if required:
+            raise SystemExit(f"resolve_refs: {refs_path.resolve()} not found")
+        return None
+    return resolve(campaign_dir)
 
 
 # ── Ref resolution ───────────────────────────────────────────────────────
@@ -421,9 +476,10 @@ def _resolve_path_entry(entry: dict, campaign_dir: Path) -> ResolvedRef:
     )
 
 
-def _required_roots(refs_list: list[dict], canonical_mode: str) -> set[str]:
+def _required_roots(refs_list: list[dict], canonical: Any) -> set[str]:
     required: set[str] = set()
-    if canonical_mode is not None:  # always need fivetools_data for canonical
+    # Explicit empty whitelist (`canonical: []`) needs no canonical 5etools tree.
+    if not (isinstance(canonical, list) and len(canonical) == 0):
         required.add("fivetools_data")
     for entry in refs_list:
         if "rpglib" in entry:
@@ -571,8 +627,9 @@ def resolve(campaign_dir: Path) -> ResolvedScope:
     roots = resolve_roots(local_doc, required)
 
     # Canonical first, then refs.
+    fivetools_root = roots["fivetools_data"].path if "fivetools_data" in roots else None
     canonical_mode, canonical_sources, canonical_excluded = resolve_canonical(
-        refs_doc, roots["fivetools_data"].path
+        refs_doc, fivetools_root
     )
 
     resolved_refs: list[ResolvedRef] = []

@@ -737,3 +737,300 @@ def test_fetch_library_maps_errors(monkeypatch):
         raise NotBuilt("build it")
     monkeypatch.setattr(lc, "load_library_config", nb)
     assert real("q", 5)["status"] == "not_built"
+
+
+# ── US1: CLI campaign scope parity (063-unify-refs-scope) ────────────────
+
+
+def _make_scoped_campaign(
+    tmp_path: Path,
+    *,
+    canonical: object = ("MM",),
+    canonical_exclude: list[str] | None = None,
+    sources: list[str] = ("MM", "MPMM", "OotA"),
+    local_root_override: Path | None = None,
+) -> tuple[Path, Path]:
+    """Create a campaign dir with config/refs.yaml + a fake canonical 5etools tree."""
+    import yaml
+
+    data_root = local_root_override or (tmp_path / "fivetools-data")
+    (data_root / "bestiary").mkdir(parents=True, exist_ok=True)
+    (data_root / "spells").mkdir(parents=True, exist_ok=True)
+    (data_root / "adventures.json").write_text(json.dumps({"adventure": []}), encoding="utf-8")
+    (data_root / "books.json").write_text(json.dumps({"book": []}), encoding="utf-8")
+    (data_root / "spells" / "index.json").write_text(json.dumps({}), encoding="utf-8")
+    bestiary_idx = {}
+    for src in sources:
+        fname = f"bestiary-{src.lower()}.json"
+        bestiary_idx[src] = fname
+        (data_root / "bestiary" / fname).write_text(
+            json.dumps({
+                "monster": [
+                    {"name": f"Goblin Scout ({src})", "source": src, "page": 1},
+                ]
+            }),
+            encoding="utf-8",
+        )
+    (data_root / "bestiary" / "index.json").write_text(
+        json.dumps(bestiary_idx), encoding="utf-8"
+    )
+
+    campaign = tmp_path / "campaign"
+    (campaign / "config").mkdir(parents=True, exist_ok=True)
+    refs_doc: dict = {"canonical": list(canonical) if isinstance(canonical, tuple) else canonical}
+    if canonical_exclude is not None:
+        refs_doc["canonical_exclude"] = canonical_exclude
+    (campaign / "config" / "refs.yaml").write_text(
+        yaml.safe_dump(refs_doc), encoding="utf-8"
+    )
+    (campaign / "config" / "refs.local.yaml").write_text(
+        yaml.safe_dump({"roots": {"fivetools_data": str(data_root)}}),
+        encoding="utf-8",
+    )
+    return campaign, data_root
+
+
+def _stub_cli_mempalace(monkeypatch):
+    class _SilentMP:
+        def __init__(self, palace=None):
+            self.palace = palace
+
+        def start(self):
+            pass
+
+        def close(self):
+            pass
+
+        def search_hierarchical(self, query, limit=10, max_depth=2):
+            return {"query": query, "path": {}, "results": [], "total_before_filter": 0, "fallback": False}
+
+    monkeypatch.setattr(rpgr, "MempalaceClient", _SilentMP)
+
+
+def test_cli_scopes_by_campaign_dir_and_full_library_overrides(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    campaign, _ = _make_scoped_campaign(tmp_path, canonical=("MM",))
+    _stub_cli_mempalace(monkeypatch)
+
+    rc = rpgr.main([
+        "Goblin", "--campaign-dir", str(campaign), "--no-expensive", "--no-library",
+    ])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["scope_status"] == "scoped"
+    sources = {h["source"] for h in out["hits"] if h["kind"] == "candidate"}
+    assert sources == {"MM"}
+
+    rc = rpgr.main([
+        "Goblin", "--campaign-dir", str(campaign), "--full-library",
+        "--no-expensive", "--no-library",
+    ])
+    assert rc == 0
+    full_out = json.loads(capsys.readouterr().out)
+    assert full_out["scope_status"] == "full_library"
+    full_sources = {h["source"] for h in full_out["hits"] if h["kind"] == "candidate"}
+    assert full_sources == {"MM", "MPMM", "OotA"}
+
+
+def test_cli_auto_detects_cwd_campaign_scope_and_refs_local_overrides_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    other_root = tmp_path / "wrong-env-root"
+    other_root.mkdir()
+    campaign, local_root = _make_scoped_campaign(
+        tmp_path, canonical="all", canonical_exclude=["MPMM"]
+    )
+    monkeypatch.chdir(campaign)
+    monkeypatch.setenv("FIVETOOLS_DATA_ROOT", str(other_root))
+    _stub_cli_mempalace(monkeypatch)
+
+    rc = rpgr.main(["Goblin", "--no-expensive", "--no-library"])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["scope_status"] == "scoped"
+    sources = {h["source"] for h in out["hits"] if h["kind"] == "candidate"}
+    assert sources == {"MM", "OotA"}
+    # Also verify refs.local.yaml root beat FIVETOOLS_DATA_ROOT
+    assert all(str(local_root) in h["file_path"] for h in out["hits"])
+
+
+def test_cli_source_filter_intersects_campaign_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    campaign, _ = _make_scoped_campaign(tmp_path, canonical=("MM",))
+    _stub_cli_mempalace(monkeypatch)
+
+    rc = rpgr.main([
+        "Goblin", "--campaign-dir", str(campaign), "--source", "MPMM",
+        "--no-expensive", "--no-library",
+    ])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert [h for h in out["hits"] if h["kind"] == "candidate"] == []
+
+    rc = rpgr.main([
+        "Goblin", "--campaign-dir", str(campaign), "--source", "MPMM",
+        "--full-library", "--no-expensive", "--no-library",
+    ])
+    assert rc == 0
+    out2 = json.loads(capsys.readouterr().out)
+    sources = {h["source"] for h in out2["hits"] if h["kind"] == "candidate"}
+    assert sources == {"MPMM"}
+
+
+def test_cli_absent_refs_reports_undeclared_and_malformed_refs_fails_loudly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    campaign = tmp_path / "no-refs-campaign"
+    (campaign / "config").mkdir(parents=True)
+    _stub_cli_mempalace(monkeypatch)
+
+    rc = rpgr.main([
+        "Goblin", "--campaign-dir", str(campaign),
+        "--no-cheap", "--no-expensive", "--no-library",
+    ])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["scope_status"] == "undeclared"
+
+    (campaign / "config" / "refs.yaml").write_text("canonical: [broken\n", encoding="utf-8")
+    with pytest.raises(SystemExit):
+        rpgr.main([
+            "Goblin", "--campaign-dir", str(campaign),
+            "--no-expensive", "--no-library",
+        ])
+
+
+# ── US2: Non-canonical refs in retrieve_scoped (063-unify-refs-scope) ────
+
+
+def test_retrieve_scoped_surfaces_declared_non_canonical_refs_including_empty_canonical(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import yaml
+    from pipelines.rlm import resolve_refs as rr
+
+    hb = tmp_path / "hb-goblins.json"
+    hb.write_text(
+        json.dumps({"monster": [{"name": "Goblin Artificer", "source": "HB"}]}),
+        encoding="utf-8",
+    )
+    campaign, data_root = _make_scoped_campaign(tmp_path, canonical=("MM",))
+    (campaign / "config" / "refs.yaml").write_text(
+        yaml.safe_dump({"canonical": ["MM"], "refs": [{"path": str(hb)}]}),
+        encoding="utf-8",
+    )
+    scope = rr.resolve(campaign)
+    fake_mp = FakeMempalaceClient(responses={
+        "mempalace_search_hierarchical": lambda **kw: {
+            "query": kw["query"], "path": {}, "results": [], "total_before_filter": 0, "fallback": False
+        },
+    })
+
+    out = rpgr.retrieve_scoped(
+        "Goblin",
+        scope=scope,
+        fivetools_data_root=data_root,
+        mp_client=fake_mp,
+        include_expensive=False,
+        include_library=False,
+    )
+    names = {h["name"] for h in out["hits"] if h["kind"] == "candidate"}
+    assert names == {"Goblin Scout (MM)", "Goblin Artificer"}
+
+    # Pure-homebrew empty canonical scope with no fivetools_data_root at all
+    monkeypatch.delenv("FIVETOOLS_DATA_ROOT", raising=False)
+    monkeypatch.setitem(rr._DEFAULT_ROOTS, "fivetools_data", None)
+    hb_camp = tmp_path / "hb-only"
+    (hb_camp / "config").mkdir(parents=True)
+    (hb_camp / "config" / "refs.yaml").write_text(
+        yaml.safe_dump({"canonical": [], "refs": [{"path": str(hb)}]}),
+        encoding="utf-8",
+    )
+    hb_scope = rr.resolve(hb_camp)
+    out_hb = rpgr.retrieve_scoped(
+        "Goblin",
+        scope=hb_scope,
+        fivetools_data_root=None,
+        mp_client=fake_mp,
+        include_expensive=False,
+        include_library=False,
+    )
+    assert [h["name"] for h in out_hb["hits"] if h["kind"] == "candidate"] == ["Goblin Artificer"]
+
+
+# ── SC-001: 4-surface scope parity test (063-unify-refs-scope) ───────────
+
+
+def test_four_surface_scope_parity_canonical_plus_non_canonical_refs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    """SC-001: fivetools_catalog, rpg_retriever, dossier_proposer, and mcp_server.rpg_search
+    return identical in-scope (name, source, file_path) candidate sets for the same campaign."""
+    import yaml
+    from pipelines.rlm import dossier_proposer as dp
+    from pipelines.rlm import fivetools_catalog as fc
+    from pipelines.rlm import mcp_server
+
+    hb = tmp_path / "hb-goblin.json"
+    hb.write_text(
+        json.dumps({"monster": [{"name": "Goblin Scribe", "source": "HB", "page": 3}]}),
+        encoding="utf-8",
+    )
+    campaign, data_root = _make_scoped_campaign(tmp_path, canonical=("MM",))
+    (campaign / "config" / "refs.yaml").write_text(
+        yaml.safe_dump({"canonical": ["MM"], "refs": [{"path": str(hb)}]}),
+        encoding="utf-8",
+    )
+    _stub_cli_mempalace(monkeypatch)
+    monkeypatch.setattr(mcp_server, "campaign_dir", campaign)
+    monkeypatch.setattr(mcp_server, "_resolve_rpg_library_url", lambda: None)
+    monkeypatch.setattr(mcp_server, "_resolve_palace_path", lambda: None)
+
+    # 1. cg fivetools_catalog search
+    assert fc.main(["search", "Goblin", "--campaign-dir", str(campaign)]) == 0
+    cat_hits = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.strip()]
+    cat_set = {(h["name"], h["source"], h["file"]) for h in cat_hits}
+
+    # 2. cg rpg_retriever
+    assert rpgr.main([
+        "Goblin", "--campaign-dir", str(campaign), "--no-expensive", "--no-library",
+    ]) == 0
+    ret_out = json.loads(capsys.readouterr().out)
+    ret_set = {
+        (h["name"], h["source"], h["file_path"])
+        for h in ret_out["hits"]
+        if h["kind"] == "candidate"
+    }
+
+    # 3. cg dossier_proposer (via propose() with CLI-resolved scope via main --print)
+    assert dp.main([
+        "Goblin", "--campaign-dir", str(campaign), "--print",
+        "--no-expensive", "--no-library",
+    ]) == 0
+    dp_md = capsys.readouterr().out
+
+    # 4. mcp_server.rpg_search
+    mcp_raw = mcp_server.rpg_search(
+        "Goblin", include_expensive=False, include_library=False
+    )
+    assert not mcp_raw.startswith("Error"), mcp_raw
+    mcp_out = json.loads(mcp_raw)
+    mcp_set = {
+        (h["name"], h["source"], h["file_path"])
+        for h in mcp_out["hits"]
+        if h["kind"] == "candidate"
+    }
+
+    expected = {
+        ("Goblin Scout (MM)", "MM", str((data_root / "bestiary" / "bestiary-mm.json").resolve())),
+        ("Goblin Scribe", "HB", str(hb.resolve())),
+    }
+    assert cat_set == expected
+    assert ret_set == expected
+    assert mcp_set == expected
+    for name, _src, fp in expected:
+        assert name in dp_md and fp in dp_md
+    assert "Goblin Scout (MPMM)" not in dp_md
+    assert "Goblin Scout (OotA)" not in dp_md

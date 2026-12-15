@@ -59,8 +59,9 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterator, Sequence
 
 # mempalace_client and resolve_refs live in the separate pipelines/rlm/
 # cluster — a cross-cluster absolute import, not an intra-package one.
@@ -354,6 +355,28 @@ def detect_doc_kind(raw: Any) -> str:
             return "catalog"
 
     return "unknown"
+
+
+def adventure_source_code(raw: Any) -> str:
+    """Extract the 5etools source code from an adventure/book document, or ``""``.
+
+    Shared by both ``fivetools_catalog`` and ``fivetools_ingest`` so adventure
+    source attribution has a single definition (Constitution Principle V).
+    """
+    if not isinstance(raw, dict):
+        return ""
+    srcs = ((raw.get("_meta") or {}).get("sources") or [])
+    if srcs and isinstance(srcs[0], dict):
+        s = srcs[0].get("json") or srcs[0].get("abbreviation")
+        if isinstance(s, str) and s:
+            return s
+    for key in ("adventure", "book"):
+        v = raw.get(key)
+        if isinstance(v, list) and v and isinstance(v[0], dict):
+            s = v[0].get("source") or v[0].get("id")
+            if isinstance(s, str) and s:
+                return s
+    return ""
 
 
 def iter_catalog_entities(raw: dict) -> Iterator[tuple[str, dict]]:
@@ -737,6 +760,38 @@ def file_signature(json_path: Path) -> dict:
     }
 
 
+# ── Scope errors & batch target model ────────────────────────────────────
+
+
+class ScopeRefusalError(Exception):
+    """Raised when campaign ``refs.yaml`` scope refuses an ingest operation."""
+
+
+@dataclass(frozen=True)
+class CampaignIngestTarget:
+    """One resolved target in a ``--from-refs`` campaign batch ingest plan."""
+
+    kind: str  # "ref" | "canonical_source"
+    doc_kind: str  # "adventure" | "catalog" | "unknown"
+    json_path: Path
+    source_code: str | None = None
+    book_id: int | None = None
+    abstract: str = ""
+
+
+def _scope_filter_key(
+    filters: dict[str, str] | None,
+    in_scope_sources: set[str] | None,
+    *,
+    is_declared_ref: bool,
+) -> str:
+    if in_scope_sources is None or is_declared_ref:
+        return json.dumps(filters or {}, sort_keys=True)
+    payload: dict[str, Any] = dict(filters or {})
+    payload["_scope"] = sorted(s.lower() for s in in_scope_sources)
+    return json.dumps(payload, sort_keys=True)
+
+
 # ── Main ingest ──────────────────────────────────────────────────────────
 
 
@@ -750,13 +805,16 @@ def build_drawers_from_json(
     filters: dict[str, str] | None = None,
     data_root: Path | None = None,
     json_path: Path | None = None,
+    in_scope_sources: set[str] | None = None,
+    scope_stats: dict[str, Any] | None = None,
 ) -> list[dict]:
     """Walk a 5etools JSON document and return every drawer-ready dict.
 
     Dispatches on ``kind`` — adventure-shaped docs go through the
     section/scene walker; catalog-shaped docs iterate every wrapper-key
-    list, optionally apply ``filters``, resolve ``_copy`` references,
-    and route each entity through :func:`build_drawer_catalog`.
+    list, optionally apply ``filters`` and ``in_scope_sources``, resolve
+    ``_copy`` references, and route each entity through
+    :func:`build_drawer_catalog`.
     """
     if kind is None:
         kind = detect_doc_kind(raw)
@@ -779,6 +837,8 @@ def build_drawers_from_json(
             filters=filters or {},
             data_root=data_root,
             json_path=json_path,
+            in_scope_sources=in_scope_sources,
+            scope_stats=scope_stats,
         )
 
     logger.warning(
@@ -842,6 +902,8 @@ def _build_drawers_catalog(
     filters: dict[str, str],
     data_root: Path | None,
     json_path: Path | None,
+    in_scope_sources: set[str] | None = None,
+    scope_stats: dict[str, Any] | None = None,
 ) -> list[dict]:
     """Build drawers for every catalog entity in the doc.
 
@@ -849,10 +911,11 @@ def _build_drawers_catalog(
 
     1. Collect every entity for that key.
     2. Optionally apply ``filters`` (drops non-matching entities early).
-    3. Resolve ``_copy`` references — same-file pool first, then
+    3. Optionally apply ``in_scope_sources`` campaign scope filter.
+    4. Resolve ``_copy`` references — same-file pool first, then
        cross-file dependencies via ``_meta.dependencies`` if a data
        root is available.
-    4. Route each entity through :func:`build_drawer_catalog`.
+    5. Route each entity through :func:`build_drawer_catalog`.
     """
     if not isinstance(raw, dict):
         return []
@@ -861,6 +924,11 @@ def _build_drawers_catalog(
     for prop, entity in iter_catalog_entities(raw):
         by_prop.setdefault(prop, []).append(entity)
 
+    in_scope_lower = (
+        {s.lower() for s in in_scope_sources}
+        if in_scope_sources is not None
+        else None
+    )
     drawers: list[dict] = []
     auto_data_root = data_root or _autodetect_data_root(json_path)
 
@@ -868,9 +936,30 @@ def _build_drawers_catalog(
         # Filtering happens BEFORE _copy resolution so we don't load
         # dependency files for entities we're about to drop.
         if filters:
-            kept = [e for e in entities if matches_filter(e, filters)]
+            matched = [e for e in entities if matches_filter(e, filters)]
         else:
-            kept = list(entities)
+            matched = list(entities)
+
+        if scope_stats is not None:
+            scope_stats["matched_before_scope"] = (
+                scope_stats.get("matched_before_scope", 0) + len(matched)
+            )
+
+        if in_scope_lower is not None:
+            kept: list[dict] = []
+            for e in matched:
+                src = e.get("source")
+                if isinstance(src, str) and src.lower() in in_scope_lower:
+                    kept.append(e)
+                elif scope_stats is not None:
+                    scope_stats["skipped_out_of_scope"] = (
+                        scope_stats.get("skipped_out_of_scope", 0) + 1
+                    )
+                    scope_stats.setdefault("skipped_sources", set()).add(
+                        src if isinstance(src, str) and src else "<unknown>"
+                    )
+        else:
+            kept = matched
 
         if not kept:
             continue
@@ -951,16 +1040,36 @@ def ingest_file(
     strict: bool = False,
     filters: dict[str, str] | None = None,
     data_root: Path | None = None,
+    scope: resolve_refs.ResolvedScope | None = None,
+    full_library: bool = False,
 ) -> dict:
     """Ingest one 5etools JSON. Returns a report dict."""
     if not json_path.is_file():
         raise SystemExit(f"fivetools_ingest: {json_path} is not a file")
 
+    scope_applied = scope is not None and not full_library
+    is_declared_ref = False
+    if scope_applied and scope is not None:
+        resolved_json = json_path.resolve()
+        ref_by_path = {r.json_path.resolve(): r for r in scope.refs}
+        matched_ref = ref_by_path.get(resolved_json)
+        if matched_ref is not None:
+            is_declared_ref = True
+            if book_id is None and matched_ref.book_id is not None:
+                book_id = matched_ref.book_id
+        in_scope_sources = (
+            None if is_declared_ref else resolve_refs.in_scope_source_codes(scope)
+        )
+    else:
+        in_scope_sources = None
+
     sig = file_signature(json_path)
-    # Sidecar is keyed on (path, palace, filter) so the same JSON ingested
-    # into multiple palaces, or with different filters, gets independent
-    # idempotence records. Critical for cross-campaign disambiguation.
-    cur_filter_key = json.dumps(filters or {}, sort_keys=True)
+    # Sidecar is keyed on (path, palace, filter[, scope]) so the same JSON
+    # ingested into multiple palaces, with different filters, or after
+    # widening refs.yaml scope gets independent idempotence records.
+    cur_filter_key = _scope_filter_key(
+        filters, in_scope_sources, is_declared_ref=is_declared_ref
+    )
     prior = read_state(json_path, palace=palace, filter_key=cur_filter_key)
     if prior and not force:
         if (
@@ -977,6 +1086,16 @@ def ingest_file(
 
     raw = json.loads(json_path.read_text(encoding="utf-8"))
     kind = detect_doc_kind(raw)
+
+    if in_scope_sources is not None and kind == "adventure":
+        in_scope_lower = {s.lower() for s in in_scope_sources}
+        adv_src = adventure_source_code(raw)
+        if not adv_src or adv_src.lower() not in in_scope_lower:
+            raise ScopeRefusalError(
+                f"{json_path} (source {adv_src or '<unknown>'!r}) is outside campaign "
+                "refs.yaml scope. Pass --full-library to override."
+            )
+
     errors = validate_doc(raw, kind, pdf_translators, strict=strict)
     if errors:
         logger.warning(
@@ -1003,6 +1122,11 @@ def ingest_file(
     )
     book_room_slug = sanitize_room_slug(display_title)
 
+    scope_stats: dict[str, Any] = {
+        "matched_before_scope": 0,
+        "skipped_out_of_scope": 0,
+        "skipped_sources": set(),
+    }
     drawers = build_drawers_from_json(
         raw,
         book=book,
@@ -1012,7 +1136,29 @@ def ingest_file(
         filters=filters,
         data_root=data_root,
         json_path=json_path,
+        in_scope_sources=in_scope_sources,
+        scope_stats=scope_stats if in_scope_sources is not None else None,
     )
+
+    if (
+        in_scope_sources is not None
+        and kind == "catalog"
+        and scope_stats["matched_before_scope"] > 0
+        and scope_stats["skipped_out_of_scope"] == scope_stats["matched_before_scope"]
+    ):
+        skipped_list = sorted(scope_stats["skipped_sources"])
+        raise ScopeRefusalError(
+            f"{json_path} contains only out-of-scope canonical source(s) {skipped_list} "
+            "under campaign refs.yaml. Pass --full-library to override."
+        )
+
+    scope_report_fields: dict[str, Any] = {}
+    if scope_applied:
+        scope_report_fields = {
+            "scope_applied": True,
+            "skipped_out_of_scope": scope_stats["skipped_out_of_scope"],
+            "skipped_sources": sorted(scope_stats["skipped_sources"]),
+        }
 
     if dry_run:
         return {
@@ -1024,6 +1170,7 @@ def ingest_file(
             "validation_errors": errors,
             "drawer_count": len(drawers),
             "drawers_preview": drawers[:3],
+            **scope_report_fields,
         }
 
     owns_client = mp_client is None
@@ -1073,18 +1220,273 @@ def ingest_file(
         "book_id": (book or {}).get("id"),
         "drawer_count": len(drawers),
         "validation_errors": errors,
+        **scope_report_fields,
+    }
+
+
+def _iter_canonical_json_files(root: Path) -> Iterator[Path]:
+    for p in sorted(root.rglob("*.json")):
+        if p.name.startswith(".") or p.name == "index.json" or p.name.startswith("foundry-"):
+            continue
+        if "node_modules" in p.parts:
+            continue
+        yield p
+
+
+def resolve_canonical_source_files(
+    data_root: Path, source_code: str
+) -> list[CampaignIngestTarget]:
+    """Find every canonical JSON file under ``data_root`` containing ``source_code``."""
+    data_root = Path(data_root).expanduser().resolve()
+    target_lower = source_code.lower()
+    targets: list[CampaignIngestTarget] = []
+    for p in _iter_canonical_json_files(data_root):
+        try:
+            raw = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        kind = detect_doc_kind(raw)
+        if kind == "adventure":
+            if adventure_source_code(raw).lower() == target_lower:
+                targets.append(
+                    CampaignIngestTarget(
+                        kind="canonical_source",
+                        doc_kind="adventure",
+                        json_path=p.resolve(),
+                        source_code=source_code,
+                        abstract=f"{source_code}:{p.relative_to(data_root)}",
+                    )
+                )
+        elif kind == "catalog":
+            if any(
+                isinstance(ent.get("source"), str)
+                and ent["source"].lower() == target_lower
+                for _, ent in iter_catalog_entities(raw)
+            ):
+                targets.append(
+                    CampaignIngestTarget(
+                        kind="canonical_source",
+                        doc_kind="catalog",
+                        json_path=p.resolve(),
+                        source_code=source_code,
+                        abstract=f"{source_code}:{p.relative_to(data_root)}",
+                    )
+                )
+    targets.sort(key=lambda t: (str(t.json_path), t.source_code or ""))
+    return targets
+
+
+def plan_campaign_ingest(
+    scope: resolve_refs.ResolvedScope,
+    *,
+    canonical_sources: Sequence[str] = (),
+) -> list[CampaignIngestTarget]:
+    """Build a deterministic ingest plan from declared ``scope.refs`` and explicit ``canonical_sources``."""
+    allowed_by_lower = {s.lower(): s for s in scope.canonical_sources}
+    validated_codes: list[str] = []
+    seen_codes: set[str] = set()
+    for code in canonical_sources:
+        key = code.lower()
+        if key not in allowed_by_lower:
+            raise ScopeRefusalError(
+                f"canonical source {code!r} is not in campaign refs.yaml scope"
+            )
+        if key not in seen_codes:
+            seen_codes.add(key)
+            validated_codes.append(allowed_by_lower[key])
+
+    targets: list[CampaignIngestTarget] = []
+    for ref in scope.refs:
+        try:
+            raw = json.loads(ref.json_path.read_text(encoding="utf-8"))
+            doc_kind = detect_doc_kind(raw)
+        except (OSError, json.JSONDecodeError):
+            doc_kind = "unknown"
+        targets.append(
+            CampaignIngestTarget(
+                kind="ref",
+                doc_kind=doc_kind,
+                json_path=ref.json_path.resolve(),
+                source_code=None,
+                book_id=ref.book_id,
+                abstract=ref.abstract,
+            )
+        )
+
+    if validated_codes:
+        if "fivetools_data" not in scope.roots:
+            raise ScopeRefusalError(
+                "fivetools_data root is not configured for --canonical-source"
+            )
+        data_root = scope.roots["fivetools_data"].path
+        for code in validated_codes:
+            found = resolve_canonical_source_files(data_root, code)
+            if not found:
+                raise ScopeRefusalError(
+                    f"no canonical JSON files found for source {code!r} under {data_root}"
+                )
+            targets.extend(found)
+
+    if not targets:
+        raise ScopeRefusalError(
+            "nothing selected to ingest: config/refs.yaml declares no refs: entries "
+            "and no --canonical-source was specified."
+        )
+    return targets
+
+
+def ingest_campaign_refs(
+    scope: resolve_refs.ResolvedScope,
+    *,
+    campaign_dir: Path,
+    palace: str,
+    canonical_sources: Sequence[str] = (),
+    rpg_library_url: str | None,
+    pdf_translators: Path,
+    mp_client: MempalaceClient | None = None,
+    force: bool = False,
+    replace: bool = False,
+    dry_run: bool = False,
+    strict: bool = False,
+    data_root: Path | None = None,
+) -> dict:
+    """Ingest declared campaign ``refs:`` and any explicitly selected canonical sources."""
+    targets = plan_campaign_ingest(scope, canonical_sources=canonical_sources)
+    effective_data_root = data_root or (
+        scope.roots["fivetools_data"].path if "fivetools_data" in scope.roots else None
+    )
+
+    reports: list[dict] = []
+    if dry_run:
+        for t in targets:
+            target_filters = (
+                {"source": t.source_code}
+                if t.kind == "canonical_source" and t.doc_kind == "catalog" and t.source_code
+                else None
+            )
+            rep = ingest_file(
+                t.json_path,
+                palace=palace,
+                book_id=t.book_id,
+                rpg_library_url=rpg_library_url,
+                pdf_translators=pdf_translators,
+                force=force,
+                replace=replace,
+                dry_run=True,
+                strict=strict,
+                filters=target_filters,
+                data_root=effective_data_root,
+                scope=scope,
+            )
+            reports.append({
+                "kind": t.kind,
+                "doc_kind": t.doc_kind,
+                "abstract": t.abstract,
+                "json_path": str(t.json_path),
+                "source_code": t.source_code,
+                "status": rep["status"],
+                "drawer_count": rep.get("drawer_count", rep.get("drawers_emitted", 0)),
+            })
+        return {
+            "status": "dry-run",
+            "campaign_dir": str(campaign_dir.resolve()),
+            "palace": palace,
+            "target_count": len(targets),
+            "total_drawers": sum(r["drawer_count"] for r in reports),
+            "targets": reports,
+        }
+
+    owns_client = mp_client is None
+    if owns_client:
+        mp_client = MempalaceClient(palace=palace)
+        mp_client.start()
+    try:
+        for t in targets:
+            target_filters = (
+                {"source": t.source_code}
+                if t.kind == "canonical_source" and t.doc_kind == "catalog" and t.source_code
+                else None
+            )
+            rep = ingest_file(
+                t.json_path,
+                palace=palace,
+                book_id=t.book_id,
+                rpg_library_url=rpg_library_url,
+                pdf_translators=pdf_translators,
+                mp_client=mp_client,
+                force=force,
+                replace=replace,
+                dry_run=False,
+                strict=strict,
+                filters=target_filters,
+                data_root=effective_data_root,
+                scope=scope,
+            )
+            reports.append({
+                "kind": t.kind,
+                "doc_kind": t.doc_kind,
+                "abstract": t.abstract,
+                "json_path": str(t.json_path),
+                "source_code": t.source_code,
+                "status": rep["status"],
+                "drawer_count": rep.get("drawer_count", rep.get("drawers_emitted", 0)),
+            })
+    finally:
+        if owns_client:
+            mp_client.close()
+
+    ingested_count = sum(1 for r in reports if r["status"] == "ingested")
+    unchanged_count = sum(1 for r in reports if r["status"] == "unchanged")
+    return {
+        "status": "ingested",
+        "campaign_dir": str(campaign_dir.resolve()),
+        "palace": palace,
+        "target_count": len(targets),
+        "ingested_count": ingested_count,
+        "unchanged_count": unchanged_count,
+        "total_drawers": sum(r["drawer_count"] for r in reports),
+        "targets": reports,
     }
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[1] if __doc__ else None)
-    parser.add_argument("json_path", type=Path, help="Path to the 5etools JSON file.")
+    parser.add_argument(
+        "json_path",
+        type=Path,
+        nargs="?",
+        default=None,
+        help="Path to the 5etools JSON file (omit when using --from-refs).",
+    )
     parser.add_argument(
         "--palace",
         required=True,
         help="Palace alias or absolute path (forwarded to mempalace-mcp). "
         "Required: silent default-palace resolution at the mempalace-mcp "
         "layer was footgun-prone (drawers landing in the wrong campaign).",
+    )
+    parser.add_argument(
+        "--campaign-dir",
+        type=Path,
+        default=None,
+        help="Campaign workspace directory; enforce its config/refs.yaml scope.",
+    )
+    parser.add_argument(
+        "--full-library",
+        action="store_true",
+        help="Bypass config/refs.yaml campaign scope guard for a single-file ingest.",
+    )
+    parser.add_argument(
+        "--from-refs",
+        action="store_true",
+        help="Batch-ingest declared refs: (and any --canonical-source) from --campaign-dir/config/refs.yaml.",
+    )
+    parser.add_argument(
+        "--canonical-source",
+        action="append",
+        default=[],
+        metavar="CODE",
+        help="Repeatable with --from-refs: explicitly include an in-scope canonical source code.",
     )
     parser.add_argument(
         "--book-id",
@@ -1144,7 +1546,22 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Print the ingest plan (counts + preview) without writing drawers.",
     )
     parser.add_argument("-v", "--verbose", action="store_true")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+
+    if args.from_refs:
+        if args.json_path is not None:
+            parser.error("json_path cannot be combined with --from-refs")
+        if args.campaign_dir is None:
+            parser.error("--from-refs requires --campaign-dir")
+        if args.full_library:
+            parser.error("--full-library cannot be combined with --from-refs")
+    else:
+        if args.json_path is None:
+            parser.error("json_path is required unless --from-refs is specified")
+        if args.canonical_source:
+            parser.error("--canonical-source requires --from-refs")
+
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1154,24 +1571,58 @@ def main(argv: list[str] | None = None) -> int:
         format="%(levelname)s %(name)s: %(message)s",
     )
     try:
-        filters = parse_filter_spec(args.filter)
-    except ValueError as exc:
-        raise SystemExit(f"fivetools_ingest: {exc}")
-    report = ingest_file(
-        args.json_path,
-        palace=args.palace,
-        book_id=args.book_id,
-        rpg_library_url=args.rpg_library_url,
-        pdf_translators=args.pdf_translators,
-        force=args.force,
-        replace=args.replace,
-        dry_run=args.dry_run,
-        strict=args.strict,
-        filters=filters,
-        data_root=args.fivetools_data_root,
-    )
-    print(json.dumps(report, indent=2, default=str))
-    return 0
+        if args.from_refs:
+            scope = resolve_refs.resolve_campaign_scope(args.campaign_dir, required=True)
+            assert scope is not None
+            report = ingest_campaign_refs(
+                scope,
+                campaign_dir=args.campaign_dir,
+                palace=args.palace,
+                canonical_sources=args.canonical_source,
+                rpg_library_url=args.rpg_library_url,
+                pdf_translators=args.pdf_translators,
+                force=args.force,
+                replace=args.replace,
+                dry_run=args.dry_run,
+                strict=args.strict,
+                data_root=args.fivetools_data_root,
+            )
+            print(json.dumps(report, indent=2, default=str))
+            return 0
+
+        try:
+            filters = parse_filter_spec(args.filter)
+        except ValueError as exc:
+            raise SystemExit(f"fivetools_ingest: {exc}")
+
+        scope = None
+        if args.campaign_dir is not None and not args.full_library:
+            scope = resolve_refs.resolve_campaign_scope(args.campaign_dir, required=True)
+
+        effective_data_root = args.fivetools_data_root
+        if effective_data_root is None and scope is not None and "fivetools_data" in scope.roots:
+            effective_data_root = scope.roots["fivetools_data"].path
+
+        report = ingest_file(
+            args.json_path,
+            palace=args.palace,
+            book_id=args.book_id,
+            rpg_library_url=args.rpg_library_url,
+            pdf_translators=args.pdf_translators,
+            force=args.force,
+            replace=args.replace,
+            dry_run=args.dry_run,
+            strict=args.strict,
+            filters=filters,
+            data_root=effective_data_root,
+            scope=scope,
+            full_library=args.full_library,
+        )
+        print(json.dumps(report, indent=2, default=str))
+        return 0
+    except ScopeRefusalError as exc:
+        print(f"fivetools_ingest: {exc}", file=sys.stderr)
+        raise SystemExit(2)
 
 
 if __name__ == "__main__":  # pragma: no cover

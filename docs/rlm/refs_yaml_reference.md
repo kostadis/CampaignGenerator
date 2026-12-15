@@ -1,12 +1,14 @@
 # refs.yaml reference
 
-`refs.yaml` declares the 5etools MCP server scope for a campaign. It lives at
-the campaign root alongside `config.yaml` and is git-tracked. Its per-machine
-companion `refs.local.yaml` is git-ignored and holds the root directory paths
-that vary between machines.
+`refs.yaml` is the single scope authority for 5etools content in a campaign. It
+lives at `<campaign>/config/refs.yaml` alongside `config.yaml` and is
+git-tracked. Its per-machine companion `<campaign>/config/refs.local.yaml` is
+git-ignored and holds the root directory paths that vary between machines.
 
-`pipelines/rlm/resolve_refs.py` reads both files; `pipelines/rlm/launch_5etools_mcp.py` calls it to build
-the per-campaign runtime tree.
+`pipelines/rlm/resolve_refs.py` reads both files; `cg launch_5etools_mcp`,
+`cg fivetools_catalog`, `cg rpg_retriever`, `cg dossier_proposer`,
+`cg fivetools_ingest`, and `mcp_server` (`rpg_search` / `propose_dossier`) all
+consume the same resolved scope.
 
 ---
 
@@ -48,6 +50,7 @@ refs:
 |---|---|
 | `all` (default) | Every source code found in the 5etools data tree is in scope. Use `canonical_exclude:` to drop specific ones. |
 | `[MM, PHB, OotA, …]` | Explicit whitelist. Only these source codes are in scope. `canonical_exclude:` is an error in this mode. |
+| `[]` | Empty canonical whitelist (zero canonical entities; does not require a canonical `fivetools_data` root when used with non-canonical `refs:`). |
 
 Source codes are uppercase identifiers like `MM`, `PHB`, `OotA`, `XPHB`. Run
 `launch_5etools_mcp --campaign-dir . --status` to see all available

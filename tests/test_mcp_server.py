@@ -158,29 +158,23 @@ class TestResolveCampaignScope:
         assert result.canonical_mode == "whitelist"
         assert result.canonical_sources == ["MM"]
 
-    def test_malformed_refs_yaml_top_level_list_returns_none(self, tmp_path: Path):
-        """A refs.yaml that parses as YAML but isn't a mapping (a bare list
-        at the top level) is a different resolve_refs.load_refs() failure
-        mode than "file missing" — still funnels through the same
-        try/except SystemExit and must still degrade to None, not raise.
-        """
+    def test_malformed_refs_yaml_top_level_list_raises_system_exit(self, tmp_path: Path):
+        """FR-009: a present-but-malformed refs.yaml must fail loudly rather than
+        silently degrading to unrestricted scope."""
         campaign = tmp_path / "campaign_bad_refs"
         campaign.mkdir()
         _write_yaml(campaign / "config" / rr.REFS_FILENAME, ["not", "a", "mapping"])
-        result = mcp_server._resolve_campaign_scope(campaign)
-        assert result is None
+        with pytest.raises(SystemExit):
+            mcp_server._resolve_campaign_scope(campaign)
 
-    def test_unparseable_refs_yaml_returns_none(self, tmp_path: Path):
-        """Genuinely broken YAML (not just wrong-shaped) is yet another
-        SystemExit source inside resolve_refs (_load_yaml's YAMLError
-        handler) — same safety property, different trigger.
-        """
+    def test_unparseable_refs_yaml_raises_system_exit(self, tmp_path: Path):
+        """FR-009: broken YAML syntax in a present refs.yaml fails loudly."""
         campaign = tmp_path / "campaign_unparseable_refs"
         refs_path = campaign / "config" / rr.REFS_FILENAME
         refs_path.parent.mkdir(parents=True, exist_ok=True)
         refs_path.write_text("canonical: [unterminated\n", encoding="utf-8")
-        result = mcp_server._resolve_campaign_scope(campaign)
-        assert result is None
+        with pytest.raises(SystemExit):
+            mcp_server._resolve_campaign_scope(campaign)
 
 
 class TestModuleImportWithoutRefsYaml:
@@ -480,3 +474,86 @@ class TestLibraryPassagePassThrough:
         assert seen["k_library"] == 4
         md = out.read_text()
         assert "Library Passages" in md and "Cottage" in md and "gruff tavern keeper" in md
+
+
+# ── US4: Live scope reload & fail-loudly malformed refs.yaml (063) ───────
+
+
+class TestLiveScopeReloadAndFailLoudly:
+    def _setup_campaign(self, tmp_path: Path) -> tuple[Path, Path]:
+        data_root = _fake_5etools_tree(tmp_path / "fivetools-data", ["MM", "VGM"])
+        (data_root / "bestiary" / "bestiary-mm.json").write_text(
+            json.dumps({"monster": [{"name": "Goblin", "source": "MM", "page": 166}]}),
+            encoding="utf-8",
+        )
+        (data_root / "bestiary" / "bestiary-vgm.json").write_text(
+            json.dumps({"monster": [{"name": "Goblin Boss", "source": "VGM", "page": 120}]}),
+            encoding="utf-8",
+        )
+        campaign = tmp_path / "live-campaign"
+        (campaign / "config").mkdir(parents=True)
+        _write_yaml(
+            campaign / "config" / rr.LOCAL_FILENAME,
+            {"roots": {"fivetools_data": str(data_root)}},
+        )
+        return campaign, data_root
+
+    def test_live_reload_on_refs_edit_and_fail_loudly_on_malformed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        import os
+
+        campaign, data_root = self._setup_campaign(tmp_path)
+        wrong_env = tmp_path / "wrong-env-root"
+        wrong_env.mkdir()
+        monkeypatch.setenv("FIVETOOLS_DATA_ROOT", str(wrong_env))
+        monkeypatch.setattr(mcp_server, "campaign_dir", campaign)
+        monkeypatch.setattr(mcp_server, "_resolve_rpg_library_url", lambda: None)
+        monkeypatch.setattr(mcp_server, "_resolve_palace_path", lambda: None)
+        monkeypatch.setattr(
+            rpg_retriever_module, "MempalaceClient", _fake_mempalace_client_factory
+        )
+
+        # 1. Absent refs.yaml -> non-fatal, reports scope_status="undeclared"
+        raw0 = mcp_server.rpg_search("Goblin", include_expensive=False, include_library=False)
+        assert not raw0.startswith("Error"), raw0
+        d0 = json.loads(raw0)
+        assert d0["scope_status"] == "undeclared"
+
+        # 2. Create refs.yaml whitelisting MM -> picked up live without restart,
+        #    and refs.local.yaml root overrides wrong FIVETOOLS_DATA_ROOT.
+        refs_path = campaign / "config" / rr.REFS_FILENAME
+        _write_yaml(refs_path, {"canonical": ["MM"]})
+        raw1 = mcp_server.rpg_search("Goblin", include_expensive=False, include_library=False)
+        assert not raw1.startswith("Error"), raw1
+        d1 = json.loads(raw1)
+        assert d1["scope_status"] == "scoped"
+        assert {h["source"] for h in d1["hits"] if h["kind"] == "candidate"} == {"MM"}
+
+        # 3. Edit refs.yaml to include VGM -> picked up on very next call
+        _write_yaml(refs_path, {"canonical": ["MM", "VGM"]})
+        newer = refs_path.stat().st_mtime + 2.0
+        os.utime(refs_path, (newer, newer))
+        raw2 = mcp_server.rpg_search("Goblin", include_expensive=False, include_library=False)
+        assert not raw2.startswith("Error"), raw2
+        d2 = json.loads(raw2)
+        assert {h["source"] for h in d2["hits"] if h["kind"] == "candidate"} == {"MM", "VGM"}
+
+        # 4. Break refs.yaml -> rpg_search & propose_dossier fail loudly (never fallback to all)
+        refs_path.write_text("canonical: [unterminated\n", encoding="utf-8")
+        newer2 = refs_path.stat().st_mtime + 2.0
+        os.utime(refs_path, (newer2, newer2))
+        err_search = mcp_server.rpg_search("Goblin", include_expensive=False, include_library=False)
+        assert err_search.startswith("Error: invalid refs.yaml scope:")
+        err_propose = mcp_server.propose_dossier(
+            "Goblin", output=str(tmp_path / "p.md"), include_expensive=False, include_library=False
+        )
+        assert err_propose.startswith("Error: invalid refs.yaml scope:")
+
+        # 5. full_library=True still succeeds with scope_status="full_library"
+        raw_full = mcp_server.rpg_search(
+            "Goblin", include_expensive=False, include_library=False, full_library=True
+        )
+        assert not raw_full.startswith("Error"), raw_full
+        d_full = json.loads(raw_full)
+        assert d_full["scope_status"] == "full_library"

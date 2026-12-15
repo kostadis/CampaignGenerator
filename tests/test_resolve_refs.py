@@ -684,3 +684,90 @@ class TestPlaybooks:
         _write_yaml(campaign / "config" / rr.REFS_FILENAME, {"canonical": "all", "playbooks": bad})
         with pytest.raises(SystemExit, match="playbooks"):
             rr.resolve(campaign)
+
+
+# ── Unified scope helpers (063-unify-refs-scope) ─────────────────────────
+
+
+class TestCampaignScopeHelpers:
+    def test_in_scope_ref_paths_sorted_and_deduplicated(self, tmp_path: Path):
+        p_b = (tmp_path / "b.json").resolve()
+        p_a = (tmp_path / "a.json").resolve()
+        scope = rr.ResolvedScope(
+            canonical_mode="whitelist",
+            canonical_sources=[],
+            canonical_excluded=[],
+            refs=[
+                rr.ResolvedRef("path", "b.json", p_b),
+                rr.ResolvedRef("path", "a.json", p_a),
+                rr.ResolvedRef("path", "b.json", p_b),
+            ],
+            roots={},
+            refs_path=tmp_path / "config" / "refs.yaml",
+            local_path=None,
+        )
+        assert rr.in_scope_ref_paths(scope) == (p_a, p_b)
+
+    def test_scope_file_signature_tracks_presence_and_edits(self, campaign: Path):
+        assert rr.scope_file_signature(campaign) == (None, None)
+        refs_path = campaign / "config" / rr.REFS_FILENAME
+        local_path = campaign / "config" / rr.LOCAL_FILENAME
+        _write_yaml(refs_path, {"canonical": []})
+        sig1 = rr.scope_file_signature(campaign)
+        assert sig1[0] is not None and sig1[1] is None
+
+        _write_yaml(local_path, {"roots": {}})
+        sig2 = rr.scope_file_signature(campaign)
+        assert sig2[1] is not None and sig2 != sig1
+
+        refs_path.write_text("canonical: []\n# edited\n", encoding="utf-8")
+        sig3 = rr.scope_file_signature(campaign)
+        assert sig3 != sig2
+
+    def test_resolve_campaign_scope_absent_optional_vs_required(self, campaign: Path):
+        assert rr.resolve_campaign_scope(campaign, required=False) is None
+        with pytest.raises(SystemExit, match="not found"):
+            rr.resolve_campaign_scope(campaign, required=True)
+
+    def test_resolve_campaign_scope_present_malformed_always_raises(self, campaign: Path):
+        refs_path = campaign / "config" / rr.REFS_FILENAME
+        refs_path.parent.mkdir(parents=True, exist_ok=True)
+        refs_path.write_text("canonical: [unterminated\n", encoding="utf-8")
+        with pytest.raises(SystemExit):
+            rr.resolve_campaign_scope(campaign, required=False)
+
+    def test_resolve_campaign_scope_valid(self, campaign: Path, local_with_roots: Path):
+        _write_yaml(campaign / "config" / rr.REFS_FILENAME, {"canonical": ["MM"]})
+        scope = rr.resolve_campaign_scope(campaign, required=False)
+        assert scope is not None
+        assert scope.canonical_sources == ["MM"]
+
+    def test_empty_canonical_whitelist_works_without_fivetools_data_root(
+        self, campaign: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.delenv("FIVETOOLS_DATA_ROOT", raising=False)
+        monkeypatch.setitem(rr._DEFAULT_ROOTS, "fivetools_data", None)
+        hb = tmp_path / "custom.json"
+        hb.write_text('{"monster": [{"name": "Custom", "source": "HB"}]}', encoding="utf-8")
+        _write_yaml(
+            campaign / "config" / rr.REFS_FILENAME,
+            {"canonical": [], "refs": [{"path": str(hb)}]},
+        )
+        scope = rr.resolve(campaign)
+        assert scope.canonical_mode == "whitelist"
+        assert scope.canonical_sources == []
+        assert rr.in_scope_source_codes(scope) == set()
+        assert rr.in_scope_ref_paths(scope) == (hb.resolve(),)
+        assert "fivetools_data" not in scope.roots
+
+    def test_empty_canonical_whitelist_still_rejects_canonical_exclude(
+        self, campaign: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.delenv("FIVETOOLS_DATA_ROOT", raising=False)
+        monkeypatch.setitem(rr._DEFAULT_ROOTS, "fivetools_data", None)
+        _write_yaml(
+            campaign / "config" / rr.REFS_FILENAME,
+            {"canonical": [], "canonical_exclude": ["MM"]},
+        )
+        with pytest.raises(SystemExit, match="canonical_exclude"):
+            rr.resolve(campaign)

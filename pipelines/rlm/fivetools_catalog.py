@@ -37,7 +37,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterator
+from typing import Iterator, Sequence
 
 # fivetools_ingest lives in the separate pipelines/content_ingest/ cluster —
 # a cross-cluster absolute import, not an intra-package one.
@@ -102,18 +102,55 @@ class CatalogIndex:
     # output. Must stay last-with-a-default so old pickled payloads (built
     # before this field existed) unpickle fine, defaulting to None.
     in_scope: frozenset[str] | None = None
+    # Resolved absolute paths of declared non-canonical refs: JSONs included in
+    # this index. Last-with-default so older pickles unpickle cleanly.
+    extra_files: tuple[str, ...] = ()
 
 
 # ── Build ──────────────────────────────────────────────────────────────────
 
 
+def _normalize_extra_files(extra_files: Sequence[Path] | None) -> tuple[Path, ...]:
+    if not extra_files:
+        return ()
+    return tuple(sorted({Path(p).expanduser().resolve() for p in extra_files}))
+
+
+def _fallback_source_name(json_path: Path, raw: dict) -> str:
+    return (
+        _adventure_source_code(raw)
+        or resolve_refs._source_id_from_filename(json_path)
+        or json_path.stem
+    )
+
+
+def _with_fallback_source(
+    candidates: Iterator[Candidate], fallback: str
+) -> Iterator[Candidate]:
+    for c in candidates:
+        if c.source:
+            yield c
+        else:
+            yield Candidate(
+                entity_type=c.entity_type,
+                name=c.name,
+                source=fallback,
+                file_path=c.file_path,
+                wrapper_key=c.wrapper_key,
+                score=c.score,
+                chapter_ordinal=c.chapter_ordinal,
+                page=c.page,
+            )
+
+
 def build_catalog(
-    data_root: Path,
+    data_root: Path | None,
     *,
     on_warning=None,
     in_scope: set[str] | None = None,
+    extra_files: Sequence[Path] | None = None,
 ) -> CatalogIndex:
-    """Walk ``data_root`` and emit a CatalogIndex over every entity found.
+    """Walk ``data_root`` (and any declared ``extra_files``) and emit a CatalogIndex.
 
     Catalog files (``bestiary-*.json``, ``spells-*.json``, ``items*.json``,
     ``class/*.json``, ``races.json``, ``backgrounds.json``, ``feats.json``,
@@ -126,55 +163,82 @@ def build_catalog(
     becomes a ``section`` record (so place names like ``Velkynvelve``
     inside ``Prisoners of the Drow`` are findable).
 
-    ``in_scope`` — when not ``None``, only entities whose ``.source``
+    ``in_scope`` — when not ``None``, only canonical entities whose ``.source``
     case-insensitively matches one of the given source codes are kept
     (same convention as ``rpg_retriever._filter_candidates_by_source``).
-    This is entity-level filtering, so it correctly handles multi-source
-    files (``items.json``, ``races.json``, ``feats.json``, ...) that the
-    MCP launcher's file-level symlink filtering cannot. ``None`` means
+    An empty set ``set()`` skips canonical entities completely. ``None`` means
     unrestricted (every entity on disk) — the historical, still-default
     behavior.
+
+    ``extra_files`` — optional declared non-canonical 5etools JSON files
+    (e.g. ``resolve_refs.in_scope_ref_paths(scope)``). Indexed unconditionally
+    alongside in-scope canonical sources without filtering by ``in_scope``.
     """
     on_warn = on_warning or (lambda m: logger.warning("catalog: %s", m))
-    data_root = Path(data_root).expanduser().resolve()
-    if not data_root.is_dir():
-        raise FileNotFoundError(f"data root {data_root} does not exist")
+    extra = _normalize_extra_files(extra_files)
+    resolved_root: Path | None = None
+    if data_root is not None:
+        resolved_root = Path(data_root).expanduser().resolve()
+        if not resolved_root.is_dir():
+            raise FileNotFoundError(f"data root {resolved_root} does not exist")
+    elif not extra:
+        raise FileNotFoundError("data root is None and no extra_files provided")
 
     scope_lower = {s.lower() for s in in_scope} if in_scope is not None else None
+    walk_canonical = scope_lower is None or len(scope_lower) > 0
 
     entities: list[Candidate] = []
     deepest_mtime = 0.0
     started = time.time()
     file_count = 0
 
-    for json_path in _iter_json_files(data_root):
+    if resolved_root is not None and walk_canonical:
+        for json_path in _iter_json_files(resolved_root):
+            try:
+                mtime = json_path.stat().st_mtime
+                if mtime > deepest_mtime:
+                    deepest_mtime = mtime
+                raw = json.loads(json_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                on_warn(f"skip {json_path}: {exc}")
+                continue
+            file_count += 1
+            kind = fivetools_ingest.detect_doc_kind(raw)
+            if kind == "catalog":
+                entities.extend(_filter_in_scope(_index_catalog_file(json_path, raw), scope_lower))
+            elif kind == "adventure":
+                entities.extend(_filter_in_scope(_index_adventure_file(json_path, raw), scope_lower))
+            # 'unknown' is silently skipped — gendata-*, index files, etc.
+
+    for json_path in extra:
         try:
             mtime = json_path.stat().st_mtime
             if mtime > deepest_mtime:
                 deepest_mtime = mtime
             raw = json.loads(json_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
-            on_warn(f"skip {json_path}: {exc}")
+            on_warn(f"skip extra ref {json_path}: {exc}")
             continue
         file_count += 1
+        fallback_src = _fallback_source_name(json_path, raw)
         kind = fivetools_ingest.detect_doc_kind(raw)
         if kind == "catalog":
-            entities.extend(_filter_in_scope(_index_catalog_file(json_path, raw), scope_lower))
+            entities.extend(_with_fallback_source(_index_catalog_file(json_path, raw), fallback_src))
         elif kind == "adventure":
-            entities.extend(_filter_in_scope(_index_adventure_file(json_path, raw), scope_lower))
-        # 'unknown' is silently skipped — gendata-*, index files, etc.
+            entities.extend(_with_fallback_source(_index_adventure_file(json_path, raw), fallback_src))
 
     elapsed = time.time() - started
     logger.info(
         "catalog: %d entities from %d files in %s (%.2fs)",
-        len(entities), file_count, data_root, elapsed,
+        len(entities), file_count, resolved_root or "(extra_files)", elapsed,
     )
     return CatalogIndex(
         entities=entities,
-        data_root=str(data_root),
+        data_root=str(resolved_root) if resolved_root is not None else "",
         deepest_mtime=deepest_mtime,
         built_at=time.time(),
         in_scope=frozenset(in_scope) if in_scope is not None else None,
+        extra_files=tuple(str(p) for p in extra),
     )
 
 
@@ -272,22 +336,7 @@ def _index_adventure_file(json_path: Path, raw: dict) -> Iterator[Candidate]:
 
 
 def _adventure_source_code(raw: dict) -> str:
-    if not isinstance(raw, dict):
-        return ""
-    # Preferred: _meta.sources[0].json (the canonical 5etools source code).
-    srcs = ((raw.get("_meta") or {}).get("sources") or [])
-    if srcs and isinstance(srcs[0], dict):
-        s = srcs[0].get("json") or srcs[0].get("abbreviation")
-        if isinstance(s, str) and s:
-            return s
-    # Fallback: top-level adventure/book index entry.
-    for key in ("adventure", "book"):
-        v = raw.get(key)
-        if isinstance(v, list) and v and isinstance(v[0], dict):
-            s = v[0].get("source") or v[0].get("id")
-            if isinstance(s, str) and s:
-                return s
-    return ""
+    return fivetools_ingest.adventure_source_code(raw)
 
 
 # ── Search ─────────────────────────────────────────────────────────────────
@@ -376,69 +425,73 @@ def _type_quality(entity_type: str) -> int:
 # ── Cache ──────────────────────────────────────────────────────────────────
 
 
-def cache_path(data_root: Path, in_scope: set[str] | None = None) -> Path:
-    """Cache file for ``data_root`` under the given scope.
+def cache_path(
+    data_root: Path,
+    in_scope: set[str] | None = None,
+    extra_files: Sequence[Path] | None = None,
+) -> Path:
+    """Cache file for ``data_root`` under the given scope and ``extra_files``.
 
-    ``in_scope=None`` (the default) returns exactly
+    ``in_scope=None`` and no ``extra_files`` (the default) returns exactly
     ``<data_root>/.fivetools_catalog.pkl`` — byte-identical to every
-    existing on-disk cache and every unscoped caller, unaffected by this
-    parameter's addition.
+    existing on-disk cache and every unscoped caller.
 
-    A non-``None`` scope — including the empty set, which is deliberately
-    *not* treated the same as ``None`` — gets its own cache file, named
-    ``.fivetools_catalog.<digest12>.pkl`` where ``digest12`` is the first
-    12 hex chars of the sha256 of the sorted, lowercased scope. This keeps
-    distinct scopes over the same ``data_root`` from colliding or
-    thrashing a shared cache (e.g. two campaigns pointed at one 5etools
-    tree with different refs.yaml scopes).
+    When ``in_scope`` is set without ``extra_files``, the digest formula stays
+    identical to PR #325 (sorted lowercased source codes). When ``extra_files``
+    are also present, their resolved paths are folded into the digest so
+    distinct campaigns never collide.
     """
     root = Path(data_root).expanduser().resolve()
-    if in_scope is None:
+    extra = _normalize_extra_files(extra_files)
+    if in_scope is None and not extra:
         return root / _CACHE_FILENAME
-    digest = hashlib.sha256(
-        ",".join(sorted(s.lower() for s in in_scope)).encode("utf-8")
-    ).hexdigest()[:12]
+    if not extra:
+        payload = ",".join(sorted(s.lower() for s in in_scope)).encode("utf-8")
+    else:
+        canon_part = "*" if in_scope is None else ",".join(sorted(s.lower() for s in in_scope))
+        extra_part = "\n".join(str(p) for p in extra)
+        payload = f"{canon_part}\n{extra_part}".encode("utf-8")
+    digest = hashlib.sha256(payload).hexdigest()[:12]
     return root / f"{_CACHE_FILENAME_STEM}.{digest}.{_CACHE_FILENAME_SUFFIX}"
 
 
 def load_or_build(
-    data_root: Path,
+    data_root: Path | None,
     *,
     force_rebuild: bool = False,
     in_scope: set[str] | None = None,
+    extra_files: Sequence[Path] | None = None,
 ) -> CatalogIndex:
     """Load a cached catalog if fresh, otherwise rebuild and write the cache.
 
-    Cache freshness check: deepest mtime over all walked JSON files
-    against ``CatalogIndex.deepest_mtime``. Any newer file → rebuild.
-
-    Cache failures (corrupt pickle, version mismatch, write error) are
-    logged but never raised — the catalog is always recoverable from
-    the source tree.
-
-    ``in_scope`` — see :func:`build_catalog` / :func:`cache_path`. Threaded
-    into both: the scope selects which cache file is read/written, and
-    (on a rebuild) which entities are kept.
+    Cache freshness check: deepest mtime over walked canonical JSON files
+    (when canonical sources are included) and all ``extra_files`` against
+    ``CatalogIndex.deepest_mtime``. Any newer or missing file → rebuild.
     """
+    extra = _normalize_extra_files(extra_files)
+    walk_canonical = in_scope is None or len(in_scope) > 0
     if data_root is None:
+        if extra and not walk_canonical:
+            return build_catalog(None, in_scope=in_scope, extra_files=extra)
         raise SystemExit(
             "fivetools_catalog: 5etools data root not configured. Pass it "
             "explicitly, or set FIVETOOLS_DATA_ROOT / render ~/.config/campaigngenerator/wiring.yaml "
             "(fivetools_data_root — mneme-owned external config)."
         )
     data_root = Path(data_root).expanduser().resolve()
-    cache = cache_path(data_root, in_scope)
+    cache = cache_path(data_root, in_scope, extra)
+    expected_extra = tuple(str(p) for p in extra)
 
     if not force_rebuild and cache.is_file():
         payload = _try_load_cache(cache)
-        if payload is not None:
-            current = _deepest_mtime(data_root)
-            if current <= payload.deepest_mtime + 0.001:
+        if payload is not None and tuple(getattr(payload, "extra_files", ())) == expected_extra:
+            current = _deepest_mtime(data_root, extra, walk_canonical=walk_canonical)
+            if current is not None and current <= payload.deepest_mtime + 0.001:
                 logger.info("catalog: cache hit (%d entities)", len(payload.entities))
                 return payload
             logger.info("catalog: cache stale (mtime drift); rebuilding")
 
-    catalog = build_catalog(data_root, in_scope=in_scope)
+    catalog = build_catalog(data_root, in_scope=in_scope, extra_files=extra)
     try:
         cache.write_bytes(pickle.dumps(catalog))
     except OSError as exc:
@@ -460,15 +513,28 @@ def _try_load_cache(cache: Path) -> CatalogIndex | None:
     return payload
 
 
-def _deepest_mtime(root: Path) -> float:
+def _deepest_mtime(
+    root: Path | None,
+    extra_files: Sequence[Path] = (),
+    *,
+    walk_canonical: bool = True,
+) -> float | None:
     deepest = 0.0
-    for p in _iter_json_files(root):
+    if root is not None and walk_canonical:
+        for p in _iter_json_files(root):
+            try:
+                m = p.stat().st_mtime
+                if m > deepest:
+                    deepest = m
+            except OSError:
+                pass
+    for p in extra_files:
         try:
             m = p.stat().st_mtime
-            if m > deepest:
-                deepest = m
         except OSError:
-            pass
+            return None
+        if m > deepest:
+            deepest = m
     return deepest
 
 
@@ -492,8 +558,16 @@ def _parse_args(argv=None) -> argparse.Namespace:
 
     build_p = sub.add_parser("build", help="Build the catalog and cache it.")
     build_p.add_argument(
-        "data_root", type=Path, nargs="?", default=_DEFAULT_DATA_ROOT,
+        "data_root", type=Path, nargs="?", default=None,
         help=f"5etools data tree (default {_DEFAULT_DATA_ROOT}).",
+    )
+    build_p.add_argument(
+        "--campaign-dir", type=Path, default=None,
+        help="Campaign workspace directory; scope the catalog by its config/refs.yaml.",
+    )
+    build_p.add_argument(
+        "--full-library", action="store_true",
+        help="Bypass config/refs.yaml campaign scope and build over the entire canonical 5etools corpus.",
     )
     build_p.add_argument(
         "--force", action="store_true",
@@ -503,12 +577,50 @@ def _parse_args(argv=None) -> argparse.Namespace:
     search_p = sub.add_parser("search", help="Search the catalog.")
     search_p.add_argument("query", type=str)
     search_p.add_argument(
-        "--data-root", type=Path, default=_DEFAULT_DATA_ROOT,
+        "--data-root", type=Path, default=None,
         help=f"5etools data tree (default {_DEFAULT_DATA_ROOT}).",
+    )
+    search_p.add_argument(
+        "--campaign-dir", type=Path, default=None,
+        help="Campaign workspace directory; scope the search by its config/refs.yaml.",
+    )
+    search_p.add_argument(
+        "--full-library", action="store_true",
+        help="Bypass config/refs.yaml campaign scope and search the entire canonical 5etools corpus.",
     )
     search_p.add_argument("--limit", type=int, default=20)
 
     return p.parse_args(argv)
+
+
+def _resolve_cli_scope_and_root(
+    explicit_root: Path | None,
+    campaign_dir: Path | None,
+    full_library: bool,
+) -> tuple[Path | None, set[str] | None, tuple[Path, ...] | None]:
+    in_scope: set[str] | None = None
+    extra_files: tuple[Path, ...] | None = None
+    data_root = explicit_root
+
+    if campaign_dir is not None and not full_library:
+        scope = resolve_refs.resolve_campaign_scope(campaign_dir, required=True)
+        assert scope is not None
+        in_scope = resolve_refs.in_scope_source_codes(scope)
+        extra_files = resolve_refs.in_scope_ref_paths(scope) or None
+        if data_root is None and "fivetools_data" in scope.roots:
+            data_root = scope.roots["fivetools_data"].path
+    elif campaign_dir is not None and data_root is None:
+        try:
+            local_doc, _ = resolve_refs.load_local(campaign_dir)
+            raw_root = (local_doc.get("roots") or {}).get("fivetools_data")
+            if raw_root:
+                data_root = Path(str(raw_root)).expanduser().resolve()
+        except SystemExit:
+            pass
+
+    if data_root is None and (in_scope is None or len(in_scope) > 0):
+        data_root = resolve_refs.default_fivetools_data_root()
+    return data_root, in_scope, extra_files
 
 
 def main(argv=None) -> int:
@@ -518,16 +630,34 @@ def main(argv=None) -> int:
         format="%(levelname)s %(name)s: %(message)s",
     )
     if args.cmd == "build":
-        cat = load_or_build(args.data_root, force_rebuild=args.force)
+        data_root, in_scope, extra_files = _resolve_cli_scope_and_root(
+            args.data_root, args.campaign_dir, args.full_library
+        )
+        cat = load_or_build(
+            data_root,
+            force_rebuild=args.force,
+            in_scope=in_scope,
+            extra_files=extra_files,
+        )
+        cache_str = (
+            str(cache_path(data_root, in_scope, extra_files))
+            if data_root is not None
+            else None
+        )
         print(json.dumps({
             "data_root": cat.data_root,
             "entities": len(cat.entities),
             "by_type": count_by_type(cat),
-            "cache": str(cache_path(args.data_root)),
+            "cache": cache_str,
+            "in_scope": sorted(in_scope) if in_scope is not None else None,
+            "extra_files": list(cat.extra_files),
         }, indent=2))
         return 0
     if args.cmd == "search":
-        cat = load_or_build(args.data_root)
+        data_root, in_scope, extra_files = _resolve_cli_scope_and_root(
+            args.data_root, args.campaign_dir, args.full_library
+        )
+        cat = load_or_build(data_root, in_scope=in_scope, extra_files=extra_files)
         hits = search(cat, args.query, limit=args.limit)
         for h in hits:
             payload: dict = {
