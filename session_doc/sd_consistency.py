@@ -25,6 +25,12 @@ from campaignlib import (
     stream_api,
 )
 from campaignlib.api.client import resolve_cli_model
+from campaignlib.consistency import (
+    LoadedContextSource,
+    format_loaded_context_lines,
+    make_loaded_context_source,
+    parse_consistency_findings,
+)
 
 
 def main() -> None:
@@ -67,11 +73,24 @@ def main() -> None:
     recap = recap_path.read_text(encoding="utf-8")
 
     context_parts: list[str] = []
-    registry_path = find_registry(Path.cwd())
-    canon = canonical_context_section(Path.cwd())
+    loaded_sources: list[LoadedContextSource] = []
+    seen_context_paths: set[Path] = set()
+    cwd = Path.cwd()
+    registry_path = find_registry(cwd)
+    canon = canonical_context_section(cwd)
     canonical_registry_path = registry_path.resolve() if canon and registry_path else None
-    if canon:
+    if canon and registry_path is not None:
+        seen_context_paths.add(canonical_registry_path)
         context_parts.append(canon)
+        loaded_sources.append(
+            make_loaded_context_source(
+                label="entity_registry",
+                role="auto_loaded",
+                path=registry_path,
+                text=canon,
+                campaign_root=cwd,
+            )
+        )
 
     selected_context: list[Path] = []
     for c in args.context:
@@ -79,15 +98,34 @@ def main() -> None:
         if not cp.exists():
             print(f"Error: --context file not found: {cp}", file=sys.stderr)
             sys.exit(1)
-        if canonical_registry_path is not None and cp.resolve() == canonical_registry_path:
+        resolved_cp = cp.resolve()
+        if canonical_registry_path is not None and resolved_cp == canonical_registry_path:
             print(
                 f"  Note: skipping --context {cp}; already included as "
                 "authoritative canon.",
                 file=sys.stderr,
             )
             continue
+        if resolved_cp in seen_context_paths:
+            print(
+                f"  Note: skipping duplicate --context {cp}; already loaded.",
+                file=sys.stderr,
+            )
+            continue
+        seen_context_paths.add(resolved_cp)
         selected_context.append(cp)
-    context_parts.extend(load_files_snapshot(selected_context, Path.cwd()))
+    loaded_texts = load_files_snapshot(selected_context, cwd)
+    for cp, text in zip(selected_context, loaded_texts):
+        context_parts.append(text)
+        loaded_sources.append(
+            make_loaded_context_source(
+                label=cp.name,
+                role="context",
+                path=cp,
+                text=text,
+                campaign_root=cwd,
+            )
+        )
 
     parts = [f"## Session Recap\n\n{recap.strip()}"]
     if args.session_summary:
@@ -109,6 +147,9 @@ def main() -> None:
 
     print(f"[sd_consistency: Pass 1 | model: {args.model} | "
           f"{len(context_parts)} context file(s)]")
+    print("Sources  :")
+    for line in format_loaded_context_lines(loaded_sources):
+        print(line)
     print("=" * 60)
     if args.batch:
         try:
@@ -126,12 +167,22 @@ def main() -> None:
     out_path = Path(args.out).expanduser()
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(report, encoding="utf-8")
-    issues = report.count("**Location**")
-    if issues:
-        print(f"  Found {issues} potential issue(s).")
-        for line in report.splitlines():
-            if line.startswith("- **Issue**") or line.startswith("**Issue**"):
-                print(f"    {line.strip()}")
+    finding_summary = parse_consistency_findings(report)
+    if finding_summary.issue_count:
+        if finding_summary.count_method == "field_marker":
+            print(f"  Found {finding_summary.issue_count} potential issue(s).")
+        else:
+            print(
+                f"  Found {finding_summary.issue_count} potential issue(s) "
+                f"(parsed via {finding_summary.count_method})."
+            )
+        for line in finding_summary.issue_lines:
+            print(f"    {line}")
+    elif finding_summary.unparsed:
+        print(
+            "  Warning: report body is non-empty but no structured finding "
+            "markers were matched — review the report manually."
+        )
     else:
         print("  No issues found.")
     print(f"\nWrote {out_path}")

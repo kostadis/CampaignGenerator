@@ -1951,6 +1951,7 @@ def test_check_consistency_cmd_forwards_selected_document_context_and_codex(
     assert cmd[cmd.index("--context") + 1] == str(context)
     assert "--output" in cmd
     assert str(narration / "consistency_report.md") in cmd
+    assert "--write-manifest" in cmd
     assert cmd[cmd.index("--backend") + 1] == "codex-cli"
     assert cmd[cmd.index("--model") + 1] == "gpt-5-codex"
 

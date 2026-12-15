@@ -2435,6 +2435,7 @@ def _build_check_consistency_cmd(request, cfg: ResolvedEditorConfig) -> list[str
         console_script("check_consistency"),
         str(summary),
         "--output", str(nd / "consistency_report.md"),
+        "--write-manifest",
     ]
     cmd += _selection_args(request, cfg)
     cmd += ["--context", *context]

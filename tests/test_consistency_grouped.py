@@ -325,3 +325,62 @@ def test_grouped_cli_rejects_duplicate_document_before_model_call(
 def test_grouped_distinguishes_prose_outside_sections(before, after, message):
     with pytest.raises(GroupedConsistencyProtocolError, match=message):
         normalize_grouped_response(before + _valid_response() + after, _documents())
+
+
+def test_grouped_accepts_colon_inside_bold_field_markers():
+    response = """\
+<<<CG-CHECK D01 BEGIN>>>
+- **Location:** quote block 2
+- **Target text:** Arrival text.
+- **Issue:** Garbled NPC name.
+- **Evidence:** Glossary maps Foeput to Foreput.
+- **Suggested fix:** Add editorial note for Foreput.
+<<<CG-CHECK D01 END>>>
+<<<CG-CHECK D02 BEGIN>>>
+CLEAN
+<<<CG-CHECK D02 END>>>
+<<<CG-CROSS BEGIN>>>
+- **Affected documents:** D01, D02
+- **Location:** D01 line 1; D02 line 1
+- **Issue:** Cross-scene spelling mismatch.
+- **Evidence:** Glossary settles Foreput.
+- **Suggested fix:** Standardize on Foreput.
+<<<CG-CROSS END>>>
+"""
+    result = normalize_grouped_response(response, _documents())
+    assert result.issue_count == 2
+    assert len(result.issue_lines) == 2
+    assert "Garbled NPC name." in result.issue_lines[0]
+    assert "Cross-scene spelling mismatch." in result.issue_lines[1]
+
+
+def test_grouped_cli_protocol_rejection_does_not_write_manifest(
+    tmp_path, monkeypatch
+):
+    scenes, context, config, _campaign_dir = _campaign(tmp_path)
+    output = tmp_path / "grouped_report.md"
+    manifest = tmp_path / "grouped_report.sources.yaml"
+
+    monkeypatch.setattr(check_consistency, "client_from_args", lambda args: object())
+    monkeypatch.setattr(check_consistency, "stream_api", lambda *a, **k: "truncated")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "check_consistency",
+            *[str(path) for path in scenes],
+            "--config",
+            str(config),
+            "--context",
+            str(context),
+            "--output",
+            str(output),
+            "--write-manifest",
+        ],
+    )
+
+    with pytest.raises(SystemExit) as excinfo:
+        check_consistency.main()
+
+    assert excinfo.value.code == 1
+    assert not manifest.exists()
