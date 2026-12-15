@@ -1,11 +1,11 @@
 <!--
 Sync Impact Report:
-- Version change: 2.0.0 -> 2.1.0 (MINOR: added Principle XIV for top-level `cg` command discovery)
+- Version change: 2.1.0 -> 2.2.0 (MINOR: added Principle XV requiring docs/core/architecture.md and the codebase-memory-mcp ADR to move with architectural changes)
 - Modified principles: None
-- Added sections: Core Principles -> XIV. Every CLI Command Is Discoverable Through `cg`
+- Added sections: Core Principles -> XV. The Architecture Map Moves With the Code
 - Removed sections: None
-- Governance update: updated compliance gate count from thirteen to fourteen principles
-- Follow-up TODOs: None (existing specs/*/plan.md and specs/*/checklists/ left as-is per 1.3.0/2.0.0 precedent)
+- Governance update: updated compliance gate count from fourteen to fifteen principles
+- Follow-up TODOs: None (existing specs/*/plan.md and specs/*/checklists/ left as-is per 1.3.0/2.0.0/2.1.0 precedent)
 -->
 
 # CampaignGenerator Constitution
@@ -167,6 +167,18 @@ Only internal helper modules with no standalone CLI entrypoint are exempt. A del
 
 *Kills: Hidden Tools* — CLI commands that exist in the repository but cannot be found or invoked through the single `cg` discovery hub.
 
+### XV. The Architecture Map Moves With the Code
+
+`docs/core/architecture.md` is the designated "start here" system map (and the reference behind the `codebase-memory-mcp` Architecture Decision Record). Any feature that adds, renames, or removes a mounted FastAPI router in `server/main.py`, a pipeline subpackage under `pipelines/`, a core package, or a top-level frontend route group MUST update `docs/core/architecture.md` in the same feature — never deferred to a cleanup issue (#215 is the scar: 8 broken `campaignlib.py` links, 7 of 20 routers listed, and retired `ui_config.yaml` / `/api/experimental` artifacts still presented as live).
+
+Three concrete obligations apply to every architectural change:
+
+- **Every mounted router and pipeline subsystem is represented:** Every `/api/*` router mounted via `app.include_router(...)` in `server/main.py` and every subpackage under `pipelines/` appears in `docs/core/architecture.md`, and every relative markdown link in that document resolves to a real path on disk.
+- **Point to authorities instead of duplicating brittle inventories:** Derivable lists (router counts, full `config/` schemas, CLI flag tables) point to their authoritative source (`server/main.py`, `pipelines/cli.py`, `docs/config/schema.md`) rather than repeating hardcoded counts that rot on every merge; retired artifacts (`ui_config.yaml`, `/api/experimental`, `../../campaignlib.py`) MUST be purged when retired.
+- **Enforced by CI guardrails and ADR sync:** `tests/test_architecture_doc.py` statically verifies relative link resolution, mounted-router coverage against `server/main.py`, pipeline-subpackage coverage against `pipelines/`, and retired-artifact absence. When a change alters subsystems, layer seams, or core invariants, refresh the `codebase-memory-mcp` ADR (`manage_adr`) alongside `docs/core/architecture.md`.
+
+*Kills: Stale Maps* — "start here" documentation that silently misdirects engineers and agents toward deleted modules, retired config files, or half the real system.
+
 ## Architecture is Destiny
 
 Bad architectural choices are liabilities, and in this system the currency is twofold: **token spend** and **precision failures at the table**.
@@ -189,7 +201,7 @@ Humans author structure, identity, and schema. The LLM — including Spec Kit it
 This constitution supersedes conflicting specs, plans, and tasks. A conflict requires written justification or an amendment — not a silent override.
 
 - **Principle precedence:** I (Disk is Truth) and II (The Human Checkpoint) outrank all other principles. When a convenience, a performance gain, or a cleaner abstraction collides with truth-on-disk or the human gate, truth and the gate win.
-- Every spec and plan is tested, by name, against all fourteen principles before implementation begins.
+- Every spec and plan is tested, by name, against all fifteen principles before implementation begins.
 - Amendments require a stated rationale, a version bump, and a check that dependent templates and docs stay in sync.
 - Semantic versioning of this document:
   - **MAJOR** — a principle removed or redefined in a backward-incompatible way.
@@ -198,8 +210,10 @@ This constitution supersedes conflicting specs, plans, and tasks. A conflict req
 
 Runtime development guidance lives in `CLAUDE.md` (this repo) and `~/.claude/CLAUDE.md` (global). Where those and this constitution agree, this is the canonical statement; where they drift, amend one to match the other.
 
-**Version**: 2.1.0 | **Ratified**: 2026-06-27 | **Last Amended**: 2026-12-14
+**Version**: 2.2.0 | **Ratified**: 2026-06-27 | **Last Amended**: 2026-12-15
 
+> **2.2.0** (MINOR) — Added **XV** (*The Architecture Map Moves With the Code*), requiring every feature that adds, renames, or removes a mounted FastAPI router (`server/main.py`), a pipeline subpackage (`pipelines/`), a core package, or a top-level frontend route group to update `docs/core/architecture.md` in the same feature (guarded statically by `tests/test_architecture_doc.py`), and to refresh the `codebase-memory-mcp` ADR when subsystems or invariants change. Scar: **#215**. Recorded assessments in `specs/*/plan.md` and `specs/*/checklists/` are left as-is per the 1.3.0–2.1.0 precedent.
+>
 > **2.1.0** (MINOR) — Added **XIV** (*Every CLI Command Is Discoverable Through `cg`*), requiring every new user-facing CLI command to register in `pyproject.toml` `[project.scripts]` and declare an explicit description and group in `pipelines/cli.py` (covered by `tests/test_cg_cli.py`) in the same feature that adds it, so no command ships invisible to `cg --help` or the Setup UI's Command reference. Recorded assessments in `specs/*/plan.md` and `specs/*/checklists/` are left as-is per the 1.3.0 and 2.0.0 precedent.
 >
 > **2.0.0** (MAJOR) — **IV** (*Verbatim is Sacred*) is scoped by declared claim rather than asserted universally, and its two guarantees are separated. Exactness now binds wherever an artifact *claims* it, in the vocabulary the code already uses (`session_doc/io.py`'s `CLAIM_VERBATIM` / `CLAIM_VOICED` / `CLAIM_NONE`); traceability stays universal, because dropping the exactness claim narrows what was promised about wording and never licenses invention. Re-attribution is named as II's, not IV's, so "derived prose may adapt wording" cannot be read as "may reassign speakers". Two ratified rulings had already moved this boundary without the doctrine following: **#250-R5** took `scene_extractions_smoothed/` off the exactness axis by renaming its heading (refusals 18 → 0, verdict counts unchanged), and **#408** ruled narration to be campaign fan fiction. The scar is **#397** — `/code-review` filed a defect against the narration prompt, correctly, because the prompt licensed adaptation that IV as written forbade. The report was sound and the doctrine was stale; a principle its own codebase violates by design teaches reviewers to discount it. MAJOR because behaviour that was a violation is now compliant. Recorded assessments in `specs/*/plan.md` and `specs/*/checklists/` are left as-is per the 1.3.0 precedent — they record what those features were reviewed against, and back-dating them would falsify the record.
