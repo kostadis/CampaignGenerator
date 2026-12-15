@@ -395,3 +395,119 @@ def test_check_consistency_missing_input_refuses_before_model_call(
     assert exc.value.code == 1
     assert calls == []
     assert expected in capsys.readouterr().err
+
+
+def test_check_consistency_prints_sources_dedups_context_and_parses_colon_inside_bold(
+    tmp_path, monkeypatch, capsys
+):
+    campaign_dir = _make_campaign(tmp_path)
+    doc_path = campaign_dir / "session-doc.md"
+    doc_path.write_text("Narration.", encoding="utf-8")
+    party = campaign_dir / "docs" / "party.md"
+    party.write_text("Party roster.", encoding="utf-8")
+
+    report = (
+        "- **Location:** Summary\n"
+        "- **Issue:** Wrong spell name\n"
+        "- **Evidence:** Party roster\n"
+        "- **Suggested fix:** Fix spell\n"
+    )
+    monkeypatch.setattr(check_consistency, "client_from_args", lambda *a, **kw: object())
+    monkeypatch.setattr(check_consistency, "stream_api", lambda *a, **kw: report)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "check_consistency",
+            str(doc_path),
+            "--config",
+            str(campaign_dir / "config" / "config.yaml"),
+            "--context",
+            str(party),
+            str(party),
+            str(campaign_dir / "docs" / "world_state.md"),
+        ],
+    )
+
+    check_consistency.main()
+
+    captured = capsys.readouterr()
+    assert "Sources  :" in captured.out
+    assert "[auto] entity_registry: docs/entity_registry.yaml" in captured.out
+    assert "[auto] campaign_state: docs/campaign_state.md" in captured.out
+    assert "[auto] world_state: docs/world_state.md" in captured.out
+    assert "[context] party.md: docs/party.md" in captured.out
+    # Duplicate party.md and world_state.md should be skipped rather than double-loaded.
+    assert "Context  : 4 document(s)" in captured.out
+    assert "skipping duplicate --context" in captured.err
+    assert "Found 1 potential issue(s):" in captured.out
+    assert "Wrong spell name" in captured.out
+    assert "No issues found." not in captured.out
+
+
+def test_check_consistency_warns_instead_of_false_zero_on_unparsed_report(
+    tmp_path, monkeypatch, capsys
+):
+    campaign_dir = _make_campaign(tmp_path)
+    doc_path = campaign_dir / "session-doc.md"
+    doc_path.write_text("Narration.", encoding="utf-8")
+    unstructured = "The opening paragraph contradicts chapter 4 regarding who opened the vault."
+
+    monkeypatch.setattr(check_consistency, "client_from_args", lambda *a, **kw: object())
+    monkeypatch.setattr(check_consistency, "stream_api", lambda *a, **kw: unstructured)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "check_consistency",
+            str(doc_path),
+            "--config",
+            str(campaign_dir / "config" / "config.yaml"),
+        ],
+    )
+
+    check_consistency.main()
+
+    captured = capsys.readouterr()
+    assert "No issues found." not in captured.out
+    assert "review the report manually" in captured.out
+
+
+def test_sd_consistency_parses_colon_inside_bold_and_prints_sources(
+    tmp_path, monkeypatch, capsys
+):
+    campaign_dir = _make_campaign(tmp_path)
+    recap_path = campaign_dir / "session-summary.md"
+    recap_path.write_text("Recap.", encoding="utf-8")
+    out_path = campaign_dir / "consistency_report.md"
+    report = (
+        "- **Location:** Scene 1\n"
+        "- **Issue:** Wrong villain title\n"
+        "- **Evidence:** Canon\n"
+        "- **Suggested fix:** Use Archmage\n"
+    )
+    monkeypatch.setattr(sd_consistency, "client_from_args", lambda *a, **kw: object())
+    monkeypatch.setattr(sd_consistency, "stream_api", lambda *a, **kw: report)
+    monkeypatch.chdir(campaign_dir)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "sd_consistency",
+            str(recap_path),
+            "--context",
+            str(campaign_dir / "docs" / "world_state.md"),
+            "--out",
+            str(out_path),
+        ],
+    )
+
+    sd_consistency.main()
+
+    out = capsys.readouterr().out
+    assert "Sources  :" in out
+    assert "[auto] entity_registry:" in out
+    assert "[context] world_state.md:" in out
+    assert "Found 1 potential issue(s)." in out
+    assert "Wrong villain title" in out
+    assert "No issues found." not in out

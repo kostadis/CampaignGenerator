@@ -11,6 +11,7 @@ Usage:
 """
 
 import argparse
+import json
 import os
 import sys
 import tempfile
@@ -33,6 +34,7 @@ from campaignlib import (
     load_files_snapshot,
     run_single_batch,
     stream_api,
+    utc_now_iso,
 )
 from campaignlib.api.client import resolve_cli_model
 from campaignlib.constants import config_path
@@ -42,8 +44,16 @@ from campaignlib.util import atomic_write_text
 from campaignlib.consistency import (
     ConsistencyDocument,
     GroupedConsistencyProtocolError,
+    LoadedContextSource,
+    build_provenance_manifest,
+    build_run_summary_json,
+    default_manifest_path,
+    format_loaded_context_lines,
+    make_loaded_context_source,
     normalize_grouped_response,
+    parse_consistency_findings,
     render_grouped_prompt_blocks,
+    write_provenance_manifest,
 )
 
 _DEFAULT_CONFIG_DOCS = ["campaign_state", "world_state"]
@@ -88,8 +98,30 @@ def main() -> None:
         metavar="FILE",
         help="Save report to this file (prints to stdout regardless)",
     )
+    parser.add_argument(
+        "--write-manifest",
+        nargs="?",
+        const="",
+        default=None,
+        metavar="FILE",
+        help=(
+            "Write a paired .sources.yaml provenance manifest atomically after a "
+            "successful audit (optional explicit FILE; defaults to "
+            "<report-stem>.sources.yaml when --output is given)."
+        ),
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help=(
+            "Emit a machine-readable JSON summary to stdout and route human "
+            "progress/banner output to stderr."
+        ),
+    )
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args()
+    human_out = sys.stderr if args.json else sys.stdout
+    run_warnings: list[str] = []
     try:
         if args.config is None:
             args.config = find_default_config()
@@ -126,7 +158,9 @@ def main() -> None:
         try:
             declarations = load_declarations(roster_path, doc_paths[0])
         except ValueError as exc:
-            print(f"Warning: skipping PC pronoun review: {exc}", file=sys.stderr)
+            msg = f"skipping PC pronoun review: {exc}"
+            run_warnings.append(msg)
+            print(f"Warning: {msg}", file=sys.stderr)
 
     documents = []
     for index, doc_path in enumerate(doc_paths, start=1):
@@ -158,6 +192,8 @@ def main() -> None:
         sys.exit(1)
 
     context_parts: list[str] = []
+    loaded_sources: list[LoadedContextSource] = []
+    seen_context_paths: set[Path] = set()
 
     # The registry is campaign data under the campaign root, not beside the
     # config file. A check without canon looks
@@ -169,28 +205,55 @@ def main() -> None:
               f"refusing to check without canon.", file=sys.stderr)
         sys.exit(1)
     canonical_registry_path = registry_path.resolve()
+    seen_context_paths.add(canonical_registry_path)
     context_parts.append(canon)
+    loaded_sources.append(
+        make_loaded_context_source(
+            label="entity_registry",
+            role="auto_loaded",
+            path=registry_path,
+            text=canon,
+            campaign_root=campaign_root,
+        )
+    )
 
     configured = {entry["label"]: entry.get("path") for entry in config.get("documents", [])}
-    selections: list[tuple[str, Path]] = []
+    selections: list[tuple[str, str, Path]] = []
     for label in _DEFAULT_CONFIG_DOCS:
         raw = configured.get(label)
         if raw:
             path = Path(raw).expanduser()
-            selections.append((label, path if path.is_absolute() else base_dir / path))
+            resolved = (path if path.is_absolute() else base_dir / path).resolve()
+            seen_context_paths.add(resolved)
+            selections.append((label, "auto_loaded", path if path.is_absolute() else base_dir / path))
     for ctx in args.context or []:
         p = Path(ctx).expanduser()
-        if p.resolve() == canonical_registry_path:
+        resolved_ctx = p.resolve()
+        if resolved_ctx == canonical_registry_path:
             print(
                 f"  Note: skipping --context {p}; already included as authoritative canon.",
                 file=sys.stderr,
             )
             continue
-        selections.append((p.name, p))
-    texts = load_files_snapshot([path for _label, path in selections], campaign_root)
-    context_parts.extend(
-        f"## {label}\n\n{text.strip()}" for (label, _path), text in zip(selections, texts)
-    )
+        if resolved_ctx in seen_context_paths:
+            msg = f"skipping duplicate --context {p}; already loaded."
+            run_warnings.append(msg)
+            print(f"  Note: {msg}", file=sys.stderr)
+            continue
+        seen_context_paths.add(resolved_ctx)
+        selections.append((p.name, "context", p))
+    texts = load_files_snapshot([path for _label, _role, path in selections], campaign_root)
+    for (label, role, path), text in zip(selections, texts):
+        context_parts.append(f"## {label}\n\n{text.strip()}")
+        loaded_sources.append(
+            make_loaded_context_source(
+                label=label,
+                role=role,
+                path=path,
+                text=text,
+                campaign_root=campaign_root,
+            )
+        )
 
     system = load_agent_prompt(
         "session_doc/consistency_grouped" if grouped else "session_doc/consistency"
@@ -201,28 +264,40 @@ def main() -> None:
     if grouped:
         target_chars = sum(len(document.text) for document in documents)
         avoided_chars = (len(documents) - 1) * common_context_chars
-        print(f"Documents : {len(documents)} ({target_chars:,} target chars)")
-        print(f"Context   : {len(context_parts)} document(s), {common_context_chars:,} shared chars")
-        print("Model calls: 1 (grouped, fail-closed)")
-        print(f"Avoided   : {avoided_chars:,} repeated common-context chars")
+        print(f"Documents : {len(documents)} ({target_chars:,} target chars)", file=human_out)
+        print(
+            f"Context   : {len(context_parts)} document(s), {common_context_chars:,} shared chars",
+            file=human_out,
+        )
+        print("Sources   :", file=human_out)
+        for line in format_loaded_context_lines(loaded_sources):
+            print(line, file=human_out)
+        print("Model calls: 1 (grouped, fail-closed)", file=human_out)
+        print(f"Avoided   : {avoided_chars:,} repeated common-context chars", file=human_out)
         print(
             "Telemetry : "
             f"model_calls=1 shared_context_chars={common_context_chars} "
             f"target_chars={target_chars} "
-            f"repeated_context_chars_avoided={avoided_chars}"
+            f"repeated_context_chars_avoided={avoided_chars}",
+            file=human_out,
         )
     else:
         document = documents[0]
-        print(f"Document : {document.path.name} ({len(document.text):,} chars)")
+        print(f"Document : {document.path.name} ({len(document.text):,} chars)", file=human_out)
         print(
             f"Context  : {len(context_parts)} document(s), "
-            f"{common_context_chars:,} shared chars"
+            f"{common_context_chars:,} shared chars",
+            file=human_out,
         )
+        print("Sources  :", file=human_out)
+        for line in format_loaded_context_lines(loaded_sources):
+            print(line, file=human_out)
         print(
             "Telemetry : "
             f"model_calls=1 shared_context_chars={common_context_chars} "
             f"target_chars={len(document.text)} "
-            "repeated_context_chars_avoided=0"
+            "repeated_context_chars_avoided=0",
+            file=human_out,
         )
     if args.model is not None:
         model_display = args.model
@@ -230,8 +305,8 @@ def main() -> None:
         model_display = os.environ.get("CG_AGY_MODEL") or "Antigravity subscription default"
     else:
         model_display = os.environ.get("CG_CODEX_MODEL") or "Codex subscription default"
-    print(f"Model    : {model_display}")
-    print("=" * 60)
+    print(f"Model    : {model_display}", file=human_out)
+    print("=" * 60, file=human_out)
 
     if grouped:
         prompt = render_grouped_prompt_blocks(documents, context_parts)
@@ -297,18 +372,38 @@ def main() -> None:
             sys.exit(1)
         report = grouped_result.report
         issue_count = grouped_result.issue_count
+        count_method = "field_marker" if issue_count else "clean"
+        issue_lines = grouped_result.issue_lines
+        unparsed = False
     else:
-        issue_count = report.count("**Location**")
+        finding_summary = parse_consistency_findings(report)
+        issue_count = finding_summary.issue_count
+        count_method = finding_summary.count_method
+        issue_lines = finding_summary.issue_lines
+        unparsed = finding_summary.unparsed
     if issue_count:
-        print(f"Found {issue_count} potential issue(s):")
-        for line in report.splitlines():
-            if line.startswith("- **Issue**") or line.startswith("**Issue**"):
-                print(f"  {line.strip()}")
+        if count_method == "field_marker":
+            print(f"Found {issue_count} potential issue(s):", file=human_out)
+        else:
+            print(
+                f"Found {issue_count} potential issue(s) (parsed via {count_method}):",
+                file=human_out,
+            )
+        for line in issue_lines:
+            print(f"  {line}", file=human_out)
+    elif unparsed:
+        unparsed_msg = (
+            "report body is non-empty but no structured finding markers "
+            "were matched — review the report manually."
+        )
+        run_warnings.append(unparsed_msg)
+        print(f"Warning: {unparsed_msg}", file=human_out)
     else:
-        print("No issues found.")
-    print("=" * 60)
-    print(report)
+        print("No issues found.", file=human_out)
+    print("=" * 60, file=human_out)
+    print(report, file=human_out)
 
+    saved_report_path: Path | None = None
     if args.output:
         out = Path(args.output).expanduser()
         # Validate first, then replace atomically. A grouped protocol failure
@@ -329,7 +424,61 @@ def main() -> None:
         finally:
             if temp_path is not None and temp_path.exists():
                 temp_path.unlink()
-        print(f"\nReport saved: {out}")
+        saved_report_path = out
+        print(f"\nReport saved: {out}", file=human_out)
+
+    run_timestamp = utc_now_iso()
+    saved_manifest_path: Path | None = None
+    if args.write_manifest is not None:
+        target_manifest = (
+            Path(args.write_manifest).expanduser()
+            if args.write_manifest
+            else default_manifest_path(saved_report_path, doc_paths)
+        )
+        manifest_payload = build_provenance_manifest(
+            timestamp=run_timestamp,
+            campaign_root=campaign_root,
+            documents=documents,
+            grouped=grouped,
+            report_path=saved_report_path,
+            config_path=Path(args.config),
+            backend=model_intent.backend,
+            model=model_display,
+            issues_found=issue_count,
+            count_method=count_method,
+            unparsed=unparsed,
+            sources=loaded_sources,
+        )
+        archived_prior = write_provenance_manifest(target_manifest, manifest_payload)
+        saved_manifest_path = target_manifest
+        if archived_prior is not None:
+            archive_msg = (
+                f"existing manifest contained human adjudication rulings; "
+                f"archived verbatim to {archived_prior}"
+            )
+            run_warnings.append(archive_msg)
+            print(f"Warning: {archive_msg}", file=sys.stderr)
+        print(f"Manifest saved: {target_manifest}", file=human_out)
+
+    if args.json:
+        summary_payload = build_run_summary_json(
+            timestamp=run_timestamp,
+            campaign_root=campaign_root,
+            documents=documents,
+            grouped=grouped,
+            report_path=saved_report_path,
+            manifest_path=saved_manifest_path,
+            config_path=Path(args.config),
+            backend=model_intent.backend,
+            model=model_display,
+            issues_found=issue_count,
+            count_method=count_method,
+            unparsed=unparsed,
+            issue_lines=issue_lines,
+            sources=loaded_sources,
+            warnings=run_warnings,
+        )
+        print(json.dumps(summary_payload, indent=2))
 
 
 if __name__ == "__main__":
