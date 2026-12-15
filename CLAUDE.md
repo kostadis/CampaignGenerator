@@ -436,6 +436,12 @@ Concrete examples already in the codebase:
 - The 4-stage `session_doc` pipeline (`docs/cli/session_doc_pipeline.md`) inserts a human review after each LLM pass
 - `dossier_proposer` writes a proposal file; the GM approves it before render pipelines consume it
 
+### Keep `docs/core/architecture.md` and the ADR in sync (Constitution Principle XV)
+
+Whenever a feature adds, renames, or removes a mounted FastAPI router in `server/main.py`, a pipeline subpackage under `pipelines/`, a core package, or a top-level frontend route group, update `docs/core/architecture.md` in the same PR — never defer it to a later cleanup issue (#215). Prefer pointing to authoritative code sources (`server/main.py`, `pipelines/cli.py`, `docs/config/schema.md`) over hardcoded counts, and purge retired artifacts (`ui_config.yaml`, `/api/experimental`, deleted module paths) when retiring them.
+
+`tests/test_architecture_doc.py` fails the build if a relative markdown link breaks, a mounted router prefix in `server/main.py` or subpackage under `pipelines/` is missing from `docs/core/architecture.md`, or a retired artifact reappears. When subsystems, layer boundaries, or core invariants change, also refresh the `codebase-memory-mcp` ADR (`manage_adr`).
+
 ## Running tests
 
 ```bash
