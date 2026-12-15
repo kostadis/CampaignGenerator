@@ -298,9 +298,51 @@ def parse_glossary(path: Path) -> list[dict]:
     return rows
 
 
+def _fold_surface(s: str) -> str:
+    return " ".join(s.strip().casefold().split())
+
+
+def glossary_wrong_form(surface: str, glossary_rows: list[dict]) -> "dict | None":
+    """Return glossary canonical metadata if ``surface`` is a recorded wrong-form.
+
+    Checks exact canonical equality first so a canonical spelling is never
+    misflagged, and gates ``norm_subject`` matching on distinct keys so a
+    punctuation-only repair (e.g. ``Drows Rest`` -> ``Drow's Rest``) matches
+    the wrong-form without catching the canonical spelling.
+    """
+    folded = _fold_surface(surface)
+    if not folded or not glossary_rows:
+        return None
+    if any(_fold_surface(row["canonical"]) == folded for row in glossary_rows):
+        return None
+    surface_norm = norm_subject(surface)
+    for row in glossary_rows:
+        canon_norm = norm_subject(row["canonical"])
+        for wrong in row.get("wrong", []):
+            wrong_folded = _fold_surface(wrong)
+            if not wrong_folded:
+                continue
+            if folded == wrong_folded:
+                return {
+                    "canonical": row["canonical"],
+                    "line": row["line"],
+                    "source": f"{GLOSSARY_REL.as_posix()}:{row['line']}",
+                }
+            wrong_norm = norm_subject(wrong)
+            if surface_norm and surface_norm == wrong_norm and wrong_norm != canon_norm:
+                return {
+                    "canonical": row["canonical"],
+                    "line": row["line"],
+                    "source": f"{GLOSSARY_REL.as_posix()}:{row['line']}",
+                }
+    return None
+
+
 # ── known-additions parsing ──────────────────────────────────────────────────
 
 _BULLET_RE = re.compile(r"^-\s+\*\*(?P<name>[^*]+)\*\*\s*(?P<rest>.*)$")
+_HEADING_RE = re.compile(r"^(?P<hashes>#{1,6})\s+(?P<title>.+?)\s*#*$")
+_VTT_ONLY_TAG_RE = re.compile(r"\[vtt-only\]", re.IGNORECASE)
 
 
 def parse_known_additions(path: Path) -> list[dict]:
@@ -308,17 +350,45 @@ def parse_known_additions(path: Path) -> list[dict]:
     if not path.exists():
         return []
     out: list[dict] = []
+    vtt_only_level: int | None = None
     for lineno, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-        m = _BULLET_RE.match(raw.strip())
+        stripped = raw.strip()
+        hm = _HEADING_RE.match(stripped)
+        if hm:
+            level = len(hm.group("hashes"))
+            title = hm.group("title").strip().casefold()
+            if title == "vtt-only" and vtt_only_level is None:
+                vtt_only_level = level
+            elif vtt_only_level is not None and level <= vtt_only_level:
+                vtt_only_level = None
+            continue
+        m = _BULLET_RE.match(stripped)
         if not m:
             continue
-        # "**A** / **B** — note" records two surface forms for one entry.
-        names = [n.strip() for n in re.findall(r"\*\*([^*]+)\*\*", raw)]
+        # Extract every bold span, splitting "/" inside spans ("**A / B**") as
+        # well as across separate bold spans ("**A** / **B**"), unescaping \' -> '.
+        names: list[str] = []
+        seen_names: set[str] = set()
+        for span in re.findall(r"\*\*([^*]+)\*\*", stripped):
+            for part in span.split("/"):
+                cleaned = part.strip().replace(r"\'", "'")
+                if not cleaned:
+                    continue
+                folded = cleaned.casefold()
+                if folded not in seen_names:
+                    seen_names.add(folded)
+                    names.append(cleaned)
+        if not names:
+            continue
+        outside_bold = re.sub(r"\*\*[^*]+\*\*", "", stripped)
+        has_inline_tag = bool(_VTT_ONLY_TAG_RE.search(outside_bold))
+        note = _VTT_ONLY_TAG_RE.sub("", m.group("rest")).strip(" —-\t")
         out.append({
-            "names": names or [m.group("name").strip()],
-            "note": m.group("rest").strip(" —-"),
+            "names": names,
+            "note": note,
             "line": lineno,
-            "evidence": raw.strip(),
+            "evidence": stripped,
+            "vtt_only": vtt_only_level is not None or has_inline_tag,
         })
     return out
 

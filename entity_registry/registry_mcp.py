@@ -197,6 +197,10 @@ def registry_mark_rejected(campaign_dir: Path, names: list[str]) -> str:
     return _format(*_run_main(["mark-rejected", str(campaign_dir), *names]))
 
 
+def registry_mark_vtt_only(campaign_dir: Path, names: list[str]) -> str:
+    return _format(*_run_main(["mark-vtt-only", str(campaign_dir), *names]))
+
+
 def registry_project(campaign_dir: Path) -> str:
     return _format(*_run_main(["project", str(campaign_dir)]))
 
@@ -299,8 +303,9 @@ def build_server(campaign_dir: Path):
             "identity: canonical spelling, aliases, and anti-merge guards (distinct pairs, "
             "rejected-alias groups).\n\n"
             "Start with registry_check (drift between the registry and legacy stores) and "
-            "registry_triage_candidates (unregistered proper nouns from session output) — both "
-            "read-only, both surface work without deciding anything.\n\n"
+            "registry_triage_candidates (unregistered proper nouns from session output and "
+            "notes/vtt_known_additions.md, including stale glossary wrong-forms flagged "
+            "fix_at_source) — both read-only, both surface work without deciding anything.\n\n"
             "registry_resolve_name is the third read-only tool, and the one to reach for "
             "BEFORE writing a proper noun rather than after. It walks the canon chain "
             "(config/party.yaml -> the spell-pass glossary -> the registry -> a dossier's "
@@ -312,8 +317,11 @@ def build_server(campaign_dir: Path):
             "source and wait. 'not_canon' means the name is absent from all five tiers — do "
             "not invent a spelling and do not carry the transcript's spelling forward; its "
             "near_misses are questions, not answers.\n\n"
-            "registry_add, registry_alias, registry_merge, registry_mark_distinct, and "
-            "registry_mark_rejected all mutate entity identity. Identity is a precision "
+            "registry_add, registry_alias, registry_merge, registry_mark_distinct, "
+            "registry_mark_rejected, and registry_mark_vtt_only all record explicit GM "
+            "identity rulings (registry_mark_vtt_only tags entries [vtt-only] in "
+            "notes/vtt_known_additions.md without modifying entity_registry.yaml). Identity "
+            "is a precision "
             "decision, not a rendering one: only call these once the GM has explicitly "
             "confirmed the specific mapping in this conversation — do not infer a match from "
             "string similarity or context and call these unprompted. registry_add returns a "
@@ -442,6 +450,17 @@ def build_server(campaign_dir: Path):
         return registry_mark_rejected(campaign_dir, names)
 
     @mcp.tool()
+    def registry_mark_vtt_only_tool(names: list[str]) -> str:
+        """Mark matching bold entries in notes/vtt_known_additions.md with an
+        inline [vtt-only] tag so entity triage omits them across all sources
+        while keeping them active for VTT spell-pass and Tier 5 name resolution.
+        Never modifies docs/entity_registry.yaml. IDENTITY DECISION — only call
+        after the GM confirms the term is real spoken vocabulary that does not
+        belong in the entity registry.
+        """
+        return registry_mark_vtt_only(campaign_dir, names)
+
+    @mcp.tool()
     def registry_project_tool() -> str:
         """Regenerate docs/aliases.json and docs/entity_inventory.md from the
         current registry. Refuses a known transcription file at the identity
@@ -470,14 +489,21 @@ def build_server(campaign_dir: Path):
         min_len: int | None = None,
         min_count: int | None = None,
     ) -> str:
-        """Read-only. Diff proper nouns found in session output (or an optional
-        bible file) against the registry and return the UNKNOWN-surface-form
-        queue as JSON: candidates not yet registered, each with a near-miss
-        hint when one clears the similarity threshold (a hint, not a verdict —
-        still confirm with the GM before calling registry_alias_tool).
+        """Read-only. Diff proper nouns found in session output,
+        notes/vtt_known_additions.md (when present), and an optional bible file
+        against the registry, party roster, and VTT-only dispositions, and
+        return the UNKNOWN-surface-form queue as JSON: candidates not yet
+        settled, each with a near-miss hint when one clears the similarity
+        threshold (a hint, not a verdict — still confirm with the GM before
+        calling registry_alias_tool or registry_mark_vtt_only_tool).
 
-        bible — also scan this bible file's text, in addition to the ensemble
-        fact corpus (or raw summaries, for a campaign with no ensemble yet).
+        Known-additions entries that match a wrong-form in
+        notes/vtt_transcription_corrections.md are flagged kind="fix_at_source"
+        with glossary_canonical and glossary_source so stale lines are cleaned
+        at source rather than registered.
+
+        bible — also scan this bible file's text, in addition to the active
+        corpus and notes/vtt_known_additions.md.
         """
         return registry_triage_candidates(campaign_dir, bible, min_len, min_count)
 

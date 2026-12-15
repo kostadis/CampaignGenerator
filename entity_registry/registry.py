@@ -100,8 +100,10 @@ import argparse
 import functools
 import itertools
 import json
+import os
 import re
 import sys
+import tempfile
 from collections import defaultdict
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -1492,26 +1494,77 @@ def cmd_triage_candidates(args: argparse.Namespace) -> int:
             source_labels[subject].add(evidence.path.relative_to(campaign_dir).as_posix())
             source_labels[subject].update(re.findall(r"^- Source: (.+)$", evidence.body, re.MULTILINE))
 
+    from entity_registry.resolve import (
+        GLOSSARY_REL,
+        KNOWN_ADDITIONS_REL,
+        glossary_wrong_form,
+        parse_glossary,
+        parse_known_additions,
+    )
+
+    surface_for_norm: "dict[str, str]" = {}
+    for surface in total_count:
+        norm = norm_subject(surface)
+        if norm and norm not in surface_for_norm:
+            surface_for_norm[norm] = surface
+
+    ka_path = campaign_dir / KNOWN_ADDITIONS_REL
+    ka_entries = parse_known_additions(ka_path) if ka_path.is_file() else []
+    glossary_path = campaign_dir / GLOSSARY_REL
+    glossary_rows = parse_glossary(glossary_path) if glossary_path.is_file() else []
+    if ka_entries:
+        generated_from.append(KNOWN_ADDITIONS_REL.as_posix())
+    vtt_only_norms: "set[str]" = set()
+    glossary_conflicts: "dict[str, dict]" = {}
+    for entry in ka_entries:
+        src_ref = f"{KNOWN_ADDITIONS_REL.as_posix()}:{entry['line']}"
+        for name in entry["names"]:
+            norm = norm_subject(name)
+            if not norm:
+                continue
+            hit = glossary_wrong_form(name, glossary_rows)
+            if hit is not None:
+                target = surface_for_norm.setdefault(norm, name)
+                total_count[target] += 1
+                source_labels[target].add(src_ref)
+                glossary_conflicts[target] = hit
+                continue
+            if entry.get("vtt_only"):
+                vtt_only_norms.add(norm)
+                continue
+            target = surface_for_norm.setdefault(norm, name)
+            total_count[target] += 1
+            source_labels[target].add(src_ref)
+
     known = reg.known_names(extra=load_pc_names(campaign_dir))
     known.update(norm_subject(name) for name in reg.not_entities)
+    known.update(vtt_only_norms)
     catalog = _registry_catalog(reg)
     suppressed = _suppressed_pairs(reg)
 
     candidates = []
     for surface, count in total_count.items():
-        if count < args.min_count:
-            continue
         norm = norm_subject(surface)
-        if norm in known:
-            continue
-        candidates.append({
+        conflict = glossary_conflicts.get(surface)
+        if conflict is None:
+            if count < args.min_count:
+                continue
+            if norm in known:
+                continue
+        entry_out = {
             "surface": surface,
             "norm": norm,
             "count": count,
             "sources": sorted(source_labels[surface]),
             "near_miss": _best_near_miss(reg, norm, catalog, suppressed),
-            **({"kind": "fix_at_source"} if "*(" in surface or ")*" in surface else {}),
-        })
+        }
+        if conflict is not None:
+            entry_out["kind"] = "fix_at_source"
+            entry_out["glossary_canonical"] = conflict["canonical"]
+            entry_out["glossary_source"] = conflict["source"]
+        elif "*(" in surface or ")*" in surface:
+            entry_out["kind"] = "fix_at_source"
+        candidates.append(entry_out)
 
     candidates.sort(key=lambda c: (-c["count"], c["surface"]))
 
@@ -1596,6 +1649,100 @@ def cmd_mark_rejected(args: argparse.Namespace) -> int:
     _add_rejected_group(reg, args.names)
     save_registry(reg, path)
     print(f"Marked {args.names!r} as a rejected alias group in {path}")
+    return 0
+
+
+def cmd_mark_vtt_only(args: argparse.Namespace) -> int:
+    """Tag matching bold entries in notes/vtt_known_additions.md with [vtt-only]."""
+    from entity_registry.resolve import (
+        GLOSSARY_REL,
+        KNOWN_ADDITIONS_REL,
+        glossary_wrong_form,
+        parse_glossary,
+        parse_known_additions,
+    )
+
+    campaign_dir = Path(args.campaign_dir)
+    ka_path = campaign_dir / KNOWN_ADDITIONS_REL
+    if not ka_path.is_file():
+        print(f"Error: no known-additions file at {ka_path}", file=sys.stderr)
+        return 1
+
+    entries = parse_known_additions(ka_path)
+    glossary_path = campaign_dir / GLOSSARY_REL
+    glossary_rows = parse_glossary(glossary_path) if glossary_path.is_file() else []
+
+    entries_by_norm: "dict[str, list[dict]]" = defaultdict(list)
+    for entry in entries:
+        for name in entry["names"]:
+            norm = norm_subject(name)
+            if norm:
+                entries_by_norm[norm].append(entry)
+
+    lines_to_tag: "set[int]" = set()
+    marked_names: "list[str]" = []
+    already_names: "list[str]" = []
+    for raw in args.names:
+        name = raw.strip()
+        norm = norm_subject(name)
+        if not norm:
+            print("Error: name must not be blank", file=sys.stderr)
+            return 1
+        glossary_hit = glossary_wrong_form(name, glossary_rows)
+        if glossary_hit is not None:
+            print(
+                f"Error: {name!r} is a glossary wrong-form for {glossary_hit['canonical']!r} "
+                f"({glossary_hit['source']}) — remove the stale line from {KNOWN_ADDITIONS_REL.as_posix()} "
+                "instead of marking it vtt-only",
+                file=sys.stderr,
+            )
+            return 1
+        matched = entries_by_norm.get(norm, [])
+        if not matched:
+            print(
+                f"Error: {name!r} not found in {ka_path}",
+                file=sys.stderr,
+            )
+            return 1
+        # Also reject if any variant on a matched line is a glossary wrong-form
+        any_new = False
+        for entry in matched:
+            if not entry.get("vtt_only"):
+                lines_to_tag.add(entry["line"])
+                any_new = True
+        if any_new:
+            marked_names.append(name)
+        else:
+            already_names.append(name)
+
+    if lines_to_tag:
+        raw_lines = ka_path.read_text(encoding="utf-8").splitlines(keepends=True)
+        for lineno in sorted(lines_to_tag):
+            idx = lineno - 1
+            line = raw_lines[idx]
+            if line.endswith("\r\n"):
+                body, eol = line[:-2], "\r\n"
+            elif line.endswith("\n"):
+                body, eol = line[:-1], "\n"
+            else:
+                body, eol = line, ""
+            raw_lines[idx] = f"{body.rstrip(' \t')} [vtt-only]{eol}"
+        updated = "".join(raw_lines)
+        fd, tmp_name = tempfile.mkstemp(prefix=".vtt_known_additions.", dir=str(ka_path.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+                handle.write(updated)
+            os.replace(tmp_name, ka_path)
+        finally:
+            if os.path.exists(tmp_name):
+                os.unlink(tmp_name)
+
+    parts = []
+    if marked_names:
+        parts.append(f"marked VTT-only: {', '.join(marked_names)}")
+    if already_names:
+        parts.append(f"already VTT-only: {', '.join(already_names)}")
+    print(f"{'; '.join(parts)} in {ka_path}")
     return 0
 
 
@@ -1953,7 +2100,7 @@ def _campaign_locked(*, exclusive: bool):
 for _name in (
     "cmd_init", "cmd_add", "cmd_project", "cmd_import_inventory",
     "cmd_import_dedup", "cmd_import_frontmatter", "cmd_import_alias_decisions",
-    "cmd_mark_not_entity", "cmd_mark_distinct", "cmd_mark_rejected", "cmd_alias", "cmd_merge",
+    "cmd_mark_not_entity", "cmd_mark_distinct", "cmd_mark_rejected", "cmd_mark_vtt_only", "cmd_alias", "cmd_merge",
 ):
     globals()[_name]=_campaign_locked(exclusive=True)(globals()[_name])
 for _name in ("cmd_check", "cmd_triage_candidates", "cmd_resolve"):
@@ -2073,6 +2220,14 @@ def main(argv: "list[str] | None" = None) -> int:
     pmr.add_argument("campaign_dir")
     pmr.add_argument("names", nargs="+")
     pmr.set_defaults(func=cmd_mark_rejected)
+
+    pmv = sub.add_parser(
+        "mark-vtt-only",
+        help="tag matching entries [vtt-only] in notes/vtt_known_additions.md (never modifies entity_registry.yaml)",
+    )
+    pmv.add_argument("campaign_dir")
+    pmv.add_argument("names", nargs="+")
+    pmv.set_defaults(func=cmd_mark_vtt_only)
 
     pal = sub.add_parser(
         "alias",
