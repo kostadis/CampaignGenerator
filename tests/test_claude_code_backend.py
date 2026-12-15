@@ -20,10 +20,13 @@ import pytest
 import campaignlib.api.backends as backends
 
 
-def _assistant_event(text: str) -> str:
+def _assistant_event(text: str, *, stop_reason: str | None = None) -> str:
+    msg: dict = {"content": [{"type": "text", "text": text}]}
+    if stop_reason is not None:
+        msg["stop_reason"] = stop_reason
     return json.dumps({
         "type": "assistant",
-        "message": {"content": [{"type": "text", "text": text}]},
+        "message": msg,
     })
 
 
@@ -42,11 +45,15 @@ def _thinking_event() -> str:
     })
 
 
-def _result_event(*, result="ok", is_error=False, num_turns=1) -> str:
-    return json.dumps({
+def _result_event(*, result="ok", is_error=False, num_turns=1,
+                  stop_reason: str | None = None) -> str:
+    payload: dict = {
         "type": "result", "result": result, "is_error": is_error,
         "num_turns": num_turns,
-    })
+    }
+    if stop_reason is not None:
+        payload["stop_reason"] = stop_reason
+    return json.dumps(payload)
 
 
 def _fake_run_factory(captured, *, result="ok", is_error=False, returncode=0,
@@ -188,17 +195,66 @@ def test_exit_zero_without_result_event_raises_with_stdout_snippet(monkeypatch):
 
 # ── Multi-turn auto-continue concatenation (stream-json) ────────────────────
 
-def test_two_assistant_turns_are_concatenated_in_order(monkeypatch, capsys):
+def test_two_assistant_turns_without_max_tokens_concatenated_without_ceiling_warning(
+    monkeypatch, capsys
+):
+    # Issue #210: multiple text turns with no stop_reason="max_tokens" must be
+    # concatenated losslessly WITHOUT screaming about hitting max_tokens or
+    # suggesting raising CLAUDE_CODE_MAX_OUTPUT_TOKENS.
     captured = {}
+    stdout = "\n".join([
+        _assistant_event("First half. ", stop_reason="end_turn"),
+        _assistant_event("Second half.", stop_reason="end_turn"),
+        _result_event(result="Second half.", num_turns=2),
+    ])
     monkeypatch.setattr(subprocess, "run", _fake_run_factory(
-        captured, assistant_texts=["First half. ", "Second half."],
-        result="Second half.", num_turns=2))
+        captured, raw_stdout=stdout))
     out = backends._claude_code_generate(
-        system="s", user="u", model="m", max_tokens=100)
+        system="s", user="u", model="m", max_tokens=32000)
     assert out == "First half. Second half."
     err = capsys.readouterr().err
-    assert "AUTO-CONTINUED" in err
-    assert "2" in err
+    assert "AUTO-CONTINUED" not in err
+    assert "output ceiling" not in err
+    assert "max_tokens" not in err
+    assert "[claude-code] response arrived across 2 text turns; all were concatenated." in err
+
+
+def test_single_assistant_turn_hit_max_tokens_warns_truncation(monkeypatch, capsys):
+    captured = {}
+    stdout = "\n".join([
+        _assistant_event("Cut off mid-sent", stop_reason="max_tokens"),
+        _result_event(result="Cut off mid-sent", num_turns=1),
+    ])
+    monkeypatch.setattr(subprocess, "run", _fake_run_factory(
+        captured, raw_stdout=stdout))
+    out = backends._claude_code_generate(
+        system="s", user="u", model="m", max_tokens=100)
+    assert out == "Cut off mid-sent"
+    err = capsys.readouterr().err
+    assert "output ceiling" in err
+    assert "max_tokens" in err
+    assert "AUTO-CONTINUED" not in err
+
+
+def test_result_event_stop_reason_max_tokens_also_warns(monkeypatch, capsys):
+    captured = {}
+    stdout = "\n".join([
+        _assistant_event("Cut off via result envelope"),
+        _result_event(
+            result="Cut off via result envelope",
+            num_turns=1,
+            stop_reason="max_tokens",
+        ),
+    ])
+    monkeypatch.setattr(subprocess, "run", _fake_run_factory(
+        captured, raw_stdout=stdout))
+    out = backends._claude_code_generate(
+        system="s", user="u", model="m", max_tokens=100)
+    assert out == "Cut off via result envelope"
+    err = capsys.readouterr().err
+    assert "output ceiling" in err
+    assert "max_tokens" in err
+    assert "AUTO-CONTINUED" not in err
 
 
 def test_single_assistant_turn_has_no_warning(monkeypatch, capsys):
@@ -210,6 +266,7 @@ def test_single_assistant_turn_has_no_warning(monkeypatch, capsys):
     assert out == "Only turn."
     err = capsys.readouterr().err
     assert "AUTO-CONTINUED" not in err
+    assert "[claude-code]" not in err
 
 
 def test_thinking_event_alone_does_not_trigger_warning(monkeypatch, capsys):
@@ -221,7 +278,7 @@ def test_thinking_event_alone_does_not_trigger_warning(monkeypatch, capsys):
     captured = {}
     stdout = "\n".join([
         _thinking_event(),
-        _assistant_event("The whole answer."),
+        _assistant_event("The whole answer.", stop_reason="end_turn"),
         _result_event(result="The whole answer.", num_turns=1),
     ])
     monkeypatch.setattr(subprocess, "run", _fake_run_factory(
@@ -229,18 +286,21 @@ def test_thinking_event_alone_does_not_trigger_warning(monkeypatch, capsys):
     out = backends._claude_code_generate(
         system="s", user="u", model="claude-fable-5", max_tokens=31000)
     assert out == "The whole answer."
-    assert "AUTO-CONTINUED" not in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "AUTO-CONTINUED" not in err
+    assert "[claude-code]" not in err
 
 
 def test_thinking_events_do_not_mask_a_real_continuation(monkeypatch, capsys):
     # The other half: interleaved thinking events must not suppress the
-    # warning when the CLI genuinely auto-continued across two text turns.
+    # ceiling warning when the CLI genuinely hit stop_reason="max_tokens" and
+    # auto-continued across two text turns.
     captured = {}
     stdout = "\n".join([
         _thinking_event(),
-        _assistant_event("First half. "),
+        _assistant_event("First half. ", stop_reason="max_tokens"),
         _thinking_event(),
-        _assistant_event("Second half."),
+        _assistant_event("Second half.", stop_reason="end_turn"),
         _result_event(result="Second half.", num_turns=2),
     ])
     monkeypatch.setattr(subprocess, "run", _fake_run_factory(

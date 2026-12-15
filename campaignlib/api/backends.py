@@ -705,13 +705,14 @@ def _claude_code_generate(
     is_error / "output token maximum" hard-error branch below is kept for
     older CLI versions that still exit that way.
 
-    The auto-continue WARNING counts assistant events that carry a `text`
-    block, NOT assistant events outright. A thinking-capable model emits its
-    `thinking` block as a separate assistant event, so an ordinary untruncated
-    call already yields two events. Counting events outright made the warning
-    fire on every claude-fable-5 call (thinking is always on there and cannot
-    be disabled) and every claude-opus-5 call (thinking on by default) —
-    crying wolf until a real truncation was indistinguishable from noise.
+    The ceiling WARNING is gated on `stop_reason == "max_tokens"` (on any
+    assistant `message` or the terminal `result` event), and turn counts only
+    include assistant events that carry a `text` block (NOT `thinking`-only
+    assistant events). Multiple text turns WITHOUT `stop_reason == "max_tokens"`
+    are still concatenated losslessly, emitting only a calm informational line
+    on stderr rather than claiming an output-ceiling hit that never happened
+    (issue #210). A single text turn WITH `stop_reason == "max_tokens"` emits
+    a truncation warning without claiming an auto-continuation.
     """
     import subprocess
     import tempfile
@@ -775,6 +776,7 @@ def _claude_code_generate(
         # `json` format did, just as one event among many now.
         assistant_text_parts: list[str] = []
         num_text_turns = 0
+        hit_max_tokens = False
         result_event: dict | None = None
         for line in proc.stdout.splitlines():
             line = line.strip()
@@ -792,8 +794,10 @@ def _claude_code_generate(
                 # so counting every assistant event would report a continuation
                 # on every single call — see the auto-continue note above.
                 message = event.get("message") or {}
+                if isinstance(message, dict) and message.get("stop_reason") == "max_tokens":
+                    hit_max_tokens = True
                 had_text = False
-                for block in message.get("content") or []:
+                for block in (message.get("content") if isinstance(message, dict) else None) or []:
                     if isinstance(block, dict) and block.get("type") == "text":
                         assistant_text_parts.append(block.get("text", ""))
                         had_text = True
@@ -801,6 +805,8 @@ def _claude_code_generate(
                     num_text_turns += 1
             elif event.get("type") == "result":
                 result_event = event
+                if event.get("stop_reason") == "max_tokens":
+                    hit_max_tokens = True
 
         # `claude -p` emits a parseable result envelope even when it fails on
         # an output-token overflow — and in that case it ALSO exits non-zero.
@@ -822,7 +828,7 @@ def _claude_code_generate(
                         f"rather than auto-continuing). Raise max_tokens for this run.")
                 raise RuntimeError(f"claude -p error: {result_text[:500]}")
 
-            if num_text_turns > 1:
+            if num_text_turns > 1 and hit_max_tokens:
                 print(
                     f"\n{'!' * 70}\n"
                     f"!!  WARNING: claude -p hit its output ceiling mid-generation and AUTO-CONTINUED\n"
@@ -830,6 +836,19 @@ def _claude_code_generate(
                     f"!!  seam at the continuation boundary — review the output, and consider raising\n"
                     f"!!  max_tokens (CLAUDE_CODE_MAX_OUTPUT_TOKENS) for this call.\n"
                     f"{'!' * 70}",
+                    file=sys.stderr, flush=True)
+            elif hit_max_tokens:
+                print(
+                    f"\n{'!' * 70}\n"
+                    f"!!  WARNING: claude -p hit its output ceiling (stop_reason=max_tokens) and\n"
+                    f"!!  stopped without continuing. The response may be truncated — review the\n"
+                    f"!!  output, and consider raising max_tokens (CLAUDE_CODE_MAX_OUTPUT_TOKENS).\n"
+                    f"{'!' * 70}",
+                    file=sys.stderr, flush=True)
+            elif num_text_turns > 1:
+                print(
+                    f"[claude-code] response arrived across {num_text_turns} text turns; "
+                    f"all were concatenated.",
                     file=sys.stderr, flush=True)
 
             if assistant_text_parts:
