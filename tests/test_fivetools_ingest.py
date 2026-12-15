@@ -872,3 +872,388 @@ def test_lookup_book_unreachable_server_returns_none():
 
 def test_lookup_book_no_url_configured_returns_none():
     assert fti.lookup_book(None, book_id=1) is None
+
+
+# ── US3: Scope-guarded single-file & --from-refs batch ingest (063) ──────
+
+
+def _make_ingest_campaign(
+    tmp_path: Path,
+    *,
+    canonical: object = ("MM", "OotA"),
+    refs: list[dict] | None = None,
+) -> tuple[Path, Path]:
+    import yaml
+
+    data_root = tmp_path / "fivetools-data"
+    (data_root / "bestiary").mkdir(parents=True)
+    (data_root / "spells").mkdir(parents=True)
+    (data_root / "adventure").mkdir(parents=True)
+    (data_root / "adventures.json").write_text(
+        json.dumps({"adventure": [{"id": "OotA"}, {"id": "CoS"}]}), encoding="utf-8"
+    )
+    (data_root / "books.json").write_text(json.dumps({"book": []}), encoding="utf-8")
+    (data_root / "spells" / "index.json").write_text(json.dumps({}), encoding="utf-8")
+    (data_root / "bestiary" / "index.json").write_text(
+        json.dumps({"MM": "bestiary-mm.json", "MPMM": "bestiary-mpmm.json"}),
+        encoding="utf-8",
+    )
+    (data_root / "bestiary" / "bestiary-mm.json").write_text(
+        json.dumps({"monster": [{"name": "Goblin", "source": "MM", "entries": ["Sneaky."]}]}),
+        encoding="utf-8",
+    )
+    (data_root / "bestiary" / "bestiary-mpmm.json").write_text(
+        json.dumps({"monster": [{"name": "Shadar-kai", "source": "MPMM", "entries": ["Shadow."]}]}),
+        encoding="utf-8",
+    )
+    (data_root / "items.json").write_text(
+        json.dumps({
+            "item": [
+                {"name": "Longsword", "source": "MM", "entries": ["A blade."]},
+                {"name": "Shadow Blade Relic", "source": "MPMM", "entries": ["Excluded item."]},
+            ]
+        }),
+        encoding="utf-8",
+    )
+    (data_root / "adventure" / "adventure-oota.json").write_text(
+        json.dumps({
+            "_meta": {"sources": [{"json": "OotA"}]},
+            "data": [{"type": "section", "name": "Velkynvelve", "entries": ["A drow outpost."]}],
+        }),
+        encoding="utf-8",
+    )
+    (data_root / "adventure" / "adventure-cos.json").write_text(
+        json.dumps({
+            "_meta": {"sources": [{"json": "CoS"}]},
+            "data": [{"type": "section", "name": "Barovia", "entries": ["Mists."]}],
+        }),
+        encoding="utf-8",
+    )
+
+    campaign = tmp_path / "campaign"
+    (campaign / "config").mkdir(parents=True)
+    refs_doc: dict = {"canonical": list(canonical) if isinstance(canonical, tuple) else canonical}
+    if refs is not None:
+        refs_doc["refs"] = refs
+    (campaign / "config" / "refs.yaml").write_text(yaml.safe_dump(refs_doc), encoding="utf-8")
+    (campaign / "config" / "refs.local.yaml").write_text(
+        yaml.safe_dump({"roots": {"fivetools_data": str(data_root)}}),
+        encoding="utf-8",
+    )
+    return campaign, data_root
+
+
+class _RecordingMP:
+    instances: list["_RecordingMP"] = []
+
+    def __init__(self, palace=None):
+        self.palace = palace
+        self.started = 0
+        self.closed = 0
+        self.drawers: list[dict] = []
+        type(self).instances.append(self)
+
+    def start(self):
+        self.started += 1
+
+    def close(self):
+        self.closed += 1
+
+    def add_drawer(self, **kwargs):
+        self.drawers.append(kwargs)
+        return {"ok": True}
+
+
+def test_single_file_scope_guard_refuses_excluded_canonical_and_full_library_overrides(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    campaign, data_root = _make_ingest_campaign(tmp_path, canonical=("MM", "OotA"))
+    monkeypatch.setattr(fti, "validate_adventure_json", lambda raw, root, strict=False: [])
+    monkeypatch.setattr(fti, "lookup_book", lambda *a, **k: None)
+    _RecordingMP.instances = []
+    monkeypatch.setattr(fti, "MempalaceClient", _RecordingMP)
+
+    # Excluded canonical catalog file -> exit 2, 0 writes
+    with pytest.raises(SystemExit) as exc:
+        fti.main([
+            str(data_root / "bestiary" / "bestiary-mpmm.json"),
+            "--palace", "test-palace",
+            "--campaign-dir", str(campaign),
+        ])
+    assert exc.value.code == 2
+    assert "MPMM" in capsys.readouterr().err
+    assert _RecordingMP.instances == []
+
+    # Excluded canonical adventure file -> exit 2, 0 writes
+    with pytest.raises(SystemExit) as exc2:
+        fti.main([
+            str(data_root / "adventure" / "adventure-cos.json"),
+            "--palace", "test-palace",
+            "--campaign-dir", str(campaign),
+        ])
+    assert exc2.value.code == 2
+    assert "CoS" in capsys.readouterr().err
+    assert _RecordingMP.instances == []
+
+    # --full-library overrides the guard
+    rc = fti.main([
+        str(data_root / "bestiary" / "bestiary-mpmm.json"),
+        "--palace", "test-palace",
+        "--campaign-dir", str(campaign),
+        "--full-library",
+    ])
+    assert rc == 0
+    rep = json.loads(capsys.readouterr().out)
+    assert rep["status"] == "ingested"
+    assert rep["drawer_count"] == 1
+
+
+def test_multi_source_catalog_filters_out_of_scope_and_reingests_when_scope_widens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import yaml
+    from pipelines.rlm import resolve_refs as rr
+
+    campaign, data_root = _make_ingest_campaign(tmp_path, canonical=("MM",))
+    monkeypatch.setattr(fti, "lookup_book", lambda *a, **k: None)
+
+    mp1 = _RecordingMP("pal")
+    scope1 = rr.resolve(campaign)
+    rep1 = fti.ingest_file(
+        data_root / "items.json",
+        palace="pal",
+        book_id=None,
+        rpg_library_url=None,
+        pdf_translators=tmp_path,
+        mp_client=mp1,
+        scope=scope1,
+    )
+    assert rep1["status"] == "ingested"
+    assert rep1["drawer_count"] == 1
+    assert rep1["scope_applied"] is True
+    assert rep1["skipped_out_of_scope"] == 1
+    assert rep1["skipped_sources"] == ["MPMM"]
+
+    # Widen scope to include MPMM -> must NOT be falsely skipped as unchanged
+    (campaign / "config" / "refs.yaml").write_text(
+        yaml.safe_dump({"canonical": ["MM", "MPMM"]}), encoding="utf-8"
+    )
+    scope2 = rr.resolve(campaign)
+    mp2 = _RecordingMP("pal")
+    rep2 = fti.ingest_file(
+        data_root / "items.json",
+        palace="pal",
+        book_id=None,
+        rpg_library_url=None,
+        pdf_translators=tmp_path,
+        mp_client=mp2,
+        scope=scope2,
+    )
+    assert rep2["status"] == "ingested"
+    assert rep2["drawer_count"] == 2
+    assert rep2["skipped_out_of_scope"] == 0
+
+
+def test_single_file_filter_zero_matches_vs_all_dropped_by_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from pipelines.rlm import resolve_refs as rr
+
+    campaign, data_root = _make_ingest_campaign(tmp_path, canonical=("MM",))
+    monkeypatch.setattr(fti, "lookup_book", lambda *a, **k: None)
+    scope = rr.resolve(campaign)
+    mp = _RecordingMP("pal")
+
+    # --filter matching 0 entities is NOT a scope refusal
+    rep = fti.ingest_file(
+        data_root / "items.json",
+        palace="pal",
+        book_id=None,
+        rpg_library_url=None,
+        pdf_translators=tmp_path,
+        mp_client=mp,
+        filters={"name": "Nonexistent"},
+        scope=scope,
+    )
+    assert rep["status"] == "ingested"
+    assert rep["drawer_count"] == 0
+
+    # --filter selecting only out-of-scope source IS a scope refusal
+    with pytest.raises(fti.ScopeRefusalError, match="MPMM"):
+        fti.ingest_file(
+            data_root / "items.json",
+            palace="pal",
+            book_id=None,
+            rpg_library_url=None,
+            pdf_translators=tmp_path,
+            mp_client=mp,
+            filters={"source": "MPMM"},
+            scope=scope,
+        )
+
+
+def test_declared_non_canonical_ref_is_allowed_and_inherits_book_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from pipelines.rlm import resolve_refs as rr
+
+    rpg_root = tmp_path / "rpg-lib"
+    rpg_root.mkdir()
+    hb = rpg_root / "underdark.json"
+    hb.write_text(
+        json.dumps({"monster": [{"name": "Deep Stalker", "source": "HBUD", "entries": ["Lurks."]}]}),
+        encoding="utf-8",
+    )
+    campaign, data_root = _make_ingest_campaign(
+        tmp_path,
+        canonical=("MM",),
+        refs=[{"rpglib": "underdark.pdf", "book_id": 777}],
+    )
+    import yaml
+    (campaign / "config" / "refs.local.yaml").write_text(
+        yaml.safe_dump({"roots": {"fivetools_data": str(data_root), "rpg_library": str(rpg_root)}}),
+        encoding="utf-8",
+    )
+    seen_book_ids: list[int | None] = []
+
+    def fake_lookup(url, book_id=None, filepath=None):
+        seen_book_ids.append(book_id)
+        return {"id": book_id, "pdf_title": "Underdark Supp", "tags": []} if book_id else None
+
+    monkeypatch.setattr(fti, "lookup_book", fake_lookup)
+    scope = rr.resolve(campaign)
+    mp = _RecordingMP("pal")
+    rep = fti.ingest_file(
+        hb,
+        palace="pal",
+        book_id=None,
+        rpg_library_url="http://fake",
+        pdf_translators=tmp_path,
+        mp_client=mp,
+        scope=scope,
+    )
+    assert rep["status"] == "ingested"
+    assert rep["book_id"] == 777
+    assert seen_book_ids == [777]
+
+
+def test_from_refs_dry_run_live_apply_idempotence_and_canonical_sources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, caplog
+):
+    hb1 = tmp_path / "hb1.json"
+    hb2 = tmp_path / "hb2.json"
+    hb1.write_text(
+        json.dumps({"monster": [{"name": "Cave Fisher", "source": "HB1", "entries": ["Sticky."]}]}),
+        encoding="utf-8",
+    )
+    hb2.write_text(
+        json.dumps({"monster": [{"name": "Spore Servant", "source": "HB2", "entries": ["Fungal."]}]}),
+        encoding="utf-8",
+    )
+    campaign, _ = _make_ingest_campaign(
+        tmp_path,
+        canonical=("MM", "OotA"),
+        refs=[{"path": str(hb1)}, {"path": str(hb2)}],
+    )
+    monkeypatch.setattr(fti, "validate_adventure_json", lambda raw, root, strict=False: [])
+    monkeypatch.setattr(fti, "lookup_book", lambda *a, **k: None)
+    _RecordingMP.instances = []
+    monkeypatch.setattr(fti, "MempalaceClient", _RecordingMP)
+
+    # 1. Dry-run previews without opening MempalaceClient
+    rc = fti.main([
+        "--from-refs", "--campaign-dir", str(campaign), "--palace", "oota", "--dry-run",
+    ])
+    assert rc == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["status"] == "dry-run"
+    assert plan["target_count"] == 2
+    assert plan["total_drawers"] == 2
+    assert _RecordingMP.instances == []
+
+    # 2. Live apply reuses ONE shared MempalaceClient session across all targets
+    rc = fti.main([
+        "--from-refs", "--campaign-dir", str(campaign), "--palace", "oota",
+    ])
+    assert rc == 0
+    rep = json.loads(capsys.readouterr().out)
+    assert rep["status"] == "ingested"
+    assert rep["ingested_count"] == 2
+    assert rep["unchanged_count"] == 0
+    assert len(_RecordingMP.instances) == 1
+    assert _RecordingMP.instances[0].started == 1
+    assert _RecordingMP.instances[0].closed == 1
+    assert len(_RecordingMP.instances[0].drawers) == 2
+
+    # 3. Re-running is idempotent
+    rc = fti.main([
+        "--from-refs", "--campaign-dir", str(campaign), "--palace", "oota",
+    ])
+    assert rc == 0
+    rep2 = json.loads(capsys.readouterr().out)
+    assert rep2["ingested_count"] == 0
+    assert rep2["unchanged_count"] == 2
+
+    # 4. Repeatable --canonical-source handles both adventure (no filter warnings!) and catalog files
+    _RecordingMP.instances = []
+    caplog.clear()
+    rc = fti.main([
+        "--from-refs", "--campaign-dir", str(campaign), "--palace", "oota",
+        "--canonical-source", "OotA", "--canonical-source", "MM",
+    ])
+    assert rc == 0
+    rep3 = json.loads(capsys.readouterr().out)
+    assert rep3["status"] == "ingested"
+    assert "ignored for adventure-shape docs" not in caplog.text
+    # OotA adventure + bestiary-mm.json + items.json (MM only) ingested; hb1/hb2 unchanged
+    assert rep3["ingested_count"] == 3
+    assert rep3["unchanged_count"] == 2
+
+    # 5. Out-of-scope --canonical-source refuses with exit 2 and 0 writes
+    _RecordingMP.instances = []
+    with pytest.raises(SystemExit) as exc:
+        fti.main([
+            "--from-refs", "--campaign-dir", str(campaign), "--palace", "oota",
+            "--canonical-source", "MPMM",
+        ])
+    assert exc.value.code == 2
+    assert "MPMM" in capsys.readouterr().err
+    assert _RecordingMP.instances == []
+
+
+def test_from_refs_refuses_empty_selection_and_invalid_flag_combinations(
+    tmp_path: Path, capsys
+):
+    campaign, data_root = _make_ingest_campaign(tmp_path, canonical=("MM",), refs=[])
+
+    # Empty refs: and no --canonical-source -> exit 2 (Principle X)
+    with pytest.raises(SystemExit) as exc:
+        fti.main(["--from-refs", "--campaign-dir", str(campaign), "--palace", "oota"])
+    assert exc.value.code == 2
+    assert "nothing selected" in capsys.readouterr().err.lower()
+
+    # Neither json_path nor --from-refs -> exit 2
+    with pytest.raises(SystemExit) as exc2:
+        fti.main(["--palace", "oota"])
+    assert exc2.value.code == 2
+
+    # Both json_path and --from-refs -> exit 2
+    with pytest.raises(SystemExit) as exc3:
+        fti.main([
+            str(data_root / "items.json"),
+            "--from-refs", "--campaign-dir", str(campaign), "--palace", "oota",
+        ])
+    assert exc3.value.code == 2
+
+    # --from-refs without --campaign-dir -> exit 2
+    with pytest.raises(SystemExit) as exc4:
+        fti.main(["--from-refs", "--palace", "oota"])
+    assert exc4.value.code == 2
+
+    # --from-refs combined with --full-library -> exit 2
+    with pytest.raises(SystemExit) as exc5:
+        fti.main([
+            "--from-refs", "--campaign-dir", str(campaign), "--palace", "oota",
+            "--full-library",
+        ])
+    assert exc5.value.code == 2

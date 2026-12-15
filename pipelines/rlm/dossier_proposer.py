@@ -616,6 +616,11 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Campaign workspace directory (default: $CAMPAIGN_DIR or CWD).",
     )
     parser.add_argument(
+        "--full-library",
+        action="store_true",
+        help="Bypass config/refs.yaml campaign scope and search the entire canonical 5etools corpus.",
+    )
+    parser.add_argument(
         "--output",
         type=Path,
         default=None,
@@ -657,18 +662,43 @@ def _resolve_campaign_dir(arg: Path | None) -> Path:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from . import resolve_refs as rr
+    from .rpg_retriever import retrieve_scoped
+
     args = _parse_args(argv)
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
         format="%(levelname)s %(name)s: %(message)s",
     )
     campaign_dir = _resolve_campaign_dir(args.campaign_dir)
+    if args.full_library:
+        scope = None
+        scope_status = "full_library"
+    else:
+        scope = rr.resolve_campaign_scope(campaign_dir, required=False)
+        scope_status = "scoped" if scope is not None else "undeclared"
+
+    fivetools_data_root = args.fivetools_data_root
+    if fivetools_data_root is None:
+        if scope is not None and "fivetools_data" in scope.roots:
+            fivetools_data_root = scope.roots["fivetools_data"].path
+        else:
+            try:
+                local_doc, _ = rr.load_local(campaign_dir)
+                raw_root = (local_doc.get("roots") or {}).get("fivetools_data")
+                if raw_root:
+                    fivetools_data_root = Path(str(raw_root)).expanduser().resolve()
+            except SystemExit:
+                pass
+            if fivetools_data_root is None:
+                fivetools_data_root = rr.default_fivetools_data_root()
+
     proposal = propose(
         args.query,
         campaign_dir=campaign_dir,
         palace=args.palace,
         rpg_library_url=args.rpg_library_url,
-        fivetools_data_root=args.fivetools_data_root,
+        fivetools_data_root=fivetools_data_root,
         limit=args.limit,
         k_cheap=args.k_cheap,
         k_expensive=args.k_expensive,
@@ -676,6 +706,9 @@ def main(argv: list[str] | None = None) -> int:
         include_expensive=args.include_expensive,
         include_library=args.include_library,
         k_library=args.k_library,
+        scope=scope,
+        retriever=retrieve_scoped,
+        scope_status=scope_status,
     )
     markdown = render(proposal)
     if args.print:

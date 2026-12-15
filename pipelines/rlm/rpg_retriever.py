@@ -542,16 +542,20 @@ def _resolve_active_palace(palace: str | None) -> str | None:
     return None
 
 
-def _load_catalog_silently(data_root: Path | None, in_scope: set[str] | None = None):
+def _load_catalog_silently(
+    data_root: Path | None,
+    in_scope: set[str] | None = None,
+    extra_files: tuple[Path, ...] | None = None,
+):
     """Best-effort load the 5etools catalog. Returns None on any failure
     so cheap-tier candidates degrade gracefully.
 
-    ``in_scope`` threads straight through to
-    ``fivetools_catalog.load_or_build`` — ``None`` (the default) is the
-    unrestricted, cache-path-unchanged behavior every existing caller
+    ``in_scope`` and ``extra_files`` thread straight through to
+    ``fivetools_catalog.load_or_build`` — both ``None`` (the default) preserve
+    the unrestricted, cache-path-unchanged behavior every existing caller
     already gets.
     """
-    if data_root is None:
+    if data_root is None and not extra_files:
         logger.warning("no fivetools_data_root configured — cheap candidates disabled")
         return None
     try:
@@ -560,6 +564,8 @@ def _load_catalog_silently(data_root: Path | None, in_scope: set[str] | None = N
         logger.warning("fivetools_catalog import failed — cheap candidates disabled")
         return None
     try:
+        if extra_files:
+            return fc.load_or_build(data_root, in_scope=in_scope, extra_files=extra_files)
         return fc.load_or_build(data_root, in_scope=in_scope)
     except Exception as exc:  # noqa: BLE001
         logger.warning("fivetools_catalog load failed: %s — cheap candidates disabled", exc)
@@ -589,6 +595,7 @@ def retrieve_scoped(
     max_depth: int = 2,
     include_library: bool = True,
     k_library: int = 10,
+    scope_status: str | None = None,
 ) -> dict:
     """Run one tiered retrieval, scope-aware. Returns the result as a dict.
 
@@ -617,11 +624,16 @@ def retrieve_scoped(
     be set at once. Mode C's cheap pin (``file_path`` with no ``query``)
     returns before any catalog load, so ``scope`` has no effect on it.
     """
+    effective_scope_status = (
+        scope_status if scope_status is not None else ("scoped" if scope is not None else None)
+    )
     if scope is not None:
         from . import resolve_refs as rr
         in_scope = rr.in_scope_source_codes(scope)
+        extra_files = rr.in_scope_ref_paths(scope) or None
     else:
         in_scope = None
+        extra_files = None
 
     active_palace = _resolve_active_palace(palace)
     expensive_fallback_reason = (
@@ -632,11 +644,14 @@ def retrieve_scoped(
 
     # ── Mode C cheap pin: synthesize one cheap candidate, skip search ────
     if not query and file_path:
-        return _retrieve_cheap_pin(
+        pin_out = _retrieve_cheap_pin(
             file_path=file_path,
             pin_filter=pin_filter,
             palace=active_palace,
         )
+        if effective_scope_status is not None:
+            pin_out["scope_status"] = effective_scope_status
+        return pin_out
 
     # ── Mode C expensive pin: single-book lookup ─────────────────────────
     # (handled by search_rpglib's book_id branch)
@@ -665,7 +680,7 @@ def retrieve_scoped(
         if include_cheap and book_id is None:
             try:
                 cat = fivetools_catalog or _load_catalog_silently(
-                    fivetools_data_root, in_scope=in_scope
+                    fivetools_data_root, in_scope=in_scope, extra_files=extra_files
                 )
                 return search_fivetools_catalog(
                     query, catalog=cat, limit=max(k_cheap * 2, 10), source=source
@@ -735,7 +750,10 @@ def retrieve_scoped(
         library_result=library_result,
         k_library=k_library,
     )
-    return reconciled.to_dict()
+    out = reconciled.to_dict()
+    if effective_scope_status is not None:
+        out["scope_status"] = effective_scope_status
+    return out
 
 
 def retrieve(
@@ -760,6 +778,7 @@ def retrieve(
     max_depth: int = 2,
     include_library: bool = True,
     k_library: int = 10,
+    scope_status: str | None = None,
 ) -> dict:
     """Run one tiered retrieval. Returns the result as a dict.
 
@@ -851,6 +870,17 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         description=__doc__.splitlines()[1] if __doc__ else None,
     )
     parser.add_argument("query", nargs="?", default="", help="Free-text query (Mode A/B).")
+    parser.add_argument(
+        "--campaign-dir",
+        type=Path,
+        default=None,
+        help="Campaign workspace directory (default: $CAMPAIGN_DIR or CWD).",
+    )
+    parser.add_argument(
+        "--full-library",
+        action="store_true",
+        help="Bypass config/refs.yaml campaign scope and search the entire canonical 5etools corpus.",
+    )
     parser.add_argument("--palace", default=None)
     parser.add_argument("--rpg-library-url", default=_DEFAULT_RPGLIB_URL)
     parser.add_argument("--fivetools-data-root", type=Path, default=None)
@@ -883,11 +913,30 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def _resolve_cli_defaults(args: argparse.Namespace) -> argparse.Namespace:
-    """Backfill CLI args from config.yaml + env vars where unset, mirroring
-    the MCP server's resolution. Lets ``rpg_retriever "query"``
-    from a campaign workspace pick up the configured palace and 5etools
-    data root without forcing every flag on the command line.
+def _resolve_campaign_dir(arg: Path | None) -> Path:
+    import os
+
+    if arg is not None:
+        return arg.expanduser().resolve()
+    env = os.environ.get("CAMPAIGN_DIR")
+    if env:
+        return Path(env).expanduser().resolve()
+    return Path.cwd().resolve()
+
+
+def _resolve_cli_defaults(
+    args: argparse.Namespace,
+    *,
+    scope: "resolve_refs.ResolvedScope | None" = None,
+    campaign_dir: Path | None = None,
+) -> argparse.Namespace:
+    """Backfill CLI args from config.yaml + refs.local.yaml + env vars where unset.
+
+    ``fivetools_data_root`` precedence:
+      1. explicit ``--fivetools-data-root`` CLI flag
+      2. ``scope.roots["fivetools_data"].path`` (already enforces refs.local.yaml > env > wiring)
+      3. ``refs.local.yaml`` ``roots.fivetools_data`` when ``--full-library`` bypassed scope
+      4. ``FIVETOOLS_DATA_ROOT`` env var / external wiring
     """
     import os
     from campaignlib import find_default_config, load_config
@@ -900,12 +949,29 @@ def _resolve_cli_defaults(args: argparse.Namespace) -> argparse.Namespace:
         config = {}
 
     if args.fivetools_data_root is None:
-        env = os.environ.get("FIVETOOLS_DATA_ROOT")
-        cfg = wiring_get("fivetools_data_root")
-        if env:
-            args.fivetools_data_root = Path(env).expanduser()
-        elif isinstance(cfg, str) and cfg:
-            args.fivetools_data_root = Path(cfg).expanduser()
+        if scope is not None and "fivetools_data" in scope.roots:
+            args.fivetools_data_root = scope.roots["fivetools_data"].path
+        else:
+            local_root: Path | None = None
+            if campaign_dir is not None:
+                try:
+                    from . import resolve_refs as rr
+
+                    local_doc, _ = rr.load_local(campaign_dir)
+                    raw_root = (local_doc.get("roots") or {}).get("fivetools_data")
+                    if raw_root:
+                        local_root = Path(str(raw_root)).expanduser().resolve()
+                except SystemExit:
+                    local_root = None
+            if local_root is not None:
+                args.fivetools_data_root = local_root
+            else:
+                env = os.environ.get("FIVETOOLS_DATA_ROOT")
+                cfg = wiring_get("fivetools_data_root")
+                if env:
+                    args.fivetools_data_root = Path(env).expanduser()
+                elif isinstance(cfg, str) and cfg:
+                    args.fivetools_data_root = Path(cfg).expanduser()
 
     if args.rpg_library_url == _DEFAULT_RPGLIB_URL:
         env = os.environ.get("RPG_LIBRARY_URL")
@@ -919,14 +985,25 @@ def _resolve_cli_defaults(args: argparse.Namespace) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from . import resolve_refs as rr
+
     args = _parse_args(argv)
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
         format="%(levelname)s %(name)s: %(message)s",
     )
-    args = _resolve_cli_defaults(args)
-    out = retrieve(
+    campaign_dir = _resolve_campaign_dir(args.campaign_dir)
+    if args.full_library:
+        scope = None
+        scope_status = "full_library"
+    else:
+        scope = rr.resolve_campaign_scope(campaign_dir, required=False)
+        scope_status = "scoped" if scope is not None else "undeclared"
+    args = _resolve_cli_defaults(args, scope=scope, campaign_dir=campaign_dir)
+    out = retrieve_scoped(
         args.query,
+        scope=scope,
+        scope_status=scope_status,
         palace=args.palace,
         rpg_library_url=args.rpg_library_url,
         fivetools_data_root=args.fivetools_data_root,

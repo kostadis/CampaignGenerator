@@ -505,3 +505,140 @@ class TestCli:
         first = json.loads(lines[0])
         assert first["name"] == "Drow Priestess of Lolth"
         assert first["score"] >= 60
+
+
+# ── US2: Non-canonical extra_files & campaign-scoped CLI (063) ───────────
+
+
+class TestExtraFilesAndCampaignCli:
+    def test_extra_files_indexed_alongside_in_scope_canonical(self, data_root: Path, tmp_path: Path):
+        hb = tmp_path / "bestiary-underdark-hb.json"
+        hb.write_text(
+            json.dumps({
+                "monster": [
+                    {"name": "Myconid Sovereign", "source": "HBUD"},
+                    {"name": "Unnamed-Source Lurker"},  # fallback source naming
+                ]
+            }),
+            encoding="utf-8",
+        )
+        cat = fc.build_catalog(data_root, in_scope={"MM"}, extra_files=[hb])
+        names = {c.name for c in cat.entities}
+        assert "Drow Priestess of Lolth" in names  # MM (in_scope)
+        assert "Myconid Sovereign" in names        # declared extra_file
+        assert "Unnamed-Source Lurker" in names    # fallback source naming
+        assert "Prisoners of the Drow" not in names  # OotA excluded
+        lurker = next(c for c in cat.entities if c.name == "Unnamed-Source Lurker")
+        assert lurker.source == "UNDERDARK-HB"
+        assert cat.extra_files == (str(hb.resolve()),)
+
+    def test_extra_files_cache_key_isolated_and_invalidates_on_edit(
+        self, data_root: Path, tmp_path: Path
+    ):
+        hb1 = tmp_path / "hb1.json"
+        hb2 = tmp_path / "hb2.json"
+        hb1.write_text(json.dumps({"monster": [{"name": "Alpha Slime", "source": "HB1"}]}), encoding="utf-8")
+        hb2.write_text(json.dumps({"monster": [{"name": "Beta Slime", "source": "HB2"}]}), encoding="utf-8")
+
+        # Unscoped and canonical-only cache keys remain backward-compatible.
+        assert fc.cache_path(data_root, None, None) == data_root / ".fivetools_catalog.pkl"
+        assert fc.cache_path(data_root, {"MM"}, None) == fc.cache_path(data_root, {"MM"})
+        assert fc.cache_path(data_root, {"MM"}, [hb1]) != fc.cache_path(data_root, {"MM"})
+        assert fc.cache_path(data_root, {"MM"}, [hb1]) != fc.cache_path(data_root, {"MM"}, [hb2])
+
+        cat1 = fc.load_or_build(data_root, in_scope={"MM"}, extra_files=[hb1])
+        assert {c.name for c in fc.search(cat1, "Slime")} == {"Alpha Slime"}
+
+        # Edit hb1 with a strictly newer mtime -> cache invalidates automatically.
+        hb1.write_text(
+            json.dumps({
+                "monster": [
+                    {"name": "Alpha Slime", "source": "HB1"},
+                    {"name": "Gamma Slime", "source": "HB1"},
+                ]
+            }),
+            encoding="utf-8",
+        )
+        newer = hb1.stat().st_mtime + 5.0
+        import os
+        os.utime(hb1, (newer, newer))
+
+        cat2 = fc.load_or_build(data_root, in_scope={"MM"}, extra_files=[hb1])
+        assert {c.name for c in fc.search(cat2, "Slime")} == {"Alpha Slime", "Gamma Slime"}
+
+    def test_empty_canonical_scope_indexes_only_extra_files_even_without_data_root(
+        self, tmp_path: Path
+    ):
+        hb = tmp_path / "homebrew-adv.json"
+        hb.write_text(
+            json.dumps({
+                "adventureData": [
+                    {"data": [{"type": "section", "name": "Caverns of Moss", "entries": []}]}
+                ]
+            }),
+            encoding="utf-8",
+        )
+        cat = fc.load_or_build(None, in_scope=set(), extra_files=[hb])
+        assert [c.name for c in cat.entities] == ["Caverns of Moss"]
+        assert cat.entities[0].source == "homebrew-adv"
+
+    def test_cli_build_and_search_with_campaign_dir_and_full_library(
+        self, data_root: Path, tmp_path: Path, capsys
+    ):
+        import yaml
+
+        # Add minimal 5etools indices so resolve_refs can validate MM / OotA.
+        (data_root / "adventures.json").write_text(
+            json.dumps({"adventure": [{"id": "OotA"}]}), encoding="utf-8"
+        )
+        (data_root / "books.json").write_text(json.dumps({"book": []}), encoding="utf-8")
+        (data_root / "bestiary" / "index.json").write_text(
+            json.dumps({"MM": "bestiary-mm.json", "PHB": "bestiary-phb.json"}), encoding="utf-8"
+        )
+        (data_root / "spells" / "index.json").write_text(
+            json.dumps({"PHB": "spells-phb.json"}), encoding="utf-8"
+        )
+
+        hb = tmp_path / "custom-drow.json"
+        hb.write_text(
+            json.dumps({"monster": [{"name": "Drow Alchemist", "source": "HB"}]}),
+            encoding="utf-8",
+        )
+        campaign = tmp_path / "campaign"
+        (campaign / "config").mkdir(parents=True)
+        (campaign / "config" / "refs.yaml").write_text(
+            yaml.safe_dump({"canonical": ["MM"], "refs": [{"path": str(hb)}]}),
+            encoding="utf-8",
+        )
+        (campaign / "config" / "refs.local.yaml").write_text(
+            yaml.safe_dump({"roots": {"fivetools_data": str(data_root)}}),
+            encoding="utf-8",
+        )
+
+        rc = fc.main(["build", "--campaign-dir", str(campaign)])
+        assert rc == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["in_scope"] == ["MM"]
+        assert payload["extra_files"] == [str(hb.resolve())]
+        assert payload["cache"] != str(data_root / ".fivetools_catalog.pkl")
+
+        rc = fc.main(["search", "drow", "--campaign-dir", str(campaign)])
+        assert rc == 0
+        hits = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.strip()]
+        names = {h["name"] for h in hits}
+        assert "Drow Priestess of Lolth" in names
+        assert "Drow Alchemist" in names
+        assert "Prisoners of the Drow" not in names
+
+        # --full-library bypasses campaign scope
+        rc = fc.main(["search", "drow", "--campaign-dir", str(campaign), "--full-library"])
+        assert rc == 0
+        full_hits = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.strip()]
+        full_names = {h["name"] for h in full_hits}
+        assert "Prisoners of the Drow" in full_names
+
+        # Missing refs.yaml with --campaign-dir fails loudly
+        empty_camp = tmp_path / "empty-camp"
+        (empty_camp / "config").mkdir(parents=True)
+        with pytest.raises(SystemExit):
+            fc.main(["build", "--campaign-dir", str(empty_camp)])

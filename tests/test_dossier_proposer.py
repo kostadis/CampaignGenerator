@@ -456,3 +456,97 @@ def test_stub_retriever_tolerates_scope_kwarg(tmp_path):
         retriever=_stub_retriever([]),
     )
     assert proposal.raw_hit_count == 0
+
+
+# ── US1: CLI campaign scope wiring (063-unify-refs-scope) ────────────────
+
+
+def _make_proposer_campaign(tmp_path: Path) -> tuple[Path, Path]:
+    import json
+    import yaml
+
+    data_root = tmp_path / "fivetools-data"
+    (data_root / "bestiary").mkdir(parents=True)
+    (data_root / "spells").mkdir(parents=True)
+    (data_root / "adventures.json").write_text(json.dumps({"adventure": []}), encoding="utf-8")
+    (data_root / "books.json").write_text(json.dumps({"book": []}), encoding="utf-8")
+    (data_root / "spells" / "index.json").write_text(json.dumps({}), encoding="utf-8")
+    (data_root / "bestiary" / "index.json").write_text(
+        json.dumps({"MM": "bestiary-mm.json", "MPMM": "bestiary-mpmm.json"}),
+        encoding="utf-8",
+    )
+    (data_root / "bestiary" / "bestiary-mm.json").write_text(
+        json.dumps({"monster": [{"name": "Drow Mage", "source": "MM", "page": 129}]}),
+        encoding="utf-8",
+    )
+    (data_root / "bestiary" / "bestiary-mpmm.json").write_text(
+        json.dumps({"monster": [{"name": "Drow Matron", "source": "MPMM", "page": 99}]}),
+        encoding="utf-8",
+    )
+
+    campaign = tmp_path / "campaign"
+    (campaign / "config").mkdir(parents=True)
+    (campaign / "config" / "refs.yaml").write_text(
+        yaml.safe_dump({"canonical": ["MM"]}), encoding="utf-8"
+    )
+    (campaign / "config" / "refs.local.yaml").write_text(
+        yaml.safe_dump({"roots": {"fivetools_data": str(data_root)}}),
+        encoding="utf-8",
+    )
+    return campaign, data_root
+
+
+def test_cli_proposes_with_campaign_scope_by_default_and_full_library_overrides(
+    tmp_path: Path, monkeypatch, capsys
+):
+    from pipelines.rlm import rpg_retriever as rpgr
+
+    campaign, local_root = _make_proposer_campaign(tmp_path)
+    wrong_env = tmp_path / "wrong-env"
+    wrong_env.mkdir()
+    monkeypatch.setenv("FIVETOOLS_DATA_ROOT", str(wrong_env))
+
+    class _SilentMP:
+        def __init__(self, palace=None):
+            pass
+
+        def start(self):
+            pass
+
+        def close(self):
+            pass
+
+        def search_hierarchical(self, query, limit=10, max_depth=2):
+            return {"query": query, "path": {}, "results": [], "total_before_filter": 0, "fallback": False}
+
+    monkeypatch.setattr(rpgr, "MempalaceClient", _SilentMP)
+
+    rc = dp.main([
+        "Drow", "--campaign-dir", str(campaign), "--print",
+        "--no-expensive", "--no-library",
+    ])
+    assert rc == 0
+    md = capsys.readouterr().out
+    assert "Drow Mage" in md
+    assert "Drow Matron" not in md
+    assert str(local_root) in md
+
+    rc = dp.main([
+        "Drow", "--campaign-dir", str(campaign), "--full-library",
+        "--fivetools-data-root", str(local_root),
+        "--print", "--no-expensive", "--no-library",
+    ])
+    assert rc == 0
+    md_full = capsys.readouterr().out
+    assert "Drow Mage" in md_full
+    assert "Drow Matron" in md_full
+
+
+def test_cli_malformed_refs_yaml_fails_loudly(tmp_path: Path):
+    import pytest
+
+    campaign = tmp_path / "bad-campaign"
+    (campaign / "config").mkdir(parents=True)
+    (campaign / "config" / "refs.yaml").write_text("canonical: [broken\n", encoding="utf-8")
+    with pytest.raises(SystemExit):
+        dp.main(["Drow", "--campaign-dir", str(campaign), "--print", "--no-expensive", "--no-library"])

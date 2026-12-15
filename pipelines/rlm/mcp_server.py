@@ -54,21 +54,64 @@ _campaign_dir_str = (
 campaign_dir = Path(_campaign_dir_str).expanduser().resolve()
 
 
-def _resolve_campaign_scope(campaign_dir: Path) -> "rr.ResolvedScope | None":
-    """Best-effort refs.yaml resolution. None on any failure — degrades to
-    unscoped behavior exactly like every other resolver in this module."""
+def _resolve_campaign_scope(cdir: Path) -> "rr.ResolvedScope | None":
+    """Resolve ``<cdir>/config/refs.yaml``.
+
+    Returns ``None`` when ``config/refs.yaml`` is absent (non-5etools campaign).
+    Raises ``SystemExit`` when ``config/refs.yaml`` exists but is malformed or
+    unresolvable (FR-009: never silently widen a broken scope file to "all").
+    """
+    from . import resolve_refs as rr
+
+    return rr.resolve_campaign_scope(cdir, required=False)
+
+
+class _CampaignScopeCache:
+    """Signature-checked live cache for campaign ``refs.yaml`` scope."""
+
+    def __init__(self) -> None:
+        self.key: tuple[Path, tuple[tuple[int, int] | None, tuple[int, int] | None]] | None = None
+        self.scope: "rr.ResolvedScope | None" = None
+        self.error: str | None = None
+
+
+_scope_cache = _CampaignScopeCache()
+
+
+def _refresh_campaign_scope(cdir: Path) -> tuple["rr.ResolvedScope | None", str | None]:
+    """Re-resolve ``cdir``'s scope whenever ``refs.yaml`` or ``refs.local.yaml`` changes."""
+    from . import resolve_refs as rr
+
+    resolved_dir = Path(cdir).expanduser().resolve()
+    sig = rr.scope_file_signature(resolved_dir)
+    key = (resolved_dir, sig)
+    if _scope_cache.key == key:
+        return _scope_cache.scope, _scope_cache.error
     try:
-        from . import resolve_refs as rr
-        return rr.resolve(campaign_dir)
-    except SystemExit as exc:
-        logger.warning("refs.yaml scope unavailable: %s — retrieval unscoped", exc)
-        return None
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("refs.yaml scope resolution failed: %s — retrieval unscoped", exc)
-        return None
+        scope = _resolve_campaign_scope(resolved_dir)
+        err: str | None = None
+    except (SystemExit, Exception) as exc:  # noqa: BLE001
+        scope = None
+        err = str(exc)
+        logger.warning("refs.yaml scope invalid for %s: %s", resolved_dir, err)
+    _scope_cache.key = key
+    _scope_cache.scope = scope
+    _scope_cache.error = err
+    return scope, err
 
 
-_campaign_scope = _resolve_campaign_scope(campaign_dir)  # resolved once at import, like campaign_dir/config
+def _get_live_campaign_scope() -> tuple["rr.ResolvedScope | None", str | None]:
+    """Return ``(scope, error)`` for the current ``campaign_dir``, live-reloading edits.
+
+    Respects direct test monkeypatches of ``mcp_server._campaign_scope``.
+    """
+    if _campaign_scope is not _initial_campaign_scope:
+        return _campaign_scope, None
+    return _refresh_campaign_scope(campaign_dir)
+
+
+_campaign_scope: "rr.ResolvedScope | None" = _refresh_campaign_scope(campaign_dir)[0]
+_initial_campaign_scope: "rr.ResolvedScope | None" = _campaign_scope
 
 # Load config from the one declared location, <campaign>/config/config.yaml.
 # No fallback: this used to prefer a legacy root config.yaml and, failing
@@ -840,13 +883,29 @@ def rpg_search(
 
     from .rpg_retriever import retrieve_scoped
 
+    if full_library:
+        active_scope = None
+        scope_status = "full_library"
+    else:
+        active_scope, scope_error = _get_live_campaign_scope()
+        if scope_error is not None:
+            return f"Error: invalid refs.yaml scope: {scope_error}"
+        scope_status = "scoped" if active_scope is not None else "undeclared"
+
+    data_root = (
+        active_scope.roots["fivetools_data"].path
+        if active_scope is not None and "fivetools_data" in active_scope.roots
+        else _resolve_fivetools_data_root()
+    )
+
     try:
         result = retrieve_scoped(
             query,
-            scope=None if full_library else _campaign_scope,
+            scope=active_scope,
+            scope_status=scope_status,
             palace=palace or _resolve_palace_path(),
             rpg_library_url=_resolve_rpg_library_url(),
-            fivetools_data_root=_resolve_fivetools_data_root(),
+            fivetools_data_root=data_root,
             limit=limit,
             k_cheap=k_cheap,
             k_expensive=k_expensive,
@@ -909,19 +968,35 @@ def propose_dossier(
     from .dossier_proposer import propose, render, write_proposal
     from .rpg_retriever import retrieve_scoped
 
+    if full_library:
+        active_scope = None
+        scope_status = "full_library"
+    else:
+        active_scope, scope_error = _get_live_campaign_scope()
+        if scope_error is not None:
+            return f"Error: invalid refs.yaml scope: {scope_error}"
+        scope_status = "scoped" if active_scope is not None else "undeclared"
+
+    data_root = (
+        active_scope.roots["fivetools_data"].path
+        if active_scope is not None and "fivetools_data" in active_scope.roots
+        else _resolve_fivetools_data_root()
+    )
+
     try:
         proposal = propose(
             query,
             campaign_dir=campaign_dir,
             palace=_resolve_palace_path(),
             rpg_library_url=_resolve_rpg_library_url(),
-            fivetools_data_root=_resolve_fivetools_data_root(),
+            fivetools_data_root=data_root,
             limit=limit,
             k_cheap=k_cheap,
             k_expensive=k_expensive,
             include_cheap=include_cheap,
             include_expensive=include_expensive,
-            scope=None if full_library else _campaign_scope,
+            scope=active_scope,
+            scope_status=scope_status,
             include_library=include_library,
             k_library=k_library,
             retriever=retrieve_scoped,
