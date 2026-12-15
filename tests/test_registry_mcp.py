@@ -218,12 +218,25 @@ def test_build_server_registers_every_subcommand_as_a_tool(tmp_path):
         "registry_init_tool", "registry_add_tool", "registry_alias_tool",
         "registry_merge_tool", "registry_unalias_tool", "registry_rename_tool",
         "registry_mark_distinct_tool", "registry_mark_rejected_tool",
+        "registry_mark_vtt_only_tool",
         "registry_project_tool", "registry_check_tool", "registry_triage_candidates_tool",
         "registry_import_inventory_tool", "registry_import_dedup_tool",
         "registry_import_frontmatter_tool", "registry_import_alias_decisions_tool",
         "registry_resolve_name_tool",
     }
     assert names == expected
+
+
+def test_registry_mark_vtt_only_wrapper(tmp_path):
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    ka = notes / "vtt_known_additions.md"
+    ka.write_text("# Known additions\n\n- **Overbright** — slang\n", encoding="utf-8")
+
+    out = rm.registry_mark_vtt_only(tmp_path, ["Overbright"])
+    assert "Overbright" in out
+    assert "[vtt-only]" in ka.read_text(encoding="utf-8")
+
 
 
 def test_resolve_campaign_dir_prefers_env_over_arg_over_cwd(monkeypatch, tmp_path):

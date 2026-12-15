@@ -527,3 +527,113 @@ def test_party_yaml_alias_is_not_endorsed_as_canonical_in_tier1(tmp_path):
     assert "Whistler" in catalog_names
     assert "Kenku" not in catalog_names
 
+
+# ── glossary_wrong_form (064) ────────────────────────────────────────────────
+
+def test_glossary_wrong_form_matches_misspelling_and_protects_canonical(tmp_path):
+    glossary_path = tmp_path / "vtt_transcription_corrections.md"
+    glossary_path.write_text(
+        "# VTT transcription corrections\n\n"
+        "| Wrong | Right |\n"
+        "|---|---|\n"
+        "| Callan Strongbench, Jam Jar | **Kalan Strongbranch** |\n"
+        "| Drows Rest | **Drow's Rest** |\n",
+        encoding="utf-8",
+    )
+    rows = resolve.parse_glossary(glossary_path)
+
+    hit = resolve.glossary_wrong_form("Callan Strongbench", rows)
+    assert hit == {
+        "canonical": "Kalan Strongbranch",
+        "line": 5,
+        "source": "notes/vtt_transcription_corrections.md:5",
+    }
+    # Minor punctuation drift on a distinct-key wrong-form still matches.
+    assert resolve.glossary_wrong_form("Jam-Jar", rows)["canonical"] == "Kalan Strongbranch"
+    # Punctuation-only wrong-form matches exact wrong-form, never canonical.
+    assert resolve.glossary_wrong_form("Drows Rest", rows) == {
+        "canonical": "Drow's Rest",
+        "line": 6,
+        "source": "notes/vtt_transcription_corrections.md:6",
+    }
+    assert resolve.glossary_wrong_form("Drow's Rest", rows) is None
+    assert resolve.glossary_wrong_form("Kalan Strongbranch", rows) is None
+    assert resolve.glossary_wrong_form("Unrelated Name", rows) is None
+    assert resolve.glossary_wrong_form("Callan Strongbench", []) is None
+
+
+# ── known_additions vtt_only parsing & Tier 5 retention (064 US2) ────────────
+
+def test_parse_known_additions_vtt_only_section_and_inline_tag(tmp_path):
+    c = _campaign(
+        tmp_path,
+        glossary=None,
+        known=(
+            "# VTT known additions\n\n"
+            "## Session 10\n"
+            "- **Philemon** — possible NPC\n"
+            "- **Overbright** — Underdark slang [vtt-only]\n"
+            "- **Deep Cant** — idiom [VTT-ONLY]\n\n"
+            "## VTT-only\n"
+            "- **Surface Slang** — group phrase\n"
+            "### Sub-notes\n"
+            "- **Nested Idiom** — still inside VTT-only section\n\n"
+            "## Session 11\n"
+            "- **Vespera** — back outside VTT-only section\n"
+        ),
+        registry_entities=False,
+    )
+    entries = resolve.parse_known_additions(c / "notes" / "vtt_known_additions.md")
+    by_name = {e["names"][0]: e for e in entries}
+
+    assert by_name["Philemon"]["vtt_only"] is False
+    assert by_name["Overbright"]["vtt_only"] is True
+    assert "[vtt-only]" not in by_name["Overbright"]["note"].lower()
+    assert by_name["Overbright"]["note"] == "Underdark slang"
+    assert by_name["Deep Cant"]["vtt_only"] is True
+    assert by_name["Surface Slang"]["vtt_only"] is True
+    assert by_name["Nested Idiom"]["vtt_only"] is True
+    assert by_name["Vespera"]["vtt_only"] is False
+
+    # VTT-only entries still resolve at Tier 5 as active known vocabulary
+    resolve.clear_cache()
+    for term in ("Overbright", "Surface Slang", "Nested Idiom"):
+        r = resolve.resolve_name(c, term)
+        assert r["status"] == "resolved"
+        assert r["tier"] == 5
+        assert r["promoted"] is False
+
+
+# ── known_additions real-world formatting (064 US4) ──────────────────────────
+
+def test_parse_known_additions_slashes_apostrophes_and_strict_bold(tmp_path):
+    c = _campaign(
+        tmp_path,
+        glossary=None,
+        known=(
+            "# VTT known additions\n\n"
+            "- **Whistlerites / Miloites / Protanthians / whistlerites** — cult names\n"
+            "- **Name A** / **Name B** — separate bold spans\n"
+            r"- **Drow\'s Rest** — tavern" + "\n"
+            "- Unbolded Note — must be ignored\n"
+            "Just a prose line with **Inline Bold** that is not a bullet\n"
+        ),
+        registry_entities=False,
+    )
+    entries = resolve.parse_known_additions(c / "notes" / "vtt_known_additions.md")
+    assert len(entries) == 3
+    assert entries[0]["names"] == ["Whistlerites", "Miloites", "Protanthians"]
+    assert entries[1]["names"] == ["Name A", "Name B"]
+    assert entries[2]["names"] == ["Drow's Rest"]
+
+    resolve.clear_cache()
+    for term in ("Whistlerites", "Miloites", "Protanthians", "Name A", "Name B", "Drow's Rest"):
+        r = resolve.resolve_name(c, term)
+        assert r["status"] == "resolved"
+        assert r["tier"] == 5
+        assert r["canonical"] == term
+    assert resolve.resolve_name(c, "Unbolded Note")["status"] == "not_canon"
+
+
+
+

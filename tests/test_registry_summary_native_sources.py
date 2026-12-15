@@ -51,3 +51,31 @@ def test_module_inventory_divergence_and_distinct_aliases_are_informational(tmp_
     output = capsys.readouterr().out
     assert "Departures from module inventories (informational)" in output
     assert "possible fragmentation" not in output
+
+
+def test_summary_native_triage_includes_known_additions(tmp_path, capsys):
+    assert main(["init", str(tmp_path)]) == 0
+    evidence = tmp_path / "docs/npcs/summary_native/ch001-001/evidence"
+    evidence.mkdir(parents=True)
+    (evidence / "npc_new.md").write_text(
+        "---\nsubject: New Person\nexclusion: not in registry\nn_entries: 1\nn_scenes: 1\n---\n"
+        "- Source: docs/summaries/001-test.md (line 4)\n",
+        encoding="utf-8",
+    )
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    (notes / "vtt_known_additions.md").write_text(
+        "# Known additions\n\n- **Philemon** — mentioned on VTT\n- **New Person** — also heard on VTT\n",
+        encoding="utf-8",
+    )
+    capsys.readouterr()
+    assert main(["triage-candidates", str(tmp_path)]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert "docs/npcs/summary_native/*/evidence" in report["generated_from"]
+    assert "notes/vtt_known_additions.md" in report["generated_from"]
+    by_surface = {c["surface"]: c for c in report["candidates"]}
+    assert by_surface["Philemon"]["count"] == 1
+    assert by_surface["Philemon"]["sources"] == ["notes/vtt_known_additions.md:3"]
+    assert by_surface["New Person"]["count"] == 3  # 2 from evidence + 1 from known_additions
+    assert "notes/vtt_known_additions.md:4" in by_surface["New Person"]["sources"]
+
