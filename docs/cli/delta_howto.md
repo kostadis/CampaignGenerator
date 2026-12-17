@@ -454,7 +454,7 @@ not at all.
 | `publish_request.json lacks <fields>` | 2 |
 | `the selected chapters [..] are not contiguous; a promotion range would claim chapters the delta did not select. ...` | 2 |
 | `cannot resolve the promotion output root: ...` / `selected source is outside the campaign: PATH` | 2 |
-| `RANGE already exists and was not staged by a delta; staging would overwrite its manifest and drafts. ...` | 1 (a full build's range directory is never overwritten; select chapters whose range is new) |
+| `RANGE already exists and was not staged by a delta; staging would overwrite its manifest and drafts. ...` | 1 (a full build's range directory is never overwritten; select chapters whose range is new. Managed and rebase plans stage under `docs/summaries/delta/staged/PLAN/` and do not meet this) |
 | `baseline custody bytes changed: PATH` | 3 |
 | candidates, lineage or check changed after the check (`require_check_binding`) | 3 |
 | `promotion preview refused: ...` | 1 |

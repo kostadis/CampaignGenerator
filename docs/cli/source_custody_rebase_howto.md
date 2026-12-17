@@ -185,7 +185,11 @@ summary_native delta grounding apply   --plan RID --preview-sha SHA
 
 The candidate is the active baseline's four documents with **only** approved repairs and holds applied.
 The staged range lists only the rebased chapters at their new digests, with the rest of the span as
-declared gaps. Apply activates a new generation whose lineage parent is the old one; the old
+declared gaps. A rebase stages under its own plan-scoped root, `docs/summaries/delta/staged/RID/chSSS-UUU`,
+never the shared `summary_native.out_root`: its chapters were published long ago, so a full build normally
+already owns `docs/summary_native/chSSS-UUU`, and that directory is left byte-identical. `preview` prints
+the root as `staged.request.out_root`; pass it to `claims select --out-root` so the claims gate reads the
+staged range. Apply activates a new generation whose lineage parent is the old one; the old
 generation's files are untouched.
 
 ### 8. Rebind the pending delta plan
