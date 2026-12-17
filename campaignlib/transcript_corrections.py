@@ -36,14 +36,19 @@ unreviewed model pass into canon.
 
 from __future__ import annotations
 
+import os
+import re
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date
+from difflib import SequenceMatcher
 from pathlib import Path
+from typing import Iterable
 
 import yaml
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, model_validator
 
-from .vtt import GENERATED_MARK, Cue, Transcript, VttError, parse, render
+from .vtt import GENERATED_MARK, Cue, Transcript, VttError, parse, render, speaker_labels
 
 #: Conventional filename, beside the transcript it governs.
 RECORD_NAME = "transcript_corrections.yaml"
@@ -177,6 +182,42 @@ def load_transcript(path: str | Path) -> Transcript:
         raise CorrectionsError(f"{path}: {exc}") from exc
 
 
+@contextmanager
+def correction_record_lock(path: Path):
+    """Serialize the read, validation, and write of cooperating record users."""
+    import fcntl
+
+    directory = path.resolve().parent
+    try:
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError as exc:
+        raise CorrectionsError(f"cannot lock correction record directory {directory}: {exc}") from exc
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def correction_transcript_paths(
+    session: Path, record_path: Path, record: TranscriptCorrectionRecord
+) -> tuple[Path, Path]:
+    """Resolve a record's transcript paths inside its session."""
+    session = session.resolve()
+    raw = (session / record.transcript).resolve()
+    output = (session / record.output_name()).resolve()
+    if not raw.is_relative_to(session) or not output.is_relative_to(session):
+        raise CorrectionsError("correction record transcript paths must stay inside the session directory")
+    if raw.suffix != ".vtt" or output.suffix != ".vtt" or raw.name.endswith(".cleaned.vtt"):
+        raise CorrectionsError("corrections require an archived VTT source and a VTT output")
+    for protected in (raw, record_path.resolve()):
+        if output == protected or (
+            output.exists() and protected.exists() and output.samefile(protected)
+        ):
+            raise CorrectionsError("correction output cannot overwrite the raw transcript or record")
+    return raw, output
+
+
 # ── Applying ─────────────────────────────────────────────────────────────────
 
 @dataclass
@@ -259,6 +300,119 @@ def apply_record(
     )
     result.text = render(out, generated_note(record))
     return result
+
+
+@dataclass(frozen=True)
+class CueTextEdit:
+    """An exact replacement at character offsets in the reviewed cue text."""
+
+    start: int
+    end: int
+    before: str
+    after: str
+
+
+@dataclass(frozen=True)
+class ApprovedCueEdit:
+    cue: int
+    effective_text: str
+    edits: tuple[CueTextEdit, ...]
+    reviewer: str
+    reviewed_at: date
+
+
+def _cue_speakers(text: str) -> list[tuple[set[str], list[str]]]:
+    return [
+        (speaker_labels(line), re.findall(r"<v(?:\.[^\s>]+)*(?:\s+[^>]+)?>", line, flags=re.I))
+        for line in text.split("\n")
+    ]
+
+
+def _edit_cue(patch: ApprovedCueEdit) -> str:
+    text = patch.effective_text
+    edited = text
+    right = len(text)
+    for edit in sorted(patch.edits, key=lambda item: item.start, reverse=True):
+        if not 0 <= edit.start < edit.end <= right:
+            raise CorrectionsError(f"cue {patch.cue}: approved spans overlap or are outside the cue")
+        if text[edit.start:edit.end] != edit.before:
+            raise CorrectionsError(f"cue {patch.cue}: approved span does not match the reviewed text")
+        if any(c in edit.before or c in edit.after for c in "\n\r"):
+            raise CorrectionsError(f"cue {patch.cue}: a sense edit cannot change a line break")
+        edited = edited[:edit.start] + edit.after + edited[edit.end:]
+        right = edit.start
+    if edited == text or any(not line.strip() for line in edited.split("\n")):
+        raise CorrectionsError(f"cue {patch.cue}: approval must change the wording and preserve the cue lines")
+    if _cue_speakers(edited) != _cue_speakers(text):
+        raise CorrectionsError(f"cue {patch.cue}: approval changes the speaker label")
+    return edited
+
+
+def _overlaps_earlier_edit(patch: ApprovedCueEdit, prior: TranscriptCorrection) -> bool:
+    changes = SequenceMatcher(None, prior.was, prior.now, autojunk=False).get_opcodes()
+    return any(
+        kind != "equal" and edit.start < end and start < edit.end
+        for edit in patch.edits
+        for kind, _, _, start, end in changes
+    )
+
+
+def merge_approved_cue_edits(
+    record: TranscriptCorrectionRecord,
+    raw: Transcript,
+    patches: Iterable[ApprovedCueEdit],
+    *,
+    review_id: str,
+) -> TranscriptCorrectionRecord:
+    """Compose reviewed spans into a fresh, validated one-entry-per-cue record."""
+    result = apply_record(record, raw)
+    if not result.ok:
+        raise CorrectionsError("\n".join(result.problems))
+    entries = {correction.cue: correction for correction in record.corrections}
+    raw_cues = raw.by_index()
+    applied_cues: set[int] = set()
+    for patch in patches:
+        if patch.cue in applied_cues:
+            raise CorrectionsError(f"cue {patch.cue}: duplicate approval")
+        applied_cues.add(patch.cue)
+        cue = raw_cues.get(patch.cue)
+        if cue is None:
+            raise CorrectionsError(f"cue {patch.cue}: cue is missing from the archive")
+        prior = entries.get(patch.cue)
+        edited = _edit_cue(patch)
+        note = f"Sense review {review_id} approved by {patch.reviewer} on {patch.reviewed_at.isoformat()}."
+        if prior and prior.verified and prior.now == edited and note in (prior.note or "").splitlines():
+            continue
+        if prior and not prior.verified:
+            raise CorrectionsError(f"cue {patch.cue}: an earlier correction is unverified")
+        current = prior.now if prior else cue.text
+        if patch.effective_text != current:
+            raise CorrectionsError(f"cue {patch.cue}: effective wording changed since review")
+        if prior and _overlaps_earlier_edit(patch, prior):
+            raise CorrectionsError(f"cue {patch.cue}: approval overlaps an earlier correction")
+        if prior:
+            entries[patch.cue] = prior.model_copy(
+                update={"now": edited, "note": "\n".join(filter(None, (prior.note, note)))}
+            )
+        else:
+            entries[patch.cue] = TranscriptCorrection(
+                id=f"sense-{review_id[:16]}-{patch.cue:04d}",
+                cue=patch.cue,
+                was=cue.text,
+                now=edited,
+                recorded=patch.reviewed_at,
+                recorded_by=patch.reviewer,
+                note=note,
+            )
+    data = {**record.model_dump(), "corrections": [entry.model_dump() for entry in entries.values()]}
+    try:
+        updated = TranscriptCorrectionRecord.model_validate(data)
+    except ValidationError as exc:
+        raise CorrectionsError(f"approved corrections failed validation:\n{exc}") from exc
+    result = apply_record(updated, raw)
+    if not result.ok:
+        raise CorrectionsError("\n".join(result.problems))
+    return updated
 
 
 # ── Importing an already-edited tape ─────────────────────────────────────────

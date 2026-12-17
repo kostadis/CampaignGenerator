@@ -272,6 +272,7 @@ End-to-end walkthrough: [`docs/cli/session_prep_workflow.md`](../cli/session_pre
 | Script | Role |
 |---|---|
 | [`enhance_summary.py`](../../session_doc/enhance_summary.py) | Stage 1: Zoom WebVTT + gm-assist → structured `session-summary.md` (cached system prefix) |
+| [`sd_sense_check.py`](../../session_doc/sd_sense_check.py) | Before enhancement: select likely transcript mishearings locally, assess only selected cues, and record GM-approved edits in the existing correction ledger. The editor invokes the same CLI. |
 | [`scene_extract.py`](../../session_doc/scene_extract.py) | Stage 2: per-scene verbatim moments |
 | [`sd_consistency.py`](../../session_doc/sd_consistency.py) / [`sd_plan.py`](../../session_doc/sd_plan.py) / [`sd_narrate.py`](../../session_doc/sd_narrate.py) | Three single-LLM-call tools (Pass 1 / Pass 3 / Pass 5) split from the old `session_doc.py`. Shared helpers live under [`session_doc/`](../../session_doc/). Read [`docs/cli/session_doc_pipeline.md`](../cli/session_doc_pipeline.md). |
 | [`polish.py`](../../pipelines/ensemble/polish.py) | Agentic loop with tools (read/edit/insert/finish) — experimental |

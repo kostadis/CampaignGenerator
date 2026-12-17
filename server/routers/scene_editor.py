@@ -29,6 +29,7 @@ from campaignlib.party_config import PARTY_CONFIG_FILENAME
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field
 
 from session_doc.io import resolve_scene_extraction_file
 
@@ -2025,6 +2026,130 @@ def api_get_output(n: int, cfg: ResolvedEditorConfig = Depends(get_editor_config
     if path is None or not path.exists():
         return JSONResponse({"exists": False}, status_code=404)
     return {"exists": True}
+
+
+class SenseCheckInputs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    session: str
+    raw: str | None = None
+    record: str | None = None
+    skip_before: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    session_trims: str | None = None
+    config: str | None = None
+    report: str | None = None
+    decisions: str | None = None
+    dry_run: bool = False
+
+
+def _sense_path(value: str, name: str, root: Path, directory: Path, *,
+                is_dir: bool = False, allow_missing: bool = False) -> Path:
+    path = Path(value)
+    if not value.strip() or path.is_absolute():
+        raise ValueError(f"{name} must be a campaign-relative path")
+    path = (root / path).resolve()
+    if not _path_is_within(path, directory):
+        raise ValueError(f"{name} must be within {directory.relative_to(root)}")
+    exists = path.is_dir() if is_dir else path.is_file()
+    if not exists and not (allow_missing and not path.exists() and path.parent == directory):
+        raise ValueError(f"{name} not found: {value}")
+    if is_dir and path == root:
+        raise ValueError("select a session directory within the campaign")
+    return path
+
+
+def _sense_report_path(value: str, root: Path, session: Path) -> Path:
+    report = _sense_path(value, "report", root, session)
+    if report.parent != session or not re.fullmatch(r"sense-check-[a-f0-9]{32}\.json", report.name):
+        raise ValueError("select a sense-check report in the session directory")
+    return report
+
+
+def _build_sense_check_cmd(
+    request: Request, cfg: ResolvedEditorConfig, action: str, inputs: SenseCheckInputs,
+) -> list[str] | tuple[None, str]:
+    root = Path(cfg.campaign_dir).resolve()
+    try:
+        session = _sense_path(inputs.session, "session", root, root, is_dir=True)
+        args = ["--dir", str(session)]
+        if action == "scan":
+            if inputs.skip_before is not None and inputs.session_trims:
+                raise ValueError("choose one play-start boundary")
+            if inputs.raw:
+                args += ["--raw", str(_sense_path(inputs.raw, "raw transcript", root, session))]
+            if inputs.record:
+                record = _sense_path(inputs.record, "record", root, session, allow_missing=True)
+                args += ["--record", str(record)]
+            if inputs.skip_before is not None:
+                args += ["--skip-before", str(inputs.skip_before)]
+            if inputs.session_trims:
+                args += ["--session-trims", str(_sense_path(inputs.session_trims, "session trims", root, root))]
+            config = root / cfg.config_dir / "config.yaml"
+            if inputs.config:
+                config = _sense_path(inputs.config, "config", root, root)
+            if config.is_file():
+                if not _path_is_within(config, root):
+                    raise ValueError("config must be within the campaign")
+                args += ["--config", str(config)]
+            service, endpoint = _editor_service_selection(cfg)
+            resolved = resolve_selection(request, service=service, service_name="session_doc",
+                                         raise_on_incompatible=False)
+            # Sense-check assessment is interactive. Reuse the active
+            # provider/model without forwarding the editor's batch flag.
+            args += selection_cli_args(replace(
+                resolved, batch=False, endpoint=endpoint or resolved.endpoint,
+            ))
+            return [console_script("sd_sense_check"), "scan", *args]
+        if action == "record":
+            report = _sense_report_path(inputs.report or "", root, session)
+            decisions = _sense_path(inputs.decisions or "", "decisions", root, root)
+            args += ["--report", str(report), "--decisions", str(decisions)]
+            if inputs.dry_run:
+                args.append("--dry-run")
+            return [console_script("sd_sense_check"), "record", *args]
+        if action == "regenerate":
+            if inputs.record:
+                args += ["--record", str(_sense_path(inputs.record, "record", root, session))]
+            return [console_script("sd_corrections"), "apply", *args]
+        raise ValueError(f"unknown sense-check action: {action}")
+    except (ValueError, OSError, RuntimeError) as exc:
+        return None, str(exc)
+
+
+@router.post("/sense-check/{action}")
+async def api_sense_check(action: str, inputs: SenseCheckInputs, request: Request,
+                          cfg: ResolvedEditorConfig = Depends(get_editor_config)):
+    """Forward a session sense operation to the owning CLI."""
+    cmd = _build_sense_check_cmd(request, cfg, action, inputs)
+    if isinstance(cmd, tuple):
+        return _sse_error(cmd[1])
+    return StreamingResponse(
+        stream_subprocess(cmd, cwd=cfg.campaign_dir),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.get("/sense-check/report")
+def api_sense_check_report(session: str, report: str,
+                           cfg: ResolvedEditorConfig = Depends(get_editor_config)):
+    """Read a saved report from the selected campaign session."""
+    root = Path(cfg.campaign_dir).resolve()
+    try:
+        directory = _sense_path(session, "session", root, root, is_dir=True)
+        path = _sense_report_path(report, root, directory)
+        # The report contains a bounded set of candidate excerpts. Refuse
+        # files that grossly exceed the size of a generated review artifact.
+        with path.open("rb") as handle:
+            data = handle.read(4 * 1024 * 1024 + 1)
+        if len(data) > 4 * 1024 * 1024:
+            raise ValueError("sense-check report is too large to display")
+        value = json.loads(data)
+        if not isinstance(value, dict):
+            raise ValueError("invalid sense-check report")
+        return value
+    except (ValueError, OSError, RuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("/enhance")

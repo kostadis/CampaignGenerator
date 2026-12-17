@@ -352,3 +352,87 @@ def test_cli_has_no_model_flags():
     out = _run("--help").stdout + _run("apply", "--help").stdout
     for flag in ("--model", "--backend", "--endpoint", "--fast"):
         assert flag not in out
+
+
+def _sense_patch(text, before, after, *, cue=1):
+    from campaignlib.transcript_corrections import ApprovedCueEdit, CueTextEdit
+
+    start = text.index(before)
+    return ApprovedCueEdit(
+        cue=cue,
+        effective_text=text,
+        edits=(CueTextEdit(start, start + len(before), before, after),),
+        reviewer="GM",
+        reviewed_at=date(2026, 12, 17),
+    )
+
+
+def test_approved_cue_edits_preserve_independent_earlier_repair():
+    from campaignlib.transcript_corrections import merge_approved_cue_edits
+
+    original = _record(note="Earlier GM ruling")
+    old = original.corrections[0]
+    patch = _sense_patch(old.now, "strength", "blessing")
+    updated = merge_approved_cue_edits(original, parse(RAW), (patch,), review_id="review-one")
+    correction = updated.corrections[0]
+    assert len(updated.corrections) == 1
+    assert (correction.id, correction.was) == (old.id, old.was)
+    assert correction.now == old.now.replace("strength", "blessing")
+    assert "Earlier GM ruling" in correction.note
+    assert "review-one" in correction.note
+    assert original.corrections[0].now == old.now
+    assert apply_record(updated, parse(RAW)).ok
+    assert merge_approved_cue_edits(updated, parse(RAW), (patch,), review_id="review-one") == updated
+
+
+@pytest.mark.parametrize(
+    ("original", "before", "after", "message"),
+    [
+        (_record(), "Lathander", "Ilmater", "earlier"),
+        (_record(verified=False), "strength", "blessing", "unverified"),
+        (_record(), "Gary Young", "Another speaker", "speaker"),
+        (_record(), "strength", "changed\nword", "line break"),
+    ],
+)
+def test_approved_cue_edits_refuse_stale_or_overlapping_changes(original, before, after, message):
+    from campaignlib.transcript_corrections import merge_approved_cue_edits
+
+    patch = _sense_patch(original.corrections[0].now, before, after)
+    with pytest.raises(CorrectionsError, match=message):
+        merge_approved_cue_edits(original, parse(RAW), (patch,), review_id="review-one")
+
+
+def test_approved_cue_edits_validate_entire_existing_record_against_raw():
+    from campaignlib.transcript_corrections import merge_approved_cue_edits
+
+    original = _record(was="stale raw words")
+    patch = _sense_patch(parse(RAW).cue(2).text, "temple", "chapel", cue=2)
+    with pytest.raises(CorrectionsError, match="does not say"):
+        merge_approved_cue_edits(original, parse(RAW), (patch,), review_id="review-one")
+
+
+@pytest.mark.parametrize("escape", ["archive", "symlink", "hardlink", "parent", "non-vtt"])
+def test_cli_apply_refuses_output_that_can_impact_source_or_escape(session, escape):
+    outside = session.parent / "outside.vtt"
+    outside.write_text("outside bytes", encoding="utf-8")
+    raw = session / "rec.transcript.vtt"
+    output = "out.vtt"
+    if escape == "archive":
+        output = raw.name
+    elif escape == "parent":
+        output = "../outside.vtt"
+    elif escape == "symlink":
+        (session / output).symlink_to(outside)
+    elif escape == "hardlink":
+        import os
+
+        os.link(raw, session / output)
+    elif escape == "non-vtt":
+        output = "notes.md"
+        (session / output).write_text("session notes", encoding="utf-8")
+    record = _record().model_copy(update={"output": output})
+    (session / "transcript_corrections.yaml").write_text(dump_record(record), encoding="utf-8")
+    result = _run("apply", "--dir", str(session))
+    assert result.returncode == 2, result.stdout
+    assert raw.read_text() == RAW
+    assert outside.read_text() == "outside bytes"

@@ -42,6 +42,8 @@ from campaignlib.transcript_corrections import (
     RECORD_NAME,
     CorrectionsError,
     apply_record,
+    correction_record_lock,
+    correction_transcript_paths,
     diff_cues,
     dump_record,
     import_edits,
@@ -234,8 +236,7 @@ def _cmd_check(args) -> int:
 def _cmd_apply(args) -> int:
     d, record_path = _resolve(args)
     record = load_record(record_path)
-    raw_path = d / record.transcript
-    out_path = d / record.output_name()
+    raw_path, out_path = correction_transcript_paths(d, record_path, record)
 
     raw = load_transcript(raw_path)
     result = apply_record(record, raw)
@@ -270,7 +271,11 @@ def main() -> int:
     args = build_parser().parse_args()
     handler = {"import": _cmd_import, "check": _cmd_check, "apply": _cmd_apply}[args.cmd]
     try:
-        return handler(args)
+        if args.cmd == "check":
+            return handler(args)
+        _, record_path = _resolve(args)
+        with correction_record_lock(record_path):
+            return handler(args)
     except CorrectionsError as e:
         print(f"Error: {e}", file=sys.stderr)
         return 2

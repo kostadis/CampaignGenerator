@@ -87,6 +87,7 @@ _DESCRIPTIONS = {
     "sd_compose": "Combine a narration with its authored record.",
     "sd_consistency": "Run the session document consistency pass.",
     "sd_corrections": "Apply recorded transcript corrections to produce a cleaned VTT.",
+    "sd_sense_check": "Review likely transcript mishearings and record approved cue edits.",
     "sd_narrate": "Write prose for reviewed session scenes.",
     "sd_plan": "Build a narrative plan for a session document.",
     "sd_review": "Export a narrated scene for gap review.",
