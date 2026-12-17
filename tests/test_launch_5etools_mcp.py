@@ -455,8 +455,48 @@ class TestApplyEnvConstruction:
         rc = launcher.cmd_apply(scope, rt, Path("/nonexistent/index.js"), {}, no_exec=True)
         out = capsys.readouterr().out
         assert rc == 0
-        assert f"DATA_DIRS={rt / 'data'}:{rt / 'homebrew'}" in out
-        assert f"CAMPAIGN_DIR={campaign.resolve()}" in out
+        lines = out.splitlines()
+        assert f"# DATA_DIRS={rt / 'data'}:{rt / 'homebrew'}" in lines
+        assert f"# CAMPAIGN_DIR={campaign.resolve()}" in lines
+
+    def test_campaign_dir_excludes_config_subdir_via_cli(
+        self,
+        campaign: Path,
+        fivetools_root: Path,
+        setup_local: Path,
+        runtime: Path,
+        capsys: pytest.CaptureFixture,
+    ):
+        _write_yaml(campaign / "config" / rr.REFS_FILENAME, {"canonical": "all"})
+        rc = launcher.main(["--campaign-dir", str(campaign), "--no-exec"])
+        out = capsys.readouterr().out
+        assert rc == 0
+        assert f"# CAMPAIGN_DIR={campaign.resolve()}" in out.splitlines()
+        scope = rr.resolve(campaign)
+        assert scope.campaign_dir == campaign.resolve()
+
+    def test_cmd_apply_requires_campaign_dir(
+        self,
+        campaign: Path,
+        fivetools_root: Path,
+        setup_local: Path,
+        runtime: Path,
+    ):
+        _write_yaml(campaign / "config" / rr.REFS_FILENAME, {"canonical": "all"})
+        scope = rr.resolve(campaign)
+        bare_scope = rr.ResolvedScope(
+            canonical_mode=scope.canonical_mode,
+            canonical_sources=scope.canonical_sources,
+            canonical_excluded=scope.canonical_excluded,
+            refs=scope.refs,
+            roots=scope.roots,
+            refs_path=scope.refs_path,
+            local_path=scope.local_path,
+            playbooks=scope.playbooks,
+        )
+        rt = launcher.runtime_dir_for(campaign)
+        with pytest.raises(ValueError, match="campaign_dir"):
+            launcher.cmd_apply(bare_scope, rt, Path("/nonexistent/index.js"), {}, no_exec=True)
 
 
 def test_launcher_status_discovers_default_host_wiring(campaign, fivetools_root, tmp_path):
