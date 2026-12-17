@@ -694,191 +694,52 @@ def _claude_code_generate(
     API and DGX backends do (a ceiling, not a target — it permits longer output,
     it does not force it).
 
-    Uses `--output-format stream-json --verbose` (print mode requires
-    --verbose when stream-json is requested) instead of the single-envelope
-    `json` format. Current CLI versions (observed: 2.1.220) do NOT hard-error
-    when generation hits CLAUDE_CODE_MAX_OUTPUT_TOKENS mid-turn — they
-    AUTO-CONTINUE in a second (or further) assistant turn, and
-    `--output-format json`'s single `result` field only reflects the LAST
-    turn, silently dropping the head of the response. Streaming NDJSON lets
-    us concatenate the text of every assistant turn ourselves instead. The
-    is_error / "output token maximum" hard-error branch below is kept for
-    older CLI versions that still exit that way.
+    Uses `--output-format stream-json --verbose --include-partial-messages`
+    (print mode requires --verbose when stream-json is requested) instead of
+    the single-envelope `json` format. Current CLI versions (observed: 2.1.220)
+    do NOT hard-error when generation hits CLAUDE_CODE_MAX_OUTPUT_TOKENS
+    mid-turn — they AUTO-CONTINUE in a second (or further) assistant turn, and
+    `--output-format json`'s single `result` field only reflects the LAST turn,
+    silently dropping the head of the response. Streaming NDJSON line-by-line
+    via `subprocess.Popen` in `_ClaudeCodeStream` lets callers receive token
+    deltas live as they arrive (#228) while concatenating every assistant turn
+    cleanly without duplicating `stream_event` deltas and final `assistant`
+    blocks. The is_error / "output token maximum" hard-error branch is kept
+    for older CLI versions that still exit that way.
 
     The ceiling WARNING is gated on `stop_reason == "max_tokens"` (on any
-    assistant `message` or the terminal `result` event), and turn counts only
-    include assistant events that carry a `text` block (NOT `thinking`-only
-    assistant events). Multiple text turns WITHOUT `stop_reason == "max_tokens"`
-    are still concatenated losslessly, emitting only a calm informational line
-    on stderr rather than claiming an output-ceiling hit that never happened
-    (issue #210). A single text turn WITH `stop_reason == "max_tokens"` emits
-    a truncation warning without claiming an auto-continuation.
+    assistant `message`, `stream_event` `message_delta`, or the terminal
+    `result` event), and turn counts only include assistant events that carry
+    a `text` block (NOT `thinking`-only assistant events). Multiple text turns
+    WITHOUT `stop_reason == "max_tokens"` are still concatenated losslessly,
+    emitting only a calm informational line on stderr rather than claiming an
+    output-ceiling hit that never happened (issue #210). A single text turn
+    WITH `stop_reason == "max_tokens"` emits a truncation warning without
+    claiming an auto-continuation.
     """
-    import subprocess
-    import tempfile
-
-    sys_text = _blocks_to_text(system)
-    env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
-    if max_tokens:
-        env[CLAUDE_CODE_MAX_TOKENS_CHANNEL] = str(max_tokens)
-    thinking_on = _claude_code_thinking(thinking, selection=thinking_selection)
-    if thinking_on:
-        # Opted in — inherit whatever the CLI/model would do on its own. Drop any
-        # inherited MAX_THINKING_TOKENS=0 so the opt-in actually takes effect.
-        env.pop("MAX_THINKING_TOKENS", None)
-    else:
-        env["MAX_THINKING_TOKENS"] = "0"
-
-    # Refuse an impossible effort/thinking pair BEFORE the child exists — that
-    # is what "before any model work starts" means here, and it is the only
-    # place a per-call thinking=True is visible (research R2). No fallback: we
-    # neither enable thinking nor lower the level on the operator's behalf.
-    conflict = claude_code_effort_conflict(
-        effort, thinking_on=thinking_on, model=model)
-    if conflict:
-        raise ValueError(conflict)
-
-    identity = claude_code_run_identity(
-        model=model, thinking_on=thinking_on,
-        effort=effort, source=effort_source, max_tokens=max_tokens,
-    )
-    if announce is not None:
-        announce(identity)
-
-    cmd = [
-        CLAUDE_CODE_CLI, "-p",
-        "--model", model,
-        "--output-format", "stream-json",
-        "--verbose",   # required by print mode when --output-format is stream-json
-        "--disallowed-tools", "*",   # pure text generation; no agentic tool calls
-        "--strict-mcp-config",       # ...and don't even spawn the MCP servers
-    ]
-    if identity.override_sent:
-        # One decision point for --effort: an explicit/environment level, or
-        # the compatibility clamp. Splitting them would let two branches
-        # disagree about what the child receives.
-        cmd += ["--effort", identity.effort_sent]
-    sp_file = None
-    try:
-        if sys_text:
-            sp_file = tempfile.NamedTemporaryFile(
-                "w", suffix=".txt", prefix="cg_sysprompt_", delete=False, encoding="utf-8")
-            sp_file.write(sys_text)
-            sp_file.close()
-            cmd += ["--system-prompt-file", sp_file.name]
-        proc = subprocess.run(
-            cmd, input=user, capture_output=True, text=True, env=env)
-
-        # stdout is newline-delimited JSON events. Collect the concatenated
-        # text of every "assistant" event (in turn order) and keep the
-        # terminal "result" event for error handling — it carries the same
-        # `result` / `is_error` / `num_turns` fields the old single-envelope
-        # `json` format did, just as one event among many now.
-        assistant_text_parts: list[str] = []
-        num_text_turns = 0
-        hit_max_tokens = False
-        result_event: dict | None = None
-        for line in proc.stdout.splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                event = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(event, dict):
-                continue
-            if event.get("type") == "assistant":
-                # Count only turns that actually carry text. A thinking-capable
-                # model emits its `thinking` block as its OWN assistant event,
-                # so counting every assistant event would report a continuation
-                # on every single call — see the auto-continue note above.
-                message = event.get("message") or {}
-                if isinstance(message, dict) and message.get("stop_reason") == "max_tokens":
-                    hit_max_tokens = True
-                had_text = False
-                for block in (message.get("content") if isinstance(message, dict) else None) or []:
-                    if isinstance(block, dict) and block.get("type") == "text":
-                        assistant_text_parts.append(block.get("text", ""))
-                        had_text = True
-                if had_text:
-                    num_text_turns += 1
-            elif event.get("type") == "result":
-                result_event = event
-                if event.get("stop_reason") == "max_tokens":
-                    hit_max_tokens = True
-
-        # `claude -p` emits a parseable result envelope even when it fails on
-        # an output-token overflow — and in that case it ALSO exits non-zero.
-        # Inspect the envelope BEFORE the returncode so the overflow-specific
-        # message is reachable; fall back to the raw exit error only when no
-        # result event was found at all (genuine failures: CLI not found,
-        # auth failure, crash — no JSON envelope ever emitted).
-        if result_event is not None:
-            if result_event.get("is_error"):
-                result_text = str(result_event.get("result", ""))
-                # Older CLI versions treat hitting the cap as a hard error and
-                # discard the text, rather than auto-continuing (see
-                # docstring). Re-phrase the env-var-centric message in terms
-                # of the shared output-token setting.
-                if max_tokens and "output token maximum" in result_text:
-                    raise RuntimeError(
-                        f"claude -p hit the {max_tokens}-token output ceiling and "
-                        f"returned no text (this CLI version errors on overflow "
-                        f"rather than auto-continuing). Raise max_tokens for this run.")
-                raise RuntimeError(f"claude -p error: {result_text[:500]}")
-
-            if num_text_turns > 1 and hit_max_tokens:
-                print(
-                    f"\n{'!' * 70}\n"
-                    f"!!  WARNING: claude -p hit its output ceiling mid-generation and AUTO-CONTINUED\n"
-                    f"!!  across {num_text_turns} assistant turns. All turns were concatenated, but there may be a\n"
-                    f"!!  seam at the continuation boundary — review the output, and consider raising\n"
-                    f"!!  max_tokens (CLAUDE_CODE_MAX_OUTPUT_TOKENS) for this call.\n"
-                    f"{'!' * 70}",
-                    file=sys.stderr, flush=True)
-            elif hit_max_tokens:
-                print(
-                    f"\n{'!' * 70}\n"
-                    f"!!  WARNING: claude -p hit its output ceiling (stop_reason=max_tokens) and\n"
-                    f"!!  stopped without continuing. The response may be truncated — review the\n"
-                    f"!!  output, and consider raising max_tokens (CLAUDE_CODE_MAX_OUTPUT_TOKENS).\n"
-                    f"{'!' * 70}",
-                    file=sys.stderr, flush=True)
-            elif num_text_turns > 1:
-                print(
-                    f"[claude-code] response arrived across {num_text_turns} text turns; "
-                    f"all were concatenated.",
-                    file=sys.stderr, flush=True)
-
-            if assistant_text_parts:
-                return "".join(assistant_text_parts)
-            # Defensive fallback — no assistant text blocks were parsed at all.
-            return str(result_event.get("result", ""))
-
-        # No result event found among the parsed lines — a genuine process
-        # failure (CLI not found, auth error, crash before emitting one).
-        if proc.returncode != 0:
-            raise RuntimeError(
-                f"claude -p exited {proc.returncode}: "
-                f"{(proc.stderr or proc.stdout).strip()[:500]}")
-
-        # Exited 0 but produced no usable result envelope.
-        raise RuntimeError(
-            f"claude -p returned non-JSON output: {proc.stdout[:300]!r}")
-    finally:
-        if sp_file is not None:
-            try:
-                os.unlink(sp_file.name)
-            except OSError:
-                pass
+    with _ClaudeCodeStream(
+        system=system,
+        user=user,
+        model=model,
+        max_tokens=max_tokens,
+        thinking=thinking,
+        effort=effort,
+        effort_source=effort_source,
+        thinking_selection=thinking_selection,
+        announce=announce,
+    ) as stream:
+        return "".join(stream.text_stream)
 
 
 class _ClaudeCodeStream:
-    """Mimics the anthropic streaming context manager over `claude -p`.
+    """Incremental NDJSON streaming context manager over `claude -p` (#228).
 
-    No real token streaming: the call runs to completion on __enter__ and the
-    whole result is yielded as a single chunk. Satisfies stream_api's
+    Spawns `claude -p --output-format stream-json --verbose
+    --include-partial-messages` via `subprocess.Popen` on `__enter__`, writes
+    stdin and drains stderr in background daemon threads (preventing pipe
+    deadlocks on large VTT prompts), and yields `stream_event` text deltas
+    (or full `assistant` text blocks when partial deltas are absent) live as
+    NDJSON lines arrive. Satisfies stream_api's
     `with client.messages.stream(...) as s: s.text_stream` contract.
     """
 
@@ -895,25 +756,302 @@ class _ClaudeCodeStream:
         self._effort_source = effort_source
         self._thinking_selection = thinking_selection
         self._announce = announce
-        self._text = ""
+        self._proc = None
+        self._sp_file = None
+        self._stdin_thread = None
+        self._stderr_thread = None
+        self._stderr_chunks: list[str] = []
 
     def __enter__(self):
-        self._text = _claude_code_generate(
-            system=self._system, user=self._user, model=self._model,
-            max_tokens=self._max_tokens, thinking=self._thinking,
-            effort=self._effort, effort_source=self._effort_source,
-            thinking_selection=self._thinking_selection,
-            announce=self._announce)
+        import subprocess
+        import tempfile
+        import threading
+
+        sys_text = _blocks_to_text(self._system)
+        env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
+        if self._max_tokens:
+            env[CLAUDE_CODE_MAX_TOKENS_CHANNEL] = str(self._max_tokens)
+        thinking_on = _claude_code_thinking(
+            self._thinking, selection=self._thinking_selection)
+        if thinking_on:
+            # Opted in — inherit whatever the CLI/model would do on its own. Drop any
+            # inherited MAX_THINKING_TOKENS=0 so the opt-in actually takes effect.
+            env.pop("MAX_THINKING_TOKENS", None)
+        else:
+            env["MAX_THINKING_TOKENS"] = "0"
+
+        # Refuse an impossible effort/thinking pair BEFORE the child exists — that
+        # is what "before any model work starts" means here, and it is the only
+        # place a per-call thinking=True is visible (research R2). No fallback: we
+        # neither enable thinking nor lower the level on the operator's behalf.
+        conflict = claude_code_effort_conflict(
+            self._effort, thinking_on=thinking_on, model=self._model)
+        if conflict:
+            raise ValueError(conflict)
+
+        identity = claude_code_run_identity(
+            model=self._model, thinking_on=thinking_on,
+            effort=self._effort, source=self._effort_source,
+            max_tokens=self._max_tokens,
+        )
+        if self._announce is not None:
+            self._announce(identity)
+
+        cmd = [
+            CLAUDE_CODE_CLI, "-p",
+            "--model", self._model,
+            "--output-format", "stream-json",
+            "--verbose",   # required by print mode when --output-format is stream-json
+            "--include-partial-messages",  # stream token deltas incrementally (#228)
+            "--disallowed-tools", "*",     # pure text generation; no agentic tool calls
+            "--strict-mcp-config",         # ...and don't even spawn the MCP servers
+        ]
+        if identity.override_sent:
+            # One decision point for --effort: an explicit/environment level, or
+            # the compatibility clamp. Splitting them would let two branches
+            # disagree about what the child receives.
+            cmd += ["--effort", identity.effort_sent]
+
+        try:
+            if sys_text:
+                sp_file = tempfile.NamedTemporaryFile(
+                    "w", suffix=".txt", prefix="cg_sysprompt_", delete=False, encoding="utf-8")
+                sp_file.write(sys_text)
+                sp_file.close()
+                self._sp_file = sp_file
+                cmd += ["--system-prompt-file", sp_file.name]
+
+            self._proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                env=env,
+            )
+        except Exception:
+            self._cleanup()
+            raise
+
+        def _write_stdin():
+            pipe = self._proc.stdin if self._proc is not None else None
+            if pipe is None:
+                return
+            try:
+                if self._user:
+                    pipe.write(self._user)
+                pipe.flush()
+            except OSError:
+                pass
+            finally:
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
+
+        def _drain_stderr():
+            pipe = self._proc.stderr if self._proc is not None else None
+            if pipe is None:
+                return
+            try:
+                data = pipe.read()
+                if data:
+                    self._stderr_chunks.append(data)
+            except OSError:
+                pass
+            finally:
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
+
+        self._stdin_thread = threading.Thread(target=_write_stdin, daemon=True)
+        self._stderr_thread = threading.Thread(target=_drain_stderr, daemon=True)
+        self._stdin_thread.start()
+        self._stderr_thread.start()
         return self
 
+    def _cleanup(self) -> None:
+        import subprocess
+
+        proc = self._proc
+        self._proc = None
+        if proc is not None:
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    try:
+                        proc.kill()
+                        proc.wait(timeout=2)
+                    except OSError:
+                        pass
+                except OSError:
+                    pass
+            for pipe in (proc.stdout, proc.stderr, proc.stdin):
+                if pipe is not None:
+                    try:
+                        pipe.close()
+                    except OSError:
+                        pass
+        for thread in (self._stdin_thread, self._stderr_thread):
+            if thread is not None and thread.is_alive():
+                thread.join(timeout=1.0)
+        self._stdin_thread = None
+        self._stderr_thread = None
+        if self._sp_file is not None:
+            try:
+                os.unlink(self._sp_file.name)
+            except OSError:
+                pass
+            self._sp_file = None
+
     def __exit__(self, exc_type, exc, tb):
+        self._cleanup()
         return False
 
     @property
     def text_stream(self):
         def _iter():
-            if self._text:
-                yield self._text
+            proc = self._proc
+            if proc is None or proc.stdout is None:
+                return
+
+            num_text_turns = 0
+            hit_max_tokens = False
+            turn_had_streamed_text = False
+            yielded_any_text = False
+            result_event: dict | None = None
+            raw_stdout_head: list[str] = []
+            raw_stdout_len = 0
+
+            for raw_line in proc.stdout:
+                if raw_stdout_len < 600:
+                    raw_stdout_head.append(raw_line)
+                    raw_stdout_len += len(raw_line)
+                line = raw_line.strip()
+                if not line:
+                    continue
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(event, dict):
+                    continue
+
+                etype = event.get("type")
+                if etype == "stream_event":
+                    inner = event.get("event")
+                    if not isinstance(inner, dict):
+                        continue
+                    itype = inner.get("type")
+                    if itype == "content_block_delta":
+                        delta = inner.get("delta")
+                        if isinstance(delta, dict) and delta.get("type") == "text_delta":
+                            chunk = delta.get("text", "")
+                            if chunk:
+                                turn_had_streamed_text = True
+                                yielded_any_text = True
+                                yield chunk
+                    elif itype == "message_delta":
+                        delta = inner.get("delta")
+                        if isinstance(delta, dict) and delta.get("stop_reason") == "max_tokens":
+                            hit_max_tokens = True
+                elif etype == "assistant":
+                    # Count only turns that actually carry text. A thinking-capable
+                    # model emits its `thinking` block as its OWN assistant event,
+                    # so counting every assistant event would report a continuation
+                    # on every single call.
+                    message = event.get("message") or {}
+                    if isinstance(message, dict) and message.get("stop_reason") == "max_tokens":
+                        hit_max_tokens = True
+                    had_text = False
+                    turn_blocks: list[str] = []
+                    for block in (message.get("content") if isinstance(message, dict) else None) or []:
+                        if isinstance(block, dict) and block.get("type") == "text":
+                            turn_blocks.append(block.get("text", ""))
+                            had_text = True
+                    if had_text:
+                        num_text_turns += 1
+                        if not turn_had_streamed_text:
+                            for block_text in turn_blocks:
+                                if block_text:
+                                    yielded_any_text = True
+                                    yield block_text
+                        # This text turn is complete; reset so any auto-continued
+                        # turn streams its own deltas cleanly without duplication.
+                        turn_had_streamed_text = False
+                elif etype == "result":
+                    result_event = event
+                    if event.get("stop_reason") == "max_tokens":
+                        hit_max_tokens = True
+
+            proc.wait()
+            if self._stdin_thread is not None:
+                self._stdin_thread.join(timeout=5.0)
+            if self._stderr_thread is not None:
+                self._stderr_thread.join(timeout=5.0)
+            stderr_text = "".join(self._stderr_chunks)
+            raw_stdout_sample = "".join(raw_stdout_head)
+
+            # `claude -p` emits a parseable result envelope even when it fails on
+            # an output-token overflow — and in that case it ALSO exits non-zero.
+            # Inspect the envelope BEFORE the returncode so the overflow-specific
+            # message is reachable; fall back to the raw exit error only when no
+            # result event was found at all (genuine failures: CLI not found,
+            # auth failure, crash — no JSON envelope ever emitted).
+            if result_event is not None:
+                if result_event.get("is_error"):
+                    result_text = str(result_event.get("result", ""))
+                    if self._max_tokens and "output token maximum" in result_text:
+                        raise RuntimeError(
+                            f"claude -p hit the {self._max_tokens}-token output ceiling and "
+                            f"returned no text (this CLI version errors on overflow "
+                            f"rather than auto-continuing). Raise max_tokens for this run.")
+                    raise RuntimeError(f"claude -p error: {result_text[:500]}")
+
+                if num_text_turns > 1 and hit_max_tokens:
+                    print(
+                        f"\n{'!' * 70}\n"
+                        f"!!  WARNING: claude -p hit its output ceiling mid-generation and AUTO-CONTINUED\n"
+                        f"!!  across {num_text_turns} assistant turns. All turns were concatenated, but there may be a\n"
+                        f"!!  seam at the continuation boundary — review the output, and consider raising\n"
+                        f"!!  max_tokens (CLAUDE_CODE_MAX_OUTPUT_TOKENS) for this call.\n"
+                        f"{'!' * 70}",
+                        file=sys.stderr, flush=True)
+                elif hit_max_tokens:
+                    print(
+                        f"\n{'!' * 70}\n"
+                        f"!!  WARNING: claude -p hit its output ceiling (stop_reason=max_tokens) and\n"
+                        f"!!  stopped without continuing. The response may be truncated — review the\n"
+                        f"!!  output, and consider raising max_tokens (CLAUDE_CODE_MAX_OUTPUT_TOKENS).\n"
+                        f"{'!' * 70}",
+                        file=sys.stderr, flush=True)
+                elif num_text_turns > 1:
+                    print(
+                        f"[claude-code] response arrived across {num_text_turns} text turns; "
+                        f"all were concatenated.",
+                        file=sys.stderr, flush=True)
+
+                if not yielded_any_text:
+                    # Defensive fallback — no stream_event or assistant text blocks parsed.
+                    fallback = str(result_event.get("result", ""))
+                    if fallback:
+                        yield fallback
+                return
+
+            # No result event found among the parsed lines — a genuine process
+            # failure (CLI not found, auth error, crash before emitting one).
+            if proc.returncode != 0:
+                raise RuntimeError(
+                    f"claude -p exited {proc.returncode}: "
+                    f"{(stderr_text or raw_stdout_sample).strip()[:500]}")
+
+            # Exited 0 but produced no usable result envelope.
+            raise RuntimeError(
+                f"claude -p returned non-JSON output: {raw_stdout_sample[:300]!r}")
+
         return _iter()
 
 
