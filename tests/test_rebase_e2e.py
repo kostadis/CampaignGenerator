@@ -138,7 +138,7 @@ def test_the_new_generation_pins_selected_chapters_and_parents_elsewhere(world):
     assert rows[1] == (fx.paths[1].relative_to(root).as_posix(), fx.old_sha[1])  # inherited from the parent chain
     stale = world.call("rebase", "inspect")
     assert stale["stale"] == [] and stale["checked"] == 5  # the blocker is gone
-    range_dir = root / "docs/summary_native/ch002-005"
+    range_dir = root / "docs/summaries/delta/staged" / world.rebased.plan_id / "ch002-005"
     staged = json.loads((range_dir / "manifest.json").read_text())
     assert staged["kind"] == "custody_rebase" and staged["range"] == {"since": 2, "until": 5, "gaps": []}
     assert {f["chapter"]: f["sha256"] for f in staged["files"]} == {c: fx.new_sha[c] for c in (2, 3, 4, 5)}
@@ -277,8 +277,46 @@ def test_a_non_contiguous_selection_stages_a_range_that_names_its_gaps(tmp_path,
     assert run(capsys, root, "grounding", "check", "--plan", pid)["passed"] is True
     staged = run(capsys, root, "grounding", "preview", "--plan", pid)["staged"]
     assert staged["range"] == "ch002-004"
-    manifest = json.loads((root / "docs/summary_native/ch002-004/manifest.json").read_text())
+    assert staged["request"]["out_root"] == f"docs/summaries/delta/staged/{pid}"
+    manifest = json.loads((root / staged["request"]["out_root"] / "ch002-004/manifest.json").read_text())
     assert manifest["kind"] == "custody_rebase" and manifest["range"] == {"since": 2, "until": 4, "gaps": [3]}
     assert {f["chapter"]: f["sha256"] for f in manifest["files"]} == {2: fx.new_sha[2], 4: fx.new_sha[4]}  # selected only
     # an unselected stale chapter is still stale, and the claims gate says so rather than being talked round
     assert [e["chapter"] for e in run(capsys, root, "rebase", "inspect")["stale"]] == [2, 3, 4, 5]
+
+
+# --------------------------------------------------------------------------- a full build already owns the range
+
+def test_a_rebase_stages_beside_an_existing_full_build_range_and_never_touches_it(tmp_path, capsys, monkeypatch):
+    """A rebase re-stages chapters that a full build already published under the shared out_root (production: the
+    Phandalin ``docs/summary_native/ch061-061`` build).  The plan-scoped staging root keeps that directory
+    byte-identical instead of refusing with "already exists and was not staged by a delta"."""
+    fx = rf.build(tmp_path, capsys, monkeypatch, pending_ch6=False)
+    root = fx.root
+    full_build = root / "docs/summary_native/ch002-002"
+    full_build.mkdir(parents=True, exist_ok=True)
+    (full_build / "manifest.json").write_text('{"kind": "summary_native", "full_build": true}\n')
+    (full_build / "chronology.md").write_text("# a full build's chronology\n")
+    before = {p.relative_to(root).as_posix(): rf.sha(p.read_bytes()) for p in full_build.rglob("*") if p.is_file()}
+    pid = run(capsys, root, "rebase", "prepare", "--source", str(fx.paths[2]))["plan_id"]
+    review = run(capsys, root, "rebase", "show", "--plan", pid)
+    for line in review["affected_lines"]:
+        made = run(capsys, root, "rebase", "repair", "--plan", pid, "--line", line["line_id"], "--text",
+                   f"Corrected. [ch {line['chapter']:03d} / {line['entry']}]", "--reason", "corrected",
+                   "--reviewer", "gm")
+        run(capsys, root, "grounding", "decide", made["proposal_id"], "--plan", pid, "--decision", "approve",
+            "--reviewer", "gm")
+    argv = ["rebase", "decide", "--plan", pid, "--reviewer", "gm", "--reason", "read by the GM",
+            "--source-decision", "2=adopt-with-repairs"]
+    for m in review["unknown_members"]:
+        argv += ["--member-decision", f"{m['member']}=attested-unaffected"]
+    run(capsys, root, *argv)
+    assert run(capsys, root, "grounding", "check", "--plan", pid)["passed"] is True
+    staged = run(capsys, root, "grounding", "preview", "--plan", pid)["staged"]
+    assert staged["range"] == "ch002-002"
+    out_root = staged["request"]["out_root"]
+    assert out_root == f"docs/summaries/delta/staged/{pid}"
+    manifest = json.loads((root / out_root / "ch002-002/manifest.json").read_text())
+    assert manifest["kind"] == "custody_rebase" and manifest["range"] == {"since": 2, "until": 2, "gaps": []}
+    after = {p.relative_to(root).as_posix(): rf.sha(p.read_bytes()) for p in full_build.rglob("*") if p.is_file()}
+    assert after == before  # the full build is untouched: no marker, no drafts, no state

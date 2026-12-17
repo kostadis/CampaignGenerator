@@ -124,7 +124,7 @@ def test_the_preview_hash_does_not_match(w):
 
 
 def test_a_staged_draft_hand_edited_after_the_preview(w):
-    draft = w.root / "docs/summary_native/ch002-005/state/drafts/world_state.draft.md"
+    draft = w.root / "docs/summaries/delta/staged" / w.plan_id / "ch002-005/state/drafts/world_state.draft.md"
     draft.write_bytes(draft.read_bytes() + b"\nA hand-written line that was never reviewed.\n")
     refuse(w, "preview is stale")
 

@@ -158,6 +158,10 @@ REQUEST_FILE = "publish_request.json"
 STAGED_MARKER = ".delta-staged.json"
 
 
+STAGED_ROOT = "docs/summaries/delta/staged"
+"""Plan-scoped staging root for managed and rebase plans: ``<STAGED_ROOT>/<plan_id>/chSSS-UUU``."""
+
+
 def _range_name(since: int, until: int) -> str:
     return f"ch{since:03d}-{until:03d}"
 
@@ -202,6 +206,10 @@ def stage_for_promotion(campaign_dir: Path | str, plan, *, review: str | None = 
                                                            the delta lineage record (kind "delta"), the
                                                            run-record pointer; NOT a synth record
 
+    ``<out_root>`` is the configured ``summary_native.out_root`` for an ordinary delta, and the plan-scoped
+    ``STAGED_ROOT/<plan_id>`` for a managed or a rebase plan (a rebase's chapters already have a full build's range
+    directory under the shared root, which staging must never overwrite).
+
     ``publish_request.json`` is written for ``default_publisher``.  Nothing here calls a model.
     """
     from pipelines.summary_native import schema
@@ -242,8 +250,10 @@ def stage_for_promotion(campaign_dir: Path | str, plan, *, review: str | None = 
     try:
         config_path = root / "config" / "config.yaml"
         settings = load_settings(str(config_path))
-        managed_out = (Path("docs/summaries/delta/staged") / plan.plan_id).as_posix() if managed else None
-        out_root = resolve_out_root(settings, managed_out)
+        # managed and rebase plans stage under their own plan-scoped root: a rebase re-stages chapters a full
+        # build already published, so the shared out_root's range directory normally exists and is not ours
+        own_out = (Path(STAGED_ROOT) / plan.plan_id).as_posix() if managed is not None or rebase else None
+        out_root = resolve_out_root(settings, own_out)
     except PromotionError as exc:
         raise DeltaRefusal(f"cannot resolve the promotion output root: {exc}", EXIT_USAGE) from exc
     range_dir = root / out_root / _range_name(since, until)
