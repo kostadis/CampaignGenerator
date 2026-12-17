@@ -11,6 +11,7 @@ import ExtractionEditor from '../../components/scene-editor/ExtractionEditor.vue
 import NarrationOutput from '../../components/scene-editor/NarrationOutput.vue'
 import NarrationBundleDialog from '../../components/scene-editor/NarrationBundleDialog.vue'
 import KnobDrawer from '../../components/scene-editor/KnobDrawer.vue'
+import TranscriptSenseCheck from '../../components/scene-editor/TranscriptSenseCheck.vue'
 
 const config = useConfigStore()
 const router = useRouter()
@@ -1392,6 +1393,14 @@ onMounted(async () => {
           <li v-for="(w, i) in pathWarnings" :key="i">{{ w }}</li>
         </ul>
       </div>
+
+    <TranscriptSenseCheck
+      v-if="config.editorConfig?.campaign_dir"
+      :session-dir="config.editorConfig?.session_dir || ''"
+      :campaign-dir="config.editorConfig.campaign_dir"
+      :disabled="enhancing || extracting || narrating || planning"
+      @regenerated="refreshPipeline"
+    />
 
     <!-- Three-column layout -->
     <div v-if="configReady" class="columns">

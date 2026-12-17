@@ -108,7 +108,7 @@ const PATHS = [
     description: 'Parses reviewed session summaries directly — no extraction pass.',
     // The follow-on pages moved off the build flow (#555, #562) sit under it.
     // Feature 039 added the incremental-update page (/grounding/delta) to this path.
-    items: ['Summary-native', 'Claims & promotion', 'Shared review', 'Rulings', 'Incremental update'],
+    items: ['Summary-native', 'Claims & promotion', 'Shared review', 'Rulings', 'Incremental update', 'NPC lineage'],
   },
 ]
 
@@ -200,7 +200,7 @@ test('NPCs is its own top-level path, outside Grounding', async ({ page }) => {
   await expect(npcs.getByRole('heading', { level: 3 })).toHaveText(['NPC dossiers'])
   const section = npcs.locator('[data-path-id="npcs"]')
   // Shared review moved off the dossiers page to its own (/npcs/review).
-  await expect(section.locator('.nav-item')).toHaveText(['NPC Dossiers', 'Shared review'])
+  await expect(section.locator('.nav-item')).toHaveText(['NPC Dossiers', 'Shared review', 'Who Is Who'])
   await expect(section).toHaveAttribute('data-uses-shared-extraction', 'false')
   // Not a fifth path under GROUNDING DOCS, and not listed there at all.
   const grounding = group(page, 'GROUNDING DOCS')

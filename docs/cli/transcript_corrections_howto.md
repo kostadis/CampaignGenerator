@@ -178,6 +178,20 @@ your own answers, and delete rather than approve any cue you didn't rule on.
 
 ---
 
+## Check for ordinary-word mishearings before enhancement
+
+After the spell pass, use `cg sd_sense_check scan --dir "$session"` or **Transcript sense check** in the Session Doc Editor. Supply `--skip-before SECONDS` or `--session-trims FILE` when play has a declared start. The scan reports its scope and any candidates it could not assess.
+
+Open the printed JSON report and review each cue against the transcript or recording. Save a decisions JSON with `schema_version: 1`, the report's `report_id`, and a `decisions` list. Each entry names a `finding_id` and an action. Use `accept` for the suggested wording, `replace` with exact span edits for different wording, `keep` to retain the cue, or `defer` for later review. Approvals include the `reviewer` and an ISO `reviewed_at` date. The report and decision format are described in the [CLI contract](../../specs/066-transcript-sense-check/contracts/cli-and-editor.md).
+
+```bash
+cg sd_sense_check record --dir "$session" --report "$report" --decisions "$decisions" --dry-run
+cg sd_sense_check record --dir "$session" --report "$report" --decisions "$decisions"
+cg sd_corrections apply --dir "$session"
+```
+
+Recording validates the complete prospective correction record before writing it. Regeneration reads that record and writes the cleaned VTT. Re-apply the approved speaker mapping before enhancement if the session uses a labeled derivative.
+
 ## Things that will bite you
 
 **Cue index, not file line.** A correction that adds a header shifts every line
