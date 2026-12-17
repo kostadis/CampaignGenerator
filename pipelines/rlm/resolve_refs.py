@@ -115,6 +115,7 @@ class ResolvedScope:
     local_path: Path | None  # None if refs.local.yaml didn't exist
     # Module playbooks in scope: folder name -> <homebrew_private>/playbooks/<name>.
     playbooks: dict[str, Path] = field(default_factory=dict)
+    campaign_dir: Path | None = None
 
 
 # ── Loading ──────────────────────────────────────────────────────────────
@@ -653,4 +654,5 @@ def resolve(campaign_dir: Path) -> ResolvedScope:
         refs_path=refs_path,
         local_path=local_path,
         playbooks=playbooks,
+        campaign_dir=campaign_dir,
     )

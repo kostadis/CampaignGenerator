@@ -499,8 +499,10 @@ def cmd_apply(
 ) -> int:
     build_runtime_tree(runtime, scope)
     env = os.environ.copy()
+    if scope.campaign_dir is None:
+        raise ValueError("ResolvedScope.campaign_dir is required to set CAMPAIGN_DIR")
     env["DATA_DIRS"] = f"{runtime / 'data'}:{runtime / 'homebrew'}"
-    env["CAMPAIGN_DIR"] = str(scope.refs_path.parent)
+    env["CAMPAIGN_DIR"] = str(scope.campaign_dir)
     env["REFS_INDEX"] = str(runtime / REFS_INDEX_FILENAME)
     env["PLAYBOOKS_DIR"] = str(runtime / PLAYBOOKS_DIRNAME)
     env.update(extra_env)
