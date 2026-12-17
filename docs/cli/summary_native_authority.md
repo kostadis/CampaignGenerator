@@ -105,7 +105,7 @@ An input change during generation makes that result stale.
 
 Stage and accept note records through the same record workflow. Each record names
 an anchored source section and its digest, classification, audience, interval,
-projections, and selection label. `PREP` and `OVERLAY` also need a planning date.
+projections, and selection label. `PREP` and `OVERLAY` also need a planning date or chapter.
 Then add explicit selectors to `config/planning.yaml`, preserving other settings:
 
 ```yaml
@@ -138,6 +138,40 @@ summary-only planning; setting `notes: []` is an error.
 | `PREP` | Intended future material. |
 | `OVERLAY` | Current planning direction ahead of conflicting `PREP` within its scope. Equal conflicting overlays need review. |
 | `OPEN` | Unresolved material. |
+
+### Set the order of active plots
+
+Add a pair of stable thread IDs to an `OVERLAY` note that applies to planning,
+then stage and apply it through the authority ledger. The planning preview shows
+the pair before you run synthesis. For example, this note puts the commission
+before the Missing Caravan in Active Plots.
+
+```yaml
+plot_order:
+  before: neverwinter-commission
+  after: missing-caravan
+planning_date: "2026-10-02"
+planning_chapter: 54
+```
+
+The draft lists the sources for applied pairs. Other plots follow the regular
+activity order where the approved pairs allow it. The run warns about cycles
+and plots that are no longer eligible, and keeps the remaining approved pairs
+in effect.
+
+The draft's **Reviewed Planning Notes** under **DM Notes** shows `OPEN` questions,
+`PREP` scenes, and `OVERLAY` directions with their source anchors. The note
+audience controls who sees these notes and any ordering effects.
+
+### Check prep against the latest included session
+
+Use a chapter reference such as `planning_date: chapter-54`, an ISO date such as
+`planning_date: "2026-10-02"`, or both an ISO date and `planning_chapter: 54`.
+Calendar comparison uses the latest included summary's explicit `Date:` header.
+Prep dated at or before that session produces a **may already have played**
+warning in the GM's CLI or browser run output before rendering. Missing dates
+and incompatible comparisons get an explicit review warning. The run record
+retains these messages.
 
 Future plans never become completed history merely by inclusion. Non-overlapping
 chapter intervals can describe legitimate evolution. Conflict detection,

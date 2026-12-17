@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import threading
 import time
 from pathlib import Path
@@ -238,3 +239,24 @@ def test_selector_globs_union_aliases_and_disclose_external_members(tmp_path: Pa
 def test_configured_selector_missing_or_zero_match_refuses(tmp_path: Path, selector: PlanningNoteSelector):
     with pytest.raises(AuthorityError, match="matched no notes|unreadable"):
         resolve_selection(tmp_path, [selector])
+
+
+def test_mixed_file_manifest_discloses_only_authorized_record_ids(tmp_path: Path):
+    private = _note()
+    _campaign_with_ledger(tmp_path, private)
+    public_bytes = b"<!-- anchor: public-plan -->\nPublic plan\n"
+    source = tmp_path / "notes" / "plan.md"
+    source.write_bytes(source.read_bytes() + b"### Public\n" + public_bytes)
+    public = private.model_copy(update={
+        "id": "public-commission-plan",
+        "audience": AudienceGrant(grants={"gm", "players"}),
+        "source": private.source.model_copy(update={"anchor": "public-plan"}),
+        "content_digest": hashlib.sha256(public_bytes).hexdigest(),
+    })
+    ledger = AuthorityLedger(version=2, campaign="fixture", revision=2, records=[private, public])
+    write_ledger(tmp_path, ledger)
+    selection = resolve_selection(tmp_path, [PlanningNoteSelector(
+        id="plans", path="notes/plan.md", record_ids=[private.id, public.id])])
+    manifest = build_manifest(tmp_path, ledger, audience="players", selection=selection)
+    assert [record["id"] for record in manifest["records"]] == [public.id]
+    assert private.id not in json.dumps(manifest)

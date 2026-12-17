@@ -858,6 +858,7 @@ def _unratified_block(att: "thread_attach.Attachment") -> str:
 
 def active_plots_md(
     att: "thread_attach.Attachment", bodies: Mapping[str, str | None], reasons: Mapping[str, str] | None = None,
+    *, ordered_threads=None, order_notes: str = "",
 ) -> ActivePlots:
     """``## Active Plots`` as its three layers (data-model "Active Plots section"), assembled by code.
 
@@ -876,9 +877,11 @@ def active_plots_md(
     reasons = reasons or {}
     report: list[str] = []
     kept: list[str] = []
-    open_threads = att.open_threads
+    open_threads = att.open_threads if ordered_threads is None else ordered_threads
     parts = [_thread_entries(open_threads, bodies, reasons, report, kept) if open_threads else
              (schema.NO_RATIFIED_THREADS if not att.threads else schema.NO_OPEN_THREADS)]
+    if order_notes:
+        parts.append(order_notes)
     if (dormant := _dormant_block(att)) is not None:
         parts.append(dormant)
     parts.append(_unratified_block(att))

@@ -127,6 +127,9 @@ interface PlanningNoteSelector { id: string; path: string; record_ids?: string[]
 interface AuthorityNoteRecord {
   id: string; classification: string; audience: string[]; effective: Record<string, unknown>
   status: string; anchor: string; section_sha256: string
+  plot_order?: { before: string; after: string }
+  planning_date?: string
+  planning_chapter?: number
 }
 interface AuthorityNoteMember {
   selector_id?: string; path?: string; resolved_path?: string; external?: boolean
@@ -882,7 +885,15 @@ onMounted(async () => {
                 <tr v-for="member in authorityNotePreview.members" :key="`${member.selector_id ?? 'restricted'}:${member.resolved_path ?? member.sha256 ?? member.reason}`">
                   <td><code>{{ member.selector_id ?? 'restricted' }}</code></td>
                   <td><code>{{ member.resolved_path ?? member.path ?? 'restricted member' }}</code><span v-if="member.external" class="bad"> external</span></td>
-                  <td><code>{{ memberRecordScope(member) }}</code></td>
+                  <td>
+                    <code>{{ memberRecordScope(member) }}</code>
+                    <div v-for="record in member.records ?? []" :key="record.id">
+                      <span v-if="record.plot_order">{{ record.plot_order.before }} before {{ record.plot_order.after }}</span>
+                      <span v-if="record.planning_date || record.planning_chapter">
+                        {{ record.planning_date }}{{ record.planning_date && record.planning_chapter ? ' · ' : '' }}{{ record.planning_chapter ? `chapter ${record.planning_chapter}` : '' }}
+                      </span>
+                    </div>
+                  </td>
                   <td>{{ memberClassification(member) }}</td>
                   <td>{{ memberAudience(member) }}</td>
                   <td>{{ member.reason ?? 'authorized selection' }}</td>

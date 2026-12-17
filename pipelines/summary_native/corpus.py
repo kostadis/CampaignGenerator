@@ -494,6 +494,21 @@ def render_other_sections(files: list[parse.ParsedFile]) -> str | None:
 # ── Manifest ────────────────────────────────────────────────────────────────
 
 
+def latest_planning_session(campaign_root: Path, manifest: dict) -> dict | None:
+    """Read date metadata from the highest chapter's verified summary bytes."""
+    member = max(manifest["files"], key=lambda entry: entry["chapter"], default=None)
+    if member is None:
+        return None
+    try:
+        data = (campaign_root / member["path"]).read_bytes()
+        if hashlib.sha256(data).hexdigest() != member["sha256"]:
+            raise CorpusError("latest session changed since build — run `summary_native build --force`")
+        session_date = parse.explicit_session_date(data.decode("utf-8"))
+    except (OSError, UnicodeError) as exc:
+        raise CorpusError("latest session is unreadable — run `summary_native build --force`") from exc
+    return {**member, "date": session_date.isoformat() if session_date is not None else None}
+
+
 def sha256_file(path: Path) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 

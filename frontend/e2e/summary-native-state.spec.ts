@@ -645,14 +645,16 @@ test('planning preview makes the reviewed selector set and GM audience repeatabl
         selection_sha256: 'selection-sha', membership_digest: 'members-sha', warnings: ['future plan may be stale'],
         members: [{ selector_id: 'gm-notes', path: 'notes/gm/*.md', resolved_path: '/campaign/notes/gm/plot.md',
           external: true, record_ids: ['note-a'], reason: 'selector:gm-notes', sha256: 'note-sha', records: [{
-            id: 'note-a', classification: 'PREP', audience: ['gm'], effective: { horizon: 'future' },
+            id: 'note-a', classification: 'OVERLAY', audience: ['gm'], effective: { horizon: 'future' },
             status: 'active', anchor: 'plot', section_sha256: 'section-sha',
+            plot_order: { before: 'commission', after: 'caravan' }, planning_date: '2026-10-02', planning_chapter: 54,
           }] }],
       },
     } })
   })
   await page.reload()
-  const seen = await mockRun(page, 'synth/planning')
+  const seen = await mockRun(page, 'synth/planning',
+    'Planning warning: prep may already have played\nActive Plots: 2 notes\n')
   const box = section(page, /5\. Synthesize a draft/)
   await box.locator('select').first().selectOption('planning')
   const notes = box.locator('[data-test="authority-note-selection"]')
@@ -660,14 +662,17 @@ test('planning preview makes the reviewed selector set and GM audience repeatabl
   const preview = box.locator('[data-test="authority-note-preview"]')
   await expect(preview.getByLabel('Reviewed selection digest')).toHaveValue('selection-sha')
   await expect(preview.getByText('external')).toBeVisible()
-  await expect(preview.getByRole('row', { name: /gm-notes.*note-a.*PREP.*gm.*selector:gm-notes.*note-sha/ })).toBeVisible()
+  await expect(preview.getByRole('row', { name: /gm-notes.*note-a.*OVERLAY.*gm.*selector:gm-notes.*note-sha/ })).toBeVisible()
   await expect(preview.getByText('future plan may be stale')).toBeVisible()
+  await expect(preview.getByText('commission before caravan')).toBeVisible()
+  await expect(preview.getByText('2026-10-02 · chapter 54')).toBeVisible()
   await box.getByRole('button', { name: 'Synthesize planning' }).click()
 
   expect(previewCalls).toEqual([{ audience: 'gm' }])
   await expect.poll(() => seen.length).toBe(1)
   expect(seen[0].searchParams.getAll('authority_selection')).toEqual(['selection-sha'])
   expect(seen[0].searchParams.get('audience')).toBe('gm')
+  await expect(box.getByText(/Planning warning: prep may already have played[\s\S]*Active Plots: 2 notes/)).toBeVisible()
 
   // Any path/membership edit discards the reviewed snapshot. The next run
   // cannot reuse a selector set that the GM did not inspect.

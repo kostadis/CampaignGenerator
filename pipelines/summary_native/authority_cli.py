@@ -32,7 +32,7 @@ _DRAFT_RECORD = re.compile(r"record: (runs/[^/\s]+/record\.json)")
 
 
 def _stale_projections(campaign_dir: Path, current_ledger_sha256: str) -> list[dict[str, str]]:
-    """Find current drafts whose recorded authority ledger is no longer current.
+    """Find drafts whose recorded authority ledger or planning selection changed.
 
     A draft is ``<state>/drafts/<doc>.draft.md``, where ``<state>`` is the GM
     state directory or one audience's, and its header names the run that wrote
@@ -58,9 +58,23 @@ def _stale_projections(campaign_dir: Path, current_ledger_sha256: str) -> list[d
             # An unreadable run is never silently treated as current.
             stale.append({"doc": doc, "draft": str(draft), "reason": "authority freshness could not be verified"})
             continue
-        if not isinstance(manifest, dict) or manifest.get("ledger_sha256") == current_ledger_sha256:
+        if not isinstance(manifest, dict):
             continue
-        stale.append({"doc": doc, "draft": str(draft), "reason": "authority inputs changed since this output"})
+        if manifest.get("ledger_sha256") != current_ledger_sha256:
+            stale.append({"doc": doc, "draft": str(draft), "reason": "authority inputs changed since this output"})
+            continue
+        selection = manifest.get("selection")
+        if doc == "planning" and isinstance(selection, dict):
+            try:
+                config_path = Path(inputs["planning_config"]["path"])
+                config = load_planning_config(campaign_dir / config_path)
+                current = resolve_selection(campaign_dir, config.notes)
+                is_stale = (not inputs.get("planning_outcomes_dependencies")
+                            or current.digest != selection.get("selection_sha256"))
+            except (KeyError, OSError, TypeError, ValueError):
+                is_stale = True
+            if is_stale:
+                stale.append({"doc": doc, "draft": str(draft), "reason": "planning note selection changed since this output"})
     return stale
 
 
@@ -235,6 +249,8 @@ def run(args) -> int:
                         "effective": record.effective.model_dump(mode="json", exclude_none=True),
                         "status": record.status, "anchor": record.source.anchor,
                         "section_sha256": sha256_bytes(section),
+                        **record.model_dump(mode="json", include={"plot_order", "planning_date", "planning_chapter"},
+                                            exclude_none=True),
                     })
                 members = [
                     {"selector_id": member.selector_id, "path": member.selector_path,

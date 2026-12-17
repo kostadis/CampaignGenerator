@@ -349,7 +349,9 @@ def check_authority_cache_fresh(cache_entry: dict, current_manifest: dict | None
 _DRAFT_RECORD_RE = re.compile(r"\brecord:\s+runs/([^/\s]+)/record\.json\b")
 
 
-def check_authority_draft_fresh(draft_path: Path, current_manifest: dict | None) -> str | None:
+def check_authority_draft_fresh(
+    draft_path: Path, current_manifest: dict | None, *, planning_dependencies: dict | None = None,
+) -> str | None:
     """Return an authority-staleness refusal for an existing generated draft.
 
     A draft carries the run-record reference in its generated header.  Resolve it
@@ -366,7 +368,14 @@ def check_authority_draft_fresh(draft_path: Path, current_manifest: dict | None)
         run_record = json.loads(record_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return "existing draft authority run record is unreadable — rerun synthesis with --force"
-    return check_authority_output_fresh(run_record, current_manifest)
+    problem = check_authority_output_fresh(run_record, current_manifest)
+    if problem:
+        return problem
+    if planning_dependencies is not None and (
+        (run_record.get("inputs") or {}).get("planning_outcomes_dependencies") != planning_dependencies
+    ):
+        return "planning inputs changed since this output — rerun synthesis with --force"
+    return None
 
 
 def manual_sha(manual: list[str]) -> str:

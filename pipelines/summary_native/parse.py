@@ -20,6 +20,7 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 
 from pipelines.summary_native import schema
@@ -238,6 +239,30 @@ def _build_sections(lines: list[str]) -> tuple[Section, ...]:
         )
         i = j
     return tuple(sections)
+
+
+def iso_date(value: str) -> date | None:
+    if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+        try:
+            return date.fromisoformat(value)
+        except ValueError:
+            pass
+    return None
+
+
+def explicit_session_date(text: str) -> date | None:
+    """Read a unique ISO Date header before the first real section."""
+    fence = _Fence()
+    values = []
+    for line in text.splitlines():
+        if fence.skip(line):
+            continue
+        if schema.H2_RE.match(line):
+            break
+        match = schema.DATE_RE.match(line)
+        if match:
+            values.append(match[1])
+    return iso_date(values[0]) if len(values) == 1 else None
 
 
 def parse_text(text: str, path: str) -> ParsedFile:
