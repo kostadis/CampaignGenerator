@@ -290,7 +290,9 @@ def test_all_four_non_gm_documents_use_only_complete_classified_support(tmp_path
     )
     (root / "docs" / "sheets" / "thorin.md").write_text("Thorin sheet\n", encoding="utf-8")
     (root / "docs" / "sheets" / "thorin-backstory.md").write_text("Thorin backstory\n", encoding="utf-8")
-    (root / "notes" / "planning.md").write_bytes(b"<!-- anchor: current-plan -->\nPublic plan: hold the gate.\n")
+    public_plan = b"<!-- anchor: current-plan -->\nPublic plan: hold the gate.\n"
+    private_plan = b"<!-- anchor: private-plan -->\nGM_PLAN_SECRET_SENTINEL\n"
+    (root / "notes" / "planning.md").write_bytes(public_plan + b"### Private\n" + private_plan)
     (config / "planning.yaml").write_text(
         "notes:\n  - id: public-plan\n    path: notes/planning.md\n",
         encoding="utf-8",
@@ -306,7 +308,14 @@ def test_all_four_non_gm_documents_use_only_complete_classified_support(tmp_path
     summary_data = chapter.read_bytes()
     public = summary_data[summary_data.index(b"<!-- anchor: public-npcs -->"):summary_data.index(b"## Locations")]
     audiences = ("players", "character:Thorin Giantfriend")
-    records: list[NoteRecord] = []
+    from pipelines.summary_native.authority import PlotOrder
+
+    private_record = _record("gm-private-plot-order", "private-plan", {"gm"}, private_plan,
+                             source="notes/planning.md").model_copy(update={
+        "classification": Classification.OVERLAY, "projections": {Projection.PLANNING},
+        "planning_date": "chapter-1", "plot_order": PlotOrder(before="private-plot", after="other-plot"),
+    })
+    records: list[NoteRecord] = [private_record]
 
     def support_record(identifier: str, relative: str, audience: str) -> NoteRecord:
         data = (root / relative).read_bytes()
@@ -321,9 +330,10 @@ def test_all_four_non_gm_documents_use_only_complete_classified_support(tmp_path
         tag = "players" if audience == "players" else "thorin"
         records.append(_record(f"summary-{tag}", "public-npcs", {audience}, public,
                                source="docs/summaries/" + chapter.name))
-        plan = (root / "notes" / "planning.md").read_bytes()
-        records.append(_record(f"public-plan-{tag}", "current-plan", {audience}, plan,
-                               source="notes/planning.md").model_copy(update={"id": f"public-plan-{tag}", "projections": {Projection.PLANNING}}))
+        records.append(_record(f"public-plan-{tag}", "current-plan", {audience}, public_plan,
+                               source="notes/planning.md").model_copy(update={
+                                   "classification": Classification.OPEN, "projections": {Projection.PLANNING},
+                               }))
         records.extend(support_record(f"support-{index}-{tag}", path, audience)
                        for index, path in enumerate(support_paths, start=1))
     write_ledger(root, AuthorityLedger(version=2, campaign="state", revision=1, records=records))
@@ -342,16 +352,23 @@ def test_all_four_non_gm_documents_use_only_complete_classified_support(tmp_path
                 command.append("--fallback-npc-lines")
             if doc == "planning":
                 command += ["--authority-selection", selection.digest]
-            rc, _, err = cs.run_cli(command)
+            rc, stdout, err = cs.run_cli(command)
             assert rc == 0, f"{audience} {doc}: {err}"
+            assert "gm-private-plot-order" not in stdout + err
+            assert "private-plot" not in stdout + err
 
         audience_dir = audience_state_dir(cs.range_dir(root), audience)
         assert {path.name for path in (audience_dir / "drafts").glob("*.draft.md")} == {
             "world_state.draft.md", "campaign_state.draft.md", "party.draft.md", "planning.draft.md",
         }
+        assert "Public plan: hold the gate." in (audience_dir / "drafts" / "planning.draft.md").read_text()
         for path in audience_dir.rglob("*"):
             if path.is_file() and path.suffix in {".md", ".json"}:
-                assert "GM_SECRET_SENTINEL" not in path.read_text(encoding="utf-8")
+                data = path.read_text(encoding="utf-8")
+                assert "GM_SECRET_SENTINEL" not in data
+                assert "GM_PLAN_SECRET_SENTINEL" not in data
+                assert "gm-private-plot-order" not in data
+                assert "private-plot" not in data
 
     assert models.extract_calls and models.prose_calls
     assert all("GM_SECRET_SENTINEL" not in call["user"] for call in [*models.extract_calls, *models.prose_calls])

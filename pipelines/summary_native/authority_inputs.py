@@ -176,12 +176,17 @@ def support_snapshot(campaign_dir: Path, *, audience: str, required: list[Path],
 
 
 def filtered_evidence(campaign_dir: Path, ledger: AuthorityLedger, *, audience: str,
-                      since: int | None = None, until: int | None = None) -> FilteredEvidence:
+                      since: int | None = None, until: int | None = None,
+                      records: list[AuthorityRecord] | None = None) -> FilteredEvidence:
     """Read only complete anchored sections explicitly granted to ``audience``."""
     root = Path(campaign_dir).resolve()
     validate_audience_target(root, audience)
     sections = []
-    for record in resolve_anchored_records(ledger, audience=audience, since=since, until=until):
+    authorized = resolve_anchored_records(ledger, audience=audience, since=since, until=until)
+    if records is not None:
+        selected_ids = {record.id for record in records}
+        authorized = [record for record in authorized if record.id in selected_ids]
+    for record in authorized:
         validate_record_identity(root, record)
         source = Path(record.source.path)
         source = source if source.is_absolute() else root / source
@@ -440,6 +445,8 @@ def build_manifest(campaign_dir: Path, ledger: AuthorityLedger | None = None, *,
         entries = []
         payload = []
         root = Path(campaign_dir).resolve()
+        selected_digests = ({member.resolved_path: member.digest for member in selection.members}
+                            if selection is not None else {})
         for record in records:
             validate_record_identity(campaign_dir, record)
             path = Path(record.source.path)
@@ -452,6 +459,8 @@ def build_manifest(campaign_dir: Path, ledger: AuthorityLedger | None = None, *,
                 raise AuthorityError(f"authority source is missing or unreadable: {record.source.path}") from exc
             section = resolve_anchor_span(data, record.source.anchor)
             source_sha = hashlib.sha256(data).hexdigest()
+            if selection is not None and source_sha != selected_digests.get(str(path.resolve())):
+                raise AuthorityError("selected planning note changed during review; preview the selection again", "AUTH_STALE")
             section_sha = hashlib.sha256(section).hexdigest()
             expected = getattr(record, "content_digest", None)
             if expected and expected != section_sha:
@@ -480,6 +489,26 @@ def build_manifest(campaign_dir: Path, ledger: AuthorityLedger | None = None, *,
                 ) if receipt_id else None,
             })
             payload.append({"record": record.id, "section_sha256": section_sha, "audience": audience})
-        manifest = {"authority_schema": SCHEMA_VERSION, "authority_policy": POLICY_VERSION, "ledger_sha256": ledger_digest(campaign_dir), "ledger_revision": ledger.revision, "records": entries, "audience": audience, "horizon": horizon, "range": None if since is None or until is None else {"since": since, "until": until}, "selection": None if selection is None else {"selection_sha256": selection.digest, "selectors_sha256": selection.selectors_digest, "membership_sha256": selection.membership_digest, "members": [m.__dict__ for m in selection.members]}, "pending_transaction": None}
+        selection_record = None
+        if selection is not None:
+            selection_record = {
+                "selection_sha256": selection.digest,
+                "selectors_sha256": selection.selectors_digest,
+                "membership_sha256": selection.membership_digest,
+                # Raw selectors can name IDs outside the audience's grants.
+                "members": [member.__dict__ for member in selection.members] if audience == "gm" else [],
+            }
+        manifest = {
+            "authority_schema": SCHEMA_VERSION,
+            "authority_policy": POLICY_VERSION,
+            "ledger_sha256": ledger_digest(campaign_dir),
+            "ledger_revision": ledger.revision,
+            "records": entries,
+            "audience": audience,
+            "horizon": horizon,
+            "range": None if since is None or until is None else {"since": since, "until": until},
+            "selection": selection_record,
+            "pending_transaction": None,
+        }
         manifest["filtered_payload_sha256"] = _digest(payload)
         return manifest

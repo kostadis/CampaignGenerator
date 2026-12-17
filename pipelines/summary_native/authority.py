@@ -176,12 +176,28 @@ class RulingRecord(BaseRecord):
         return self
 
 
+class PlotOrder(StrictModel):
+    before: str = Field(min_length=1)
+    after: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _distinct_threads(self):
+        if any(thread != thread.strip() or any(ord(char) < 32 for char in thread)
+               for thread in (self.before, self.after)):
+            raise ValueError("plot order requires thread ids without surrounding whitespace or control characters")
+        if self.before == self.after:
+            raise ValueError("plot order requires two distinct threads")
+        return self
+
+
 class NoteRecord(BaseRecord):
     kind: Literal["note"]
     status: Literal["active", "superseded", "retired"]
     source: SourceRef
     content_digest: str
     planning_date: str | None = None
+    planning_chapter: int | None = Field(default=None, gt=0, strict=True)
+    plot_order: PlotOrder | None = None
     selection_label: str = Field(min_length=1)
 
     @model_validator(mode="after")
@@ -190,8 +206,12 @@ class NoteRecord(BaseRecord):
             raise ValueError("note classification cannot be RULED")
         if not _SHA.fullmatch(self.content_digest):
             raise ValueError("content_digest must be a lowercase SHA-256")
-        if self.classification in {Classification.PREP, Classification.OVERLAY} and not self.planning_date:
-            raise ValueError("PREP and OVERLAY notes require planning_date")
+        if (self.classification in {Classification.PREP, Classification.OVERLAY}
+                and not self.planning_date and self.planning_chapter is None):
+            raise ValueError("PREP and OVERLAY notes require planning_date or planning_chapter")
+        if self.plot_order is not None and (
+                self.classification is not Classification.OVERLAY or Projection.PLANNING not in self.projections):
+            raise ValueError("plot order requires a planning OVERLAY note")
         return self
 
 

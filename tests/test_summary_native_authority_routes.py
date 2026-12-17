@@ -80,7 +80,7 @@ def test_note_preview_forwards_authored_selectors_to_the_authority_cli(client):
         "id": "note-a",
         "kind": "note",
         "revision": 1,
-        "classification": "PREP",
+        "classification": "OVERLAY",
         "subject": {"kind": "topic", "id": "plot"},
         "effective": {"horizon": "future"},
         "audience": {"grants": ["gm"]},
@@ -90,7 +90,9 @@ def test_note_preview_forwards_authored_selectors_to_the_authority_cli(client):
         "status": "active",
         "source": {"path": "notes/gm/plot.md", "anchor": "plot"},
         "content_digest": hashlib.sha256(section).hexdigest(),
-        "planning_date": "chapter-1",
+        "planning_date": "2026-10-02",
+        "planning_chapter": 1,
+        "plot_order": {"before": "commission", "after": "caravan"},
         "selection_label": "GM plot",
     }), encoding="utf-8")
     staged = _envelope_from_sse(http.post(
@@ -116,9 +118,11 @@ def test_note_preview_forwards_authored_selectors_to_the_authority_cli(client):
         "external": False, "record_ids": ["note-a"], "reason": "selector:gm-notes",
         "sha256": hashlib.sha256(note.read_bytes()).hexdigest(),
         "records": [{
-            "id": "note-a", "classification": "PREP", "audience": ["gm"],
+            "id": "note-a", "classification": "OVERLAY", "audience": ["gm"],
             "effective": {"horizon": "future"}, "status": "active", "anchor": "plot",
             "section_sha256": hashlib.sha256(section).hexdigest(),
+            "planning_date": "2026-10-02", "planning_chapter": 1,
+            "plot_order": {"before": "commission", "after": "caravan"},
         }],
     }]
 
@@ -215,8 +219,9 @@ def test_planning_synth_forwards_one_reviewed_selection_and_audience(client, mon
         captured["cmd"] = cmd
         if on_complete:
             on_complete(0)
-        return
-        yield  # pragma: no cover
+        if cmd[cmd.index("--audience") + 1] == "gm":
+            yield 'data: "Planning warning: prep may already have played"\n\n'
+        yield 'data: "Active Plots: 2 notes"\n\n'
 
     monkeypatch.setattr("server.routers.grounding.stream_subprocess", fake_stream_subprocess)
     result = http.get(
@@ -229,7 +234,14 @@ def test_planning_synth_forwards_one_reviewed_selection_and_audience(client, mon
     command = captured["cmd"]
     assert command[command.index("--authority-selection") + 1] == "player-reviewed-sha"
     assert command[command.index("--audience") + 1] == "players"
-
+    assert "Planning warning" not in result.text
+    gm_result = http.get(
+        "/api/grounding/summary-native/run/synth/planning",
+        params={"summaries_dir": "docs/summaries", "since": 1, "until": 1,
+                "authority_selection": "gm-reviewed-sha", "audience": "gm"},
+    )
+    assert gm_result.status_code == 200
+    assert gm_result.text.index("Planning warning") < gm_result.text.index("Active Plots")
 
 def test_conflict_routes_run_the_real_cli_lifecycle(client):
     http, campaign = client

@@ -643,3 +643,21 @@ def test_npc_table_resolves_annotated_aliases_and_excludes_gm_ruled_descriptors(
     assert row.startswith("| Iymrith | Dead |")
     assert "The dragon" in report and "ruled not an entity" in report
     assert "Blagothkus’s son" in report and "Unresolved descriptor" in report
+
+
+def test_reviewed_planning_note_headings_cannot_change_the_outline():
+    from types import SimpleNamespace
+
+    from pipelines.summary_native.authority import Classification
+    from pipelines.summary_native.outline import check_outline
+    from pipelines.summary_native.planning_outcomes import labeled_notes
+
+    record = SimpleNamespace(
+        id="question", classification=Classification.OPEN,
+        source=SimpleNamespace(path="notes/question.md", anchor="seal"),
+    )
+    text = "## A heading in the reviewed source\nWho has the seal?\n"
+    block = labeled_notes([record], {record.id: text})
+    assert "**OPEN — Unresolved**" in block
+    assert "    ## A heading in the reviewed source\n    Who has the seal?" in block
+    assert not check_outline("## DM Notes\n" + block, ["## DM Notes"])

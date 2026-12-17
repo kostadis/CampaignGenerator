@@ -9,12 +9,13 @@ unless complete. Live ``docs/*.md`` files are never touched.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sys
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import yaml
@@ -23,7 +24,7 @@ from campaignlib import client_from_args, stream_api
 from campaignlib.api.client import resolve_cli_model
 from campaignlib.thread_registry import check_registry, load_registry
 from campaignlib.util import atomic_write_text
-from pipelines.summary_native import annotate, arc_check, context, corpus, freshness, key_npcs, notes, npc_check, party_notes, runs, schema, select, state_sections, thread_attach, thread_check, validate
+from pipelines.summary_native import annotate, arc_check, context, corpus, freshness, key_npcs, notes, npc_check, party_notes, planning_outcomes, runs, schema, select, state_sections, thread_attach, thread_check, validate
 from pipelines.summary_native.authority import AuthorityError
 from pipelines.summary_native.freshness import check_fresh
 from pipelines.summary_native.outline import check_outline, load_outline
@@ -226,6 +227,8 @@ class StateCtx:
     #: planning and campaign_state: the GM's thread registry as loaded (the chapter a thread was resolved at is read from it).
     thread_registry: object = None
     status_table: str = ""
+    plot_order: planning_outcomes.PlotOrdering | None = None
+    reviewed_note_block: str = ""
     #: Non-GM only: immutable bytes admitted by the authority snapshot.
     support: object = None
 
@@ -485,20 +488,28 @@ def _thread_job(ctx: StateCtx, *, heading: str, file: str, threads: list, build,
     }
 
 
-def _open_record(att):
+def _open_record(att, threads=None):
     """What the run record keeps about a section of open threads (Active Plots, Active Quests & Open Threads)."""
     return lambda sec: {
-        "open": [s.title for s in att.open_threads], "dormant": [s.title for s in att.dormant_threads],
+        "open": [s.title for s in (att.open_threads if threads is None else threads)], "dormant": [s.title for s in att.dormant_threads],
         "unratified": len(att.unattached), "replaced": sec.replaced}
 
 
 def _active_plots_job(ctx: StateCtx) -> dict:
-    """Active Plots: the open ratified threads, newest activity first, are written by one call; code checks the
-    entries and builds the dormant and unratified blocks."""
+    """Write descriptions for the eligible plots in their reviewed display order."""
     att = ctx.attachment
+    order = ctx.plot_order
+    threads = att.open_threads if order is None else order.threads
+
+    def build(attachment, bodies, reasons):
+        return state_sections.active_plots_md(
+            attachment, bodies, reasons, ordered_threads=threads,
+            order_notes=order.draft_notes() if order is not None else "",
+        )
+
     return _thread_job(
-        ctx, heading="## Active Plots", file="active_plots", threads=att.open_threads,
-        build=state_sections.active_plots_md, record=_open_record(att))
+        ctx, heading="## Active Plots", file="active_plots", threads=threads,
+        build=build, record=_open_record(att, threads))
 
 
 def _dm_notes_job(ctx: StateCtx) -> dict:
@@ -522,12 +533,18 @@ def _dm_notes_job(ctx: StateCtx) -> dict:
         )
 
     def finish(out: str | None) -> PlanningPart:
-        if not user:
+        reviewed = ctx.reviewed_note_block
+        if not user and not reviewed:
             return PlanningPart(f"{schema.DM_NOTES_LABEL}\n\n_No open thread, NPC status or recent evidence in this range to suggest from._")
         body = _party_body(out) if out else None
-        if body is None:
+        if body is None and not reviewed:
             return PlanningPart(None, report=["- DM Notes: the model wrote no body"])
-        return PlanningPart(f"{schema.DM_NOTES_LABEL}\n\n{body}", body)
+        parts = [schema.DM_NOTES_LABEL]
+        if body:
+            parts.append(body)
+        if reviewed:
+            parts.extend(("### Reviewed Planning Notes", reviewed))
+        return PlanningPart("\n\n".join(parts), body or "")
 
     return {
         "heading": "## DM Notes", "route": "dm_notes", "file": "dm_notes", "notes": len(latest),
@@ -659,44 +676,21 @@ def _prose_prompt(doc: str, heading: str, brief: str, routed: list[str], extra: 
     )
 
 
-def _planning_authority_prompt(root: Path, records, support=None) -> str:
-    """Render the reviewed, precedence-resolved note sections for planning calls."""
-    if not records:
-        return ""
-    from pipelines.summary_native.authority_inputs import resolve_anchor_span
-
+def _planning_authority_prompt(records, sections: dict[str, str]) -> str:
+    """Admit selected established evidence to the synthesis jobs."""
     blocks = []
     for record in records:
-        source = Path(record.source.path)
-        source = source if source.is_absolute() else root / source
-        raw = support.bytes_for(source) if support is not None else source.read_bytes()
-        section = resolve_anchor_span(raw, record.source.anchor).decode("utf-8")
+        if record.classification in planning_outcomes.PLANNING_ONLY:
+            continue
         scope = record.effective.model_dump(mode="json", exclude_none=True)
         blocks.append(
             f"ID: {record.id}\nCLASSIFICATION: {record.classification.value}\n"
             f"SUBJECT: {record.subject.kind}:{record.subject.id}\nEFFECTIVE: {json.dumps(scope, sort_keys=True)}\n"
-            f"SOURCE: {_rel(source, root)}#{record.source.anchor}\n{section.rstrip()}"
+            f"SOURCE: {planning_outcomes.source_ref(record)}\n{sections[record.id].rstrip()}"
         )
+    if not blocks:
+        return ""
     return "\n\nREVIEWED PLANNING AUTHORITY (already classified and selected by the GM):\n\n" + "\n\n---\n\n".join(blocks)
-
-
-def _stale_future_warnings(records, latest_chapter: int) -> list[str]:
-    """Future notes dated before this range may describe play that has happened.
-
-    ``planning_date`` is a chapter (``chapter-12``, ``12``) or a calendar date.
-    Only a chapter can be compared with the range; a date such as
-    ``2026-10-12`` must not be read as chapter 12.
-    """
-    warnings: list[str] = []
-    for record in records:
-        if record.classification.value not in {"PREP", "OVERLAY"} or not record.planning_date:
-            continue
-        match = re.fullmatch(r"(?:chapter[-:\s]*)?(\d+)", record.planning_date.strip(), re.I)
-        if match and int(match.group(1)) <= latest_chapter:
-            warnings.append(
-                f"stale future planning authority: {record.id} is dated {record.planning_date} before or at chapter {latest_chapter}"
-            )
-    return warnings
 
 
 def _body_of(out: str, heading: str) -> str | None:
@@ -749,7 +743,13 @@ def run_state_synth(
     support = None
     selection = None
     planning_authority = []
+    planning_sections: dict[str, str] = {}
+    latest_session = None
+    plot_order = None
+    thread_registry_sha = None
+    planning_config_sha = None
     authority_warnings: list[str] = []
+    planning_diagnostics: list[str] = []
     try:
         from pipelines.summary_native.authority import load_ledger
     except Exception as e:
@@ -827,7 +827,7 @@ def run_state_synth(
     if doc == "party":
         try:
             party_chars = context.load_party(party_path, root, source_text=support.text_for if support is not None else None)
-        except (context.DocConfigError, AuthorityError) as e:
+        except (context.DocConfigError, AuthorityError, OSError) as e:
             if audience != "gm":
                 return _refuse("non-GM synthesis requires reviewed coverage for every supporting source")
             return _refuse(str(e))
@@ -836,6 +836,8 @@ def run_state_synth(
     attachment: thread_attach.Attachment | None = None
     if doc == "planning":
         try:
+            planning_config_sha = (hashlib.sha256(support.bytes_for(planning_path)).hexdigest()
+                                   if support is not None else freshness.sha_file(planning_path))
             planning = context.load_planning(planning_path, root, explicit=bool(getattr(args, "planning_config", None)),
                                              source_text=support.text_for if support is not None else None)
         except (context.DocConfigError, AuthorityError) as e:
@@ -857,17 +859,40 @@ def run_state_synth(
             selection = resolve_selection(root, planning.notes)
             if requested_selection != selection.digest:
                 return _refuse("authority selection changed or was not reviewed; run `summary_native authority notes preview --audience gm --json`")
-            ledger = load_ledger(root, required=audience != "gm")
-            authority_manifest = (
-                support_snapshot(root, audience=audience, required=required, selection=selection, since=since, until=until).manifest
-                if support is not None else
-                build_manifest(root, ledger, audience=audience, selection=selection, since=since, until=until)
-            )
-            authority_evidence = filtered_evidence(root, ledger, audience=audience, since=since, until=until)
-            scoped_records = selected_planning_records(root, ledger, selection, audience=audience, since=since, until=until)
-            require_conflict_free(ledger, projection=Projection(doc), record_ids={record.id for record in scoped_records})
-            planning_authority, authority_warnings = resolve_planning_precedence(scoped_records)
-            authority_warnings.extend(_stale_future_warnings(planning_authority, until))
+            from pipelines.summary_native.authority_apply import authority_lock
+
+            with authority_lock(Path(root), exclusive=False):
+                ledger = load_ledger(root, required=audience != "gm")
+                if support is not None:
+                    reviewed_support = support_snapshot(
+                        root, audience=audience, required=required, selection=selection, since=since, until=until,
+                    )
+                    if reviewed_support.manifest["support_sha256"] != support.manifest["support_sha256"]:
+                        return _refuse("authorized planning inputs changed; retry synthesis")
+                    authority_manifest = reviewed_support.manifest
+                else:
+                    authority_manifest = build_manifest(root, ledger, audience=audience, selection=selection,
+                                                        since=since, until=until)
+                scoped_records = selected_planning_records(root, ledger, selection, audience=audience,
+                                                           since=since, until=until)
+                authority_evidence = filtered_evidence(root, ledger, audience=audience, since=since, until=until,
+                                                       records=scoped_records)
+                expected_sections = {entry["id"]: entry["section_sha256"] for entry in authority_manifest["records"]}
+                actual_sections = {record_id: hashlib.sha256(data).hexdigest()
+                                   for record_id, _, data in authority_evidence.sections}
+                if expected_sections != actual_sections:
+                    return _refuse("reviewed planning inputs changed; retry synthesis")
+                planning_sections = {record_id: data.decode("utf-8")
+                                     for record_id, _, data in authority_evidence.sections}
+                require_conflict_free(ledger, projection=Projection(doc), record_ids={record.id for record in scoped_records})
+                planning_authority, authority_warnings = resolve_planning_precedence(scoped_records)
+            if audience == "gm":
+                latest_session = corpus.latest_planning_session(Path(root), manifest)
+                chapter = latest_session["chapter"] if latest_session else None
+                date_value = latest_session["date"] if latest_session else None
+                planning_diagnostics.extend(planning_outcomes.prep_warnings(
+                    planning_authority, chapter, date.fromisoformat(date_value) if date_value else None,
+                ))
         elif requested_selection:
             return _refuse("planning has no configured authority notes; remove --authority-selection")
         else:
@@ -883,11 +908,18 @@ def run_state_synth(
             if not any(chunk.notes for chunk in results):
                 return _refuse("checked notes have no complete authorized support for this audience; rerun extract")
     except Exception as e:
+        if doc == "planning" and audience != "gm":
+            return _refuse("selected planning authority has no complete support for this audience")
         return _authority_refuse(e)
     if doc in THREAD_DOCS:
         # Thread identity is the GM's registry; a registry that fails its own check is not read (spec 034 R4).
         # campaign_state reads it the same way (#530): no registry file is an empty one, so no ratified thread.
         try:
+            if doc == "planning":
+                if support is not None and thread_registry_path is not None:
+                    thread_registry_sha = hashlib.sha256(support.bytes_for(thread_registry_path)).hexdigest()
+                else:
+                    thread_registry_sha = freshness.sha_file(thread_registry_path)
             thread_registry = (
                 yaml.safe_load(support.text_for(thread_registry_path))
                 if support is not None and thread_registry_path is not None
@@ -902,6 +934,9 @@ def run_state_synth(
                 f"the thread registry {schema.display_path(thread_registry_path, root)} fails `thread_registry check`; "
                 "fix it first:\n  " + "\n  ".join(findings))
         attachment = thread_attach.attach(results, thread_registry, until)
+        if doc == "planning" and selection is not None:
+            plot_order = planning_outcomes.resolve_order(attachment.open_threads, planning_authority)
+            planning_diagnostics.extend(plot_order.warnings)
 
     rng_name = f"ch{since:03d}-{until:03d}"
     key_plan: list[key_npcs.KeyNpc] = []
@@ -950,8 +985,16 @@ def run_state_synth(
     state_dir = freshness.audience_state_dir(range_dir, audience)
     drafts = state_dir / "drafts"
     draft_path = drafts / f"{doc}.draft.md"
+    planning_dependencies = {
+        "planning_config_sha256": planning_config_sha,
+        "thread_registry_sha256": thread_registry_sha,
+        "corpus_manifest_sha256": freshness.sha_file(Path(range_dir) / "manifest.json"),
+        "latest_session": latest_session,
+    } if selection is not None else None
     if draft_path.exists() and authority_manifest is not None and not args.force:
-        stale_output = freshness.check_authority_draft_fresh(draft_path, authority_manifest)
+        stale_output = freshness.check_authority_draft_fresh(
+            draft_path, authority_manifest, planning_dependencies=planning_dependencies,
+        )
         if stale_output:
             return _refuse(stale_output)
     if draft_path.exists() and not args.force and not args.dump_only:
@@ -1032,13 +1075,16 @@ def run_state_synth(
             party=party_chars, attributions=attributions, levels=levels,
             planning=planning, npc_plan=npc_plan, attachment=attachment, status_table=table if doc == "planning" else "",
             thread_registry=thread_registry if doc in THREAD_DOCS else None,
+            plot_order=plot_order, reviewed_note_block=planning_outcomes.labeled_notes(
+                planning_authority, planning_sections,
+            ) if doc == "planning" else "",
             support=support,
         )
         jobs.extend({"party": _party_jobs, "planning": _planning_jobs, "campaign_state": _campaign_jobs}[doc](ctx))
         if doc != "campaign_state":
             arc_jobs, arc_subjects = _arc_jobs(ctx)
     if doc == "planning" and planning_authority:
-        authority_prompt = _planning_authority_prompt(Path(root), planning_authority, support=support)
+        authority_prompt = _planning_authority_prompt(planning_authority, planning_sections)
         for job in [*jobs, *arc_jobs]:
             if job.get("user"):
                 job["user"] += authority_prompt
@@ -1116,13 +1162,17 @@ def run_state_synth(
             # planning: the config and every mechanic file it names, the GM's thread registry, and the budgets
             **({"planning_config": {
                 "path": _rel(planning_path, root) if planning.path is not None else None,
-                "sha256": corpus.sha256_file(planning.path) if planning.path is not None else None,
+                "sha256": planning_config_sha,
                 "files": [{"role": f"arc_score:{e.name}", "path": _rel(e.arc_score, root), "sha256": corpus.sha256_file(e.arc_score)}
                           for e in planning.scored],
-            }, "thread_registry_sha256": freshness.sha_file(thread_registry_path),
+            }, "thread_registry_sha256": thread_registry_sha,
                 "budgets": dict(sorted(budgets.items())),
                 "authority_selection_sha256": selection.digest if selection is not None else None,
-                "authority_warnings": authority_warnings,
+                "authority_warnings": [*authority_warnings, *planning_diagnostics],
+                **({"planning_outcomes_dependencies": planning_dependencies,
+                    "plot_order": {"threads": [thread.id for thread in plot_order.threads],
+                                   "applied": plot_order.applied, "warnings": plot_order.warnings}}
+                   if plot_order is not None else {}),
             } if doc == "planning" else {}),
             # campaign_state: the GM's thread registry decides its two thread sections, so it is an input (#530)
             **({"thread_registry_sha256": freshness.sha_file(thread_registry_path)} if doc == "campaign_state" else {}),
@@ -1146,6 +1196,9 @@ def run_state_synth(
 
     def save_record() -> None:
         atomic_write_text(run_dir / "record.json", json.dumps(record, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
+
+    for warning in planning_diagnostics:
+        print(f"Planning warning: {warning}", flush=True)
 
     if args.dump_only:
         record["finished"] = now().isoformat(timespec="seconds")
@@ -1438,16 +1491,31 @@ def run_state_synth(
         f"<!-- summary_native draft | doc: {doc} | range: ch{since:03d}-{until:03d} "
         f"| record: {record_ref} | notes manifest sha256: {record['inputs']['notes_manifest_sha256']} -->\n" + joined
     )
+    annotated = None
     if summaries_dir is not None and audience == "gm":
         # Later evidence goes under the line it bears on, verbatim; no line's text changes (FR-020).
         # Code only: a model never rewrites a line after the sections are built.
         ev = annotate.load_evidence(results, notes.load_chapters(Path(summaries_dir), since, until), registry_path, party_path)
         annotated = annotate.annotate_text(text, ev)
         text = annotated.text
-        annotate.write_report(drafts, doc, annotated)
         record["annotations"] = annotated.counts()
         save_record()
         print(annotated.summary(), flush=True)
+    if selection is not None:
+        try:
+            current_selection = resolve_selection(root, planning.notes)
+            inputs_moved = (
+                current_selection.digest != selection.digest
+                or freshness.sha_file(planning_path) != planning_config_sha
+                or freshness.sha_file(thread_registry_path) != thread_registry_sha
+                or check_fresh(report, range_dir, root, manifest, registry_path) is not None
+            )
+        except (OSError, AuthorityError):
+            inputs_moved = True
+        if inputs_moved:
+            message = "planning inputs changed during synthesis; rerun synthesis"
+            fail(message)
+            return _refuse(message)
     if authority_manifest is not None:
         try:
             from pipelines.summary_native.authority import load_ledger
@@ -1458,9 +1526,16 @@ def run_state_synth(
                 build_manifest(root, load_ledger(root), audience=audience, selection=selection, since=since, until=until)
             )
         except Exception as e:
-            return _refuse(f"authority changed before draft publish: {e}")
+            message = ("authority changed before draft publish" if audience != "gm"
+                       else f"authority changed before draft publish: {e}")
+            fail(message)
+            return _refuse(message)
         if current_authority != authority_manifest:
-            return _refuse("authority inputs changed during synthesis; draft is stale, rerun synthesis")
+            message = "authority inputs changed during synthesis; draft is stale, rerun synthesis"
+            fail(message)
+            return _refuse(message)
+    if annotated is not None:
+        annotate.write_report(drafts, doc, annotated)
     atomic_write_text(draft_path, text)
     (drafts / f"{doc}.incomplete.md").unlink(missing_ok=True)
     print(f"Wrote draft: {draft_path}")

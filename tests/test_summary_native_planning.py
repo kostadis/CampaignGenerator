@@ -1222,3 +1222,26 @@ class TestAnnotationSkipsCodeBuiltBlocks:
         ]
         got = annotate.parse_entries(lines, self.EV)
         assert [e.text for e in got] == ["- a model bullet [ch 004 / 004.01]", "- a faction bullet [ch 003 / 003.02]"]
+
+
+def test_reviewed_order_sets_aside_cycles_and_keeps_unrelated_constraints():
+    from dataclasses import replace
+
+    from pipelines.summary_native.authority import PlotOrder
+    from pipelines.summary_native.planning_outcomes import resolve_order
+    from tests.test_summary_native_authority_freshness import _planning_note, Classification
+
+    attached = attach_with(thread("carver-march", "The Carver's march", aliases=("Carver march",)))
+    seed = attached.open_threads[0]
+    baseline = [replace(seed, id=thread_id) for thread_id in ("a", "b", "c", "d")]
+
+    def order(before, after):
+        return _planning_note(f"{before}-before-{after}", Classification.OVERLAY, "plot", b"x",
+                              claim="order", value="value").model_copy(
+                                  update={"plot_order": PlotOrder(before=before, after=after)})
+    records = [order("a", "b"), order("b", "a"), order("d", "c"), order("a", "closed"), order("d", "c")]
+    result = resolve_order(baseline, records)
+    assert [plot.id for plot in result.threads] == ["a", "b", "d", "c"]
+    assert [(edge["before"], edge["after"]) for edge in result.applied] == [("d", "c")]
+    assert len(result.warnings) == 3
+    assert "Activity order" in result.draft_notes()
