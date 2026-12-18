@@ -1,11 +1,13 @@
 <!--
 Sync Impact Report:
-- Version change: 2.1.0 -> 2.2.0 (MINOR: added Principle XV requiring docs/core/architecture.md and the codebase-memory-mcp ADR to move with architectural changes)
+- Version change: 2.2.0 -> 2.3.0 (MINOR: added Principle XVI for shared UI styling and resize-safe scrolling)
 - Modified principles: None
-- Added sections: Core Principles -> XV. The Architecture Map Moves With the Code
+- Added sections: Core Principles -> XVI. Consistent UI and Reachable Controls
 - Removed sections: None
-- Governance update: updated compliance gate count from fourteen to fifteen principles
-- Follow-up TODOs: None (existing specs/*/plan.md and specs/*/checklists/ left as-is per 1.3.0/2.0.0/2.1.0 precedent)
+- Governance update: updated the compliance gate from fifteen to sixteen principles
+- Alignment checked: active Spec Kit templates derive gates from this constitution and support feature acceptance scenarios and tests. CLAUDE.md points to the existing Playwright suite.
+- Feature provenance: #358 records its local UI requirements. This amendment is tracked separately in #360.
+- Follow-up TODOs: None
 -->
 
 # CampaignGenerator Constitution
@@ -179,6 +181,36 @@ Three concrete obligations apply to every architectural change:
 
 *Kills: Stale Maps* — "start here" documentation that silently misdirects engineers and agents toward deleted modules, retired config files, or half the real system.
 
+### XVI. Consistent UI and Reachable Controls
+
+New or materially redesigned UI surfaces MUST look and behave like the rest of CampaignGenerator.
+New or modified pages, controls, and panels within that work MUST reuse the color and typography
+tokens, spacing, controls, keyboard focus states, and status conventions in
+[`frontend/src/style.css`](../../frontend/src/style.css), supported by the existing
+[shared UI components](../../frontend/src/components/shared). Any departure MUST have a recorded
+accessibility or product rationale in the feature plan or review.
+
+- **Scroll at reduced sizes.** Every new or materially redesigned page and every new or
+  materially changed resizable content panel MUST keep content reachable when its viewport or
+  panel becomes smaller. The page or panel MUST provide vertical scrolling when content exceeds
+  the available height. Intrinsically wide content, including diffs and measurement tables,
+  MUST have a reachable horizontal scroller when it exceeds the available width. Both axes MUST
+  remain usable when overflow occurs on both at once.
+- **Keep the workflow reachable.** Navigation, evidence, errors, and approval actions MUST stay
+  reachable by pointer and keyboard at all supported viewport sizes and at each resizable panel's
+  minimum supported dimensions. Focus and sticky controls MUST leave the focused content and
+  workflow actions accessible.
+- **Verify in review and acceptance.** The spec MUST name the supported viewport and panel
+  minimums for the affected workflow and require both visual review against the shared styling
+  and browser acceptance coverage in [`frontend/e2e/`](../../frontend/e2e). Before merge, review
+  MUST record the shared styles and components used and the rationale for any deviations.
+  Browser acceptance MUST exercise reduced width and height, minimum panel dimensions where
+  applicable, and real scrolling to affected workflow content and actions. Test both axes
+  together when the surface contains intrinsically wide content.
+
+*Kills: Inconsistent Interfaces and Clipped Controls* — a page that feels like a separate
+application or hides the evidence and actions the GM needs to make a decision.
+
 ## Architecture is Destiny
 
 Bad architectural choices are liabilities, and in this system the currency is twofold: **token spend** and **precision failures at the table**.
@@ -201,7 +233,7 @@ Humans author structure, identity, and schema. The LLM — including Spec Kit it
 This constitution supersedes conflicting specs, plans, and tasks. A conflict requires written justification or an amendment — not a silent override.
 
 - **Principle precedence:** I (Disk is Truth) and II (The Human Checkpoint) outrank all other principles. When a convenience, a performance gain, or a cleaner abstraction collides with truth-on-disk or the human gate, truth and the gate win.
-- Every spec and plan is tested, by name, against all fifteen principles before implementation begins.
+- Every spec and plan is tested, by name, against all sixteen principles before implementation begins.
 - Amendments require a stated rationale, a version bump, and a check that dependent templates and docs stay in sync.
 - Semantic versioning of this document:
   - **MAJOR** — a principle removed or redefined in a backward-incompatible way.
@@ -210,8 +242,12 @@ This constitution supersedes conflicting specs, plans, and tasks. A conflict req
 
 Runtime development guidance lives in `CLAUDE.md` (this repo) and `~/.claude/CLAUDE.md` (global). Where those and this constitution agree, this is the canonical statement; where they drift, amend one to match the other.
 
-**Version**: 2.2.0 | **Ratified**: 2026-06-27 | **Last Amended**: 2026-12-15
+**Version**: 2.3.0 | **Ratified**: 2026-06-27 | **Last Amended**: 2026-12-17
 
+> **2.3.0** (MINOR) — Added **XVI** (*Consistent UI and Reachable Controls*) in #360.
+> The amendment requires shared styling and browser acceptance for resizing, scrolling, and
+> workflow reachability. The narration wiki's feature requirements remain recorded under #358.
+>
 > **2.2.0** (MINOR) — Added **XV** (*The Architecture Map Moves With the Code*), requiring every feature that adds, renames, or removes a mounted FastAPI router (`server/main.py`), a pipeline subpackage (`pipelines/`), a core package, or a top-level frontend route group to update `docs/core/architecture.md` in the same feature (guarded statically by `tests/test_architecture_doc.py`), and to refresh the `codebase-memory-mcp` ADR when subsystems or invariants change. Scar: **#215**. Recorded assessments in `specs/*/plan.md` and `specs/*/checklists/` are left as-is per the 1.3.0–2.1.0 precedent.
 >
 > **2.1.0** (MINOR) — Added **XIV** (*Every CLI Command Is Discoverable Through `cg`*), requiring every new user-facing CLI command to register in `pyproject.toml` `[project.scripts]` and declare an explicit description and group in `pipelines/cli.py` (covered by `tests/test_cg_cli.py`) in the same feature that adds it, so no command ships invisible to `cg --help` or the Setup UI's Command reference. Recorded assessments in `specs/*/plan.md` and `specs/*/checklists/` are left as-is per the 1.3.0 and 2.0.0 precedent.
