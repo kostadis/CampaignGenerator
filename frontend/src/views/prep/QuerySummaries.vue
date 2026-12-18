@@ -57,8 +57,8 @@ onMounted(() => { loadFromConfig() })
 
       <div class="form-section">
         <div class="field">
-          <label class="field-label">Query <span class="required">*</span></label>
-          <input type="text" class="field-input" v-model="query"
+          <label for="summary-query" class="field-label">Query <span class="required" aria-hidden="true">*</span></label>
+          <input id="summary-query" type="text" class="field-input" v-model="query" required
             placeholder='e.g. "Did the party clear Gnomengarde?"' />
         </div>
       </div>
@@ -102,7 +102,7 @@ onMounted(() => { loadFromConfig() })
 </template>
 
 <style scoped>
-.page { padding: 20px 24px; max-width: 700px; }
+.page { padding: 20px 24px; max-width: 700px; min-height: 0; overflow: auto; }
 .page-header { margin-bottom: 20px; }
 .page-header h2 { font-size: 16px; font-weight: 700; color: var(--text); margin-bottom: 4px; }
 .subtitle { font-size: 12px; color: var(--text-muted); }

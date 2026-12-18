@@ -100,7 +100,7 @@ onMounted(async () => {
           <input v-model="wiringTarget" type="text" required />
         </label>
         <label class="check"><input v-model="overwriteWiring" type="checkbox" /> Replace an existing destination</label>
-        <button type="submit" :disabled="migrationRunning || !sourceCheckout.trim()">
+        <button class="btn-primary" type="submit" :disabled="migrationRunning || !sourceCheckout.trim()">
           {{ migrationRunning ? 'Moving…' : 'Move wiring' }}
         </button>
       </form>
@@ -131,7 +131,7 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.page { padding: 20px 24px; max-width: 900px; }
+.page { padding: 20px 24px; max-width: 900px; min-height: 0; overflow: auto; }
 .page-header { margin-bottom: 16px; }
 .page-header h2 { font-size: 16px; font-weight: 700; color: var(--text); margin-bottom: 4px; }
 .subtitle { font-size: 12px; color: var(--text-muted); line-height: 1.5; }

@@ -55,6 +55,12 @@ button:disabled { opacity: .35; cursor: default; }
 .btn-neutral  { background: var(--bg-surface0); color: var(--text); }
 .btn-sm { font-size: 10px; padding: 3px 8px; }
 
+/* Keyboard focus */
+:where(button, a, select, input, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--mauve);
+  outline-offset: 2px;
+}
+
 /* Scrollbar */
 ::-webkit-scrollbar { width: 6px; }
 ::-webkit-scrollbar-track { background: transparent; }

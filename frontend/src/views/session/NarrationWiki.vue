@@ -189,18 +189,18 @@ onBeforeUnmount(cancel)
 
 <style scoped>
 .narration-wiki-page { height: 100%; min-width: 0; overflow: auto; padding: 18px 22px 36px; }
-.page-header { display: flex; justify-content: space-between; gap: 16px; min-width: 720px; margin-bottom: 14px; }
+.page-header { display: flex; justify-content: space-between; gap: 12px 16px; flex-wrap: wrap; margin-bottom: 14px; }
 .page-header h2 { font-size: 17px; }
 .page-header p { margin-top: 4px; color: var(--text-muted); font-size: 11px; }
-.header-actions, .action-row { display: flex; align-items: flex-start; gap: 8px; min-width: max-content; }
-.wiki-panel { min-width: 700px; margin-bottom: 14px; padding: 12px; border: 1px solid var(--bg-surface1); border-radius: 6px; background: var(--bg-mantle); }
+.header-actions, .action-row { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; }
+.wiki-panel { min-width: 0; margin-bottom: 14px; padding: 12px; border: 1px solid var(--bg-surface1); border-radius: 6px; background: var(--bg-mantle); }
 .wiki-panel h3 { font-size: 12px; margin-bottom: 8px; }
-.selection-grid { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(300px, 2fr) minmax(160px, 1fr); gap: 10px; min-width: 720px; }
+.selection-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr)); gap: 10px; }
 label { color: var(--text-sub); font-size: 10px; }
 input { display: block; width: 100%; margin-top: 4px; padding: 6px 8px; border: 1px solid var(--bg-surface1); border-radius: 4px; background: var(--bg-base); color: var(--text); font: 11px var(--mono); }
 .status-grid, .dependency-grid { display: grid; grid-template-columns: 150px minmax(520px, 1fr); gap: 7px 12px; font-size: 11px; }
 .status-grid code, .dependency-grid code { white-space: nowrap; font-family: var(--mono); color: var(--teal); }
-.error-banner { min-width: 700px; margin-bottom: 12px; padding: 9px 11px; border: 1px solid var(--red); border-radius: 4px; color: var(--red); background: var(--bg-mantle); font-size: 11px; }
+.error-banner { overflow-wrap: anywhere; margin-bottom: 12px; padding: 9px 11px; border: 1px solid var(--red); border-radius: 4px; color: var(--red); background: var(--bg-mantle); font-size: 11px; }
 .output-panel code { display: block; min-width: max-content; margin-bottom: 8px; color: var(--teal); font: 11px var(--mono); }
 .output-panel pre { min-width: max-content; white-space: pre; font: 11px/1.45 var(--mono); color: var(--text-sub); }
 </style>

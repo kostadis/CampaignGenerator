@@ -116,8 +116,76 @@ test('drawer distinguishes sequential, bundled, and provider batch controls', as
   await installSessionNarrationBundleMocks(page)
   await openReadySessionEditor(page)
 
-  await page.getByRole('button', { name: /Config/ }).click()
+  await page.getByRole('button', { name: 'Config ⚙', exact: true }).click()
   await expect(page.getByText('Content bundling and provider Message Batches are separate choices.')).toBeVisible()
   await expect(page.locator('#narrate-batch-token-limit')).toHaveValue('48000')
   await expect(page.getByText('Per-scene output cap for sequential narration.')).toBeVisible()
+})
+
+for (const [width, height] of [[1280, 720], [1024, 600]]) {
+  test(`editor actions and wizard navigation stay reachable at ${width}×${height}`, async ({ page }) => {
+    await installSessionNarrationBundleMocks(page)
+    await page.route('**/api/editor/scene-roster', route => route.fulfill({ json: { scenes: [] } }))
+    await page.route(url => url.pathname === '/api/editor/activity', route => route.fulfill({ json: { entries: [] } }))
+    await page.setViewportSize({ width, height })
+    await openReadySessionEditor(page)
+
+    const wizard = page.getByRole('navigation', { name: 'Workflow steps' })
+    await expect(wizard.getByRole('button', { name: 'Prev' })).toBeInViewport({ ratio: 1 })
+    await expect(wizard.getByRole('button', { name: 'Next' })).toBeInViewport({ ratio: 1 })
+    const steps = wizard.locator('button.step')
+    await expect(steps).toHaveCount(7)
+    await steps.first().focus()
+    for (const step of await steps.all()) {
+      await expect(step).toBeFocused()
+      await expect(step).toBeInViewport({ ratio: 1 })
+      await page.keyboard.press('Tab')
+    }
+    const plan = wizard.getByRole('button', { name: 'Plan & Check' })
+    await plan.focus()
+    await plan.press('Enter')
+    await expect(page).toHaveURL(/stage=plan/)
+    await expect(plan).toHaveAttribute('aria-current', 'step')
+
+    const toolbar = page.locator('.editor-global-header')
+    for (const action of ['Check Consistency', 'Compare Voice', 'Plan & Check', 'Assemble →', 'Config ⚙']) {
+      await expect(toolbar.getByRole('button', { name: action, exact: true })).toBeInViewport({ ratio: 1 })
+    }
+    const sceneActions = page.getByRole('group', { name: 'Scene actions' })
+    await expect(sceneActions.getByRole('checkbox', { name: 'Reviewed' })).toBeInViewport({ ratio: 1 })
+    await expect(sceneActions.getByRole('button', { name: 'Open narration in Typora' })).toBeInViewport({ ratio: 1 })
+    const config = toolbar.getByRole('button', { name: 'Config ⚙' })
+    await config.click()
+    await expect(page.getByRole('heading', { name: 'Config', exact: true })).toBeVisible()
+    await page.getByTitle('Close drawer').click()
+    await toolbar.getByRole('button', { name: 'Assemble →' }).click()
+    await expect(page).toHaveURL(/\/workflow\/editor\/review$/)
+    await expect(page.getByRole('heading', { name: 'Review & Assemble' })).toBeVisible()
+  })
+}
+
+test('bundled confirmation contains keyboard focus and returns it on Escape', async ({ page }) => {
+  const mocks = await installSessionNarrationBundleMocks(page)
+  await openReadySessionEditor(page)
+  const trigger = page.getByRole('button', { name: /Narrate all in one call/ })
+  await trigger.focus()
+  await trigger.press('Enter')
+
+  const dialog = page.getByRole('dialog', { name: 'Narrate all in one call' })
+  const dismiss = dialog.getByRole('button', { name: 'Cancel bundled narration' })
+  await expect(dismiss).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(dialog.getByRole('list', { name: 'Bundled narration scene scope' })).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(dialog.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(dialog.getByRole('button', { name: 'Narrate 3 in one call' })).toBeFocused()
+  await page.keyboard.press('Tab')
+  // The browser may briefly focus its own chrome at a native dialog's tab boundary.
+  const behindDialog = await page.evaluate(() => document.querySelector('#app')!.contains(document.activeElement))
+  expect(behindDialog).toBe(false)
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+  await expect(trigger).toBeFocused()
+  expect(mocks.bundleRequests).toEqual([])
 })

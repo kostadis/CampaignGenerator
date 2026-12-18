@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import type { Scene } from './SceneList.vue'
 
 const props = defineProps<{
@@ -21,107 +21,116 @@ const replacementCount = computed(() =>
   orderedScenes.value.filter(scene => scene.has_output).length,
 )
 
+const dialog = ref<HTMLDialogElement | null>(null)
+
+watch(() => props.open, async open => {
+  if (!open) {
+    dialog.value?.close()
+    return
+  }
+  await nextTick()
+  if (props.open) dialog.value?.showModal()
+}, { immediate: true })
+
+function cancel() {
+  if (!props.busy) emit('cancel')
+}
+
 function onBackdrop(event: MouseEvent) {
-  if (event.target === event.currentTarget && !props.busy) emit('cancel')
+  const element = dialog.value
+  if (!element || event.target !== element) return
+  const bounds = element.getBoundingClientRect()
+  if (event.clientX < bounds.left || event.clientX > bounds.right
+    || event.clientY < bounds.top || event.clientY > bounds.bottom) cancel()
 }
 </script>
 
 <template>
   <Teleport to="body">
-    <div
+    <dialog
       v-if="open"
-      class="bundle-backdrop"
+      ref="dialog"
+      class="bundle-dialog"
       data-testid="narration-bundle-dialog"
+      aria-labelledby="narration-bundle-title"
+      @cancel.prevent="cancel"
       @click="onBackdrop"
     >
-      <section
-        class="bundle-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="narration-bundle-title"
-      >
-        <header class="bundle-header">
-          <div>
-            <h2 id="narration-bundle-title">Narrate all in one call</h2>
-            <p>
-              {{ orderedScenes.length }} scene{{ orderedScenes.length === 1 ? '' : 's' }}
-              in plan order · {{ batchTokens.toLocaleString() }} token total ceiling
-            </p>
-          </div>
-          <button
-            class="icon-button"
-            type="button"
-            aria-label="Cancel bundled narration"
-            :disabled="busy"
-            @click="emit('cancel')"
-          >×</button>
-        </header>
-
-        <div class="bundle-notice">
-          This sends the displayed scenes in one narration exchange. Files marked
-          <strong>will replace</strong> already exist and will be overwritten.
-          Every result remains a separate draft for review before assembly.
+      <header class="bundle-header">
+        <div>
+          <h2 id="narration-bundle-title">Narrate all in one call</h2>
+          <p>
+            {{ orderedScenes.length }} scene{{ orderedScenes.length === 1 ? '' : 's' }}
+            in plan order · {{ batchTokens.toLocaleString() }} token total ceiling
+          </p>
         </div>
+        <button
+          class="icon-button"
+          type="button"
+          aria-label="Cancel bundled narration"
+          autofocus
+          :disabled="busy"
+          @click="emit('cancel')"
+        >×</button>
+      </header>
 
-        <ol class="bundle-scenes" aria-label="Bundled narration scene scope">
-          <li v-for="scene in orderedScenes" :key="scene.index">
-            <span class="scene-index">{{ String(scene.index).padStart(2, '0') }}</span>
-            <span class="scene-identity">
-              <strong>{{ scene.scene || `Scene ${scene.index}` }}</strong>
-              <span>{{ scene.narrator || 'Narrator not assigned' }}</span>
-            </span>
-            <span class="output-state" :class="{ replace: scene.has_output }">
-              {{ scene.has_output ? 'will replace' : 'new' }}
-            </span>
-          </li>
-        </ol>
+      <div class="bundle-notice">
+        This sends the displayed scenes in one narration exchange. Files marked
+        <strong>will replace</strong> already exist and will be overwritten.
+        Every result remains a separate draft for review before assembly.
+      </div>
 
-        <p v-if="replacementCount" class="replacement-summary">
-          {{ replacementCount }} existing narration
-          {{ replacementCount === 1 ? 'file' : 'files' }} will be replaced.
-        </p>
-        <p v-if="orderedScenes.length === 0" class="empty-scope" role="alert">
-          No plan scenes are available. Create and review the plan before narrating.
-        </p>
+      <ol class="bundle-scenes" aria-label="Bundled narration scene scope" tabindex="0">
+        <li v-for="scene in orderedScenes" :key="scene.index">
+          <span class="scene-index">{{ String(scene.index).padStart(2, '0') }}</span>
+          <span class="scene-identity">
+            <strong>{{ scene.scene || `Scene ${scene.index}` }}</strong>
+            <span>{{ scene.narrator || 'Narrator not assigned' }}</span>
+          </span>
+          <span class="output-state" :class="{ replace: scene.has_output }">
+            {{ scene.has_output ? 'will replace' : 'new' }}
+          </span>
+        </li>
+      </ol>
 
-        <footer class="bundle-actions">
-          <button class="btn-neutral" type="button" :disabled="busy" @click="emit('cancel')">
-            Cancel
-          </button>
-          <button
-            class="btn-success"
-            type="button"
-            :disabled="busy || orderedScenes.length === 0"
-            @click="emit('run')"
-          >{{ busy ? 'Narrating…' : `Narrate ${orderedScenes.length} in one call` }}</button>
-        </footer>
-      </section>
-    </div>
+      <p v-if="replacementCount" class="replacement-summary">
+        {{ replacementCount }} existing narration
+        {{ replacementCount === 1 ? 'file' : 'files' }} will be replaced.
+      </p>
+      <p v-if="orderedScenes.length === 0" class="empty-scope" role="alert">
+        No plan scenes are available. Create and review the plan before narrating.
+      </p>
+
+      <footer class="bundle-actions">
+        <button class="btn-neutral" type="button" :disabled="busy" @click="emit('cancel')">
+          Cancel
+        </button>
+        <button
+          class="btn-success"
+          type="button"
+          :disabled="busy || orderedScenes.length === 0"
+          @click="emit('run')"
+        >{{ busy ? 'Narrating…' : `Narrate ${orderedScenes.length} in one call` }}</button>
+      </footer>
+    </dialog>
   </Teleport>
 </template>
 
 <style scoped>
-.bundle-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 1000;
-  display: grid;
-  place-items: center;
-  padding: 24px;
-  background: rgb(10 10 18 / 78%);
-}
-
+.bundle-dialog::backdrop { background: rgb(10 10 18 / 78%); }
 .bundle-dialog {
-  width: min(660px, 100%);
-  max-height: min(720px, calc(100vh - 48px));
-  display: flex;
-  flex-direction: column;
+  width: min(660px, calc(100% - 48px));
+  max-height: min(720px, calc(100dvh - 48px));
+  margin: auto;
+  overflow: auto;
   background: var(--bg-mantle);
   color: var(--text);
   border: 1px solid var(--bg-surface1);
   border-radius: 8px;
   box-shadow: 0 18px 60px rgb(0 0 0 / 55%);
 }
+
+.bundle-dialog[open] { display: flex; flex-direction: column; }
 
 .bundle-header {
   display: flex;
@@ -155,7 +164,7 @@ function onBackdrop(event: MouseEvent) {
 .bundle-notice strong { color: var(--peach); }
 
 .bundle-scenes {
-  min-height: 0;
+  min-height: min(5rem, 20vh);
   overflow-y: auto;
   list-style: none;
   margin: 6px 20px;
@@ -174,7 +183,7 @@ function onBackdrop(event: MouseEvent) {
 .bundle-scenes li:last-child { border-bottom: 0; }
 .scene-index { font: 700 11px var(--mono); color: var(--mauve); }
 .scene-identity { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.scene-identity strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.scene-identity strong { overflow-wrap: anywhere; font-size: 12px; }
 .scene-identity span { font-size: 11px; color: var(--text-muted); }
 .output-state {
   padding: 2px 7px;
@@ -193,6 +202,7 @@ function onBackdrop(event: MouseEvent) {
 .bundle-actions {
   display: flex;
   justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 14px 20px 18px;
   border-top: 1px solid var(--bg-surface0);

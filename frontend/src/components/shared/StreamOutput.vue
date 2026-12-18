@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch, nextTick, computed } from 'vue'
+import { ref, watch, nextTick, computed, onMounted } from 'vue'
 
 const props = defineProps<{
   text: string
@@ -21,12 +21,18 @@ const agyRunIdentity = computed(() =>
   props.text.split(/\r?\n/).find(line => line.startsWith('Antigravity run:')) || '',
 )
 
+function scrollToEnd() {
+  if (el.value) el.value.scrollTop = el.value.scrollHeight
+}
+
+onMounted(scrollToEnd)
 watch(() => props.text, async () => {
+  const output = el.value
+  if (!output || output.scrollHeight - output.clientHeight - output.scrollTop > 2) return
   await nextTick()
-  if (el.value) {
-    el.value.scrollTop = el.value.scrollHeight
-  }
+  scrollToEnd()
 })
+
 </script>
 
 <template>
@@ -34,7 +40,7 @@ watch(() => props.text, async () => {
     <div v-if="codexRunIdentity" class="run-identity">{{ codexRunIdentity }}</div>
     <div v-if="claudeCodeRunIdentity" class="run-identity">{{ claudeCodeRunIdentity }}</div>
     <div v-if="agyRunIdentity" class="run-identity">{{ agyRunIdentity }}</div>
-    <pre ref="el" class="stream-output" :style="{ color: color || 'var(--green)' }">{{ text }}</pre>
+    <pre ref="el" tabindex="0" aria-label="Run output" class="stream-output" :style="{ color: color || 'var(--green)' }">{{ text }}</pre>
   </div>
 </template>
 
@@ -57,7 +63,7 @@ watch(() => props.text, async () => {
   line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-word;
-  background: #141420;
+  background: var(--bg-crust);
   margin: 0;
 }
 </style>

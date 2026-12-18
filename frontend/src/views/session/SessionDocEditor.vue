@@ -1232,6 +1232,7 @@ onMounted(async () => {
       <div class="profile-picker" :title="activeProfileName ? `Active profile: ${activeProfileName}` : 'No profile selected'">
         <select
           class="profile-select"
+          aria-label="Session profile"
           :value="activeProfileName ?? ''"
           @change="selectProfile(($event.target as HTMLSelectElement).value)"
         >
@@ -1381,6 +1382,8 @@ onMounted(async () => {
         class="btn-neutral btn-sm config-btn"
         @click="drawerOpen = !drawerOpen"
         :class="{ active: drawerOpen }"
+        :aria-expanded="drawerOpen"
+        aria-controls="session-config-drawer"
         title="Open config drawer"
       >Config ⚙</button>
     </header>
@@ -1550,7 +1553,8 @@ onMounted(async () => {
   padding: 8px 16px;
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px 12px;
+  flex-wrap: wrap;
   flex-shrink: 0;
 }
 .editor-global-header h1 {
@@ -1563,14 +1567,20 @@ onMounted(async () => {
   font-size: 11px;
   color: var(--blue);
   margin-left: auto;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
+.status-msg:empty { display: none; }
 
 .profile-picker {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  flex-wrap: wrap;
+  max-width: 100%;
 }
 .profile-select {
+  max-width: 100%;
   background: var(--bg-base);
   color: var(--text-sub);
   border: 1px solid var(--bg-surface1);
@@ -1599,6 +1609,7 @@ onMounted(async () => {
   display: inline-flex;
   align-items: center;
   gap: 2px;
+  flex-wrap: wrap;
   padding: 2px 8px;
   border-left: 1px solid var(--bg-surface0);
   border-right: 1px solid var(--bg-surface0);
@@ -1639,6 +1650,8 @@ onMounted(async () => {
   align-items: center;
   gap: 4px;
   padding: 2px 8px;
+  flex-wrap: wrap;
+  max-width: 100%;
   border-left: 1px solid var(--bg-surface0);
 }
 .stage-group:first-of-type {
@@ -1668,6 +1681,13 @@ onMounted(async () => {
 .config-btn.active {
   background: var(--bg-surface0);
   color: var(--mauve);
+}
+
+@media (max-width: 760px), (max-height: 500px) {
+  .editor-global-header {
+    max-height: 40vh;
+    overflow: auto;
+  }
 }
 
 .columns {
