@@ -106,7 +106,7 @@ const genreState = computed<'unset' | 'missing' | 'ok'>(() => {
 </script>
 
 <template>
-  <aside class="knob-drawer" :class="{ open }">
+  <aside id="session-config-drawer" class="knob-drawer" :class="{ open }" :inert="!open">
     <header class="drawer-header">
       <h2>Config</h2>
       <span class="ready-pill" :class="{ ok: ready }">
@@ -527,7 +527,7 @@ const genreState = computed<'unset' | 'missing' | 'ok'>(() => {
   top: 0;
   right: 0;
   bottom: 0;
-  width: 360px;
+  width: min(360px, 100%);
   background: var(--bg-mantle);
   border-left: 1px solid var(--bg-surface0);
   transform: translateX(100%);

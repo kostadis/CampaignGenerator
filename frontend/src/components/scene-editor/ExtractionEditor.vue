@@ -304,7 +304,7 @@ async function toggleDiff() {
     </div>
 
     <!-- Toolbar -->
-    <div class="toolbar">
+    <div class="toolbar" role="group" aria-label="Scene actions">
       <button class="btn-primary" :disabled="!hasExtraction" @click="save">Save</button>
       <button class="btn-neutral" :disabled="!hasExtraction" @click="openTypora">Edit in Typora</button>
       <button class="btn-neutral" :disabled="!hasExtraction" @click="emit('reload')">Reload</button>
@@ -501,6 +501,7 @@ async function toggleDiff() {
   padding: 7px 12px;
   display: flex;
   gap: 6px;
+  flex-wrap: wrap;
   align-items: center;
   flex-shrink: 0;
 }
@@ -521,7 +522,7 @@ async function toggleDiff() {
   user-select: none;
 }
 .prose-toggle input { cursor: pointer; }
-.prose-toggle.reviewed-toggle.on { color: #a6d189; font-weight: 600; }
+.prose-toggle.reviewed-toggle.on { color: var(--green); font-weight: 600; }
 
 .review-banner {
   display: flex;

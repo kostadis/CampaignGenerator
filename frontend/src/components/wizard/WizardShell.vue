@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 
 export interface WizardStep {
@@ -29,6 +29,30 @@ const currentIndex = computed(() => {
   return i
 })
 
+const stepStrip = ref<HTMLElement | null>(null)
+
+function revealCurrentStep() {
+  const strip = stepStrip.value
+  const active = strip?.querySelector('[aria-current="step"]')
+  if (!strip || !active || strip.scrollWidth <= strip.clientWidth) return
+  const track = strip.getBoundingClientRect()
+  const step = active.getBoundingClientRect()
+  const focusInset = 4
+  if (step.left < track.left + focusInset) {
+    strip.scrollLeft += step.left - track.left - focusInset
+  } else if (step.right > track.right - focusInset) {
+    strip.scrollLeft += step.right - track.right + focusInset
+  }
+}
+
+watch(currentIndex, revealCurrentStep, { flush: 'post' })
+watch(stepStrip, (strip, _, onCleanup) => {
+  if (!strip) return
+  const observer = new ResizeObserver(revealCurrentStep)
+  observer.observe(strip)
+  onCleanup(() => observer.disconnect())
+}, { flush: 'post' })
+
 const canPrev = computed(() => currentIndex.value > 0)
 const canNext = computed(() => currentIndex.value < props.steps.length - 1)
 
@@ -54,30 +78,27 @@ function next() {
 <template>
   <div class="wizard-shell">
     <!-- Step indicators -->
-    <div class="wizard-header">
-      <div class="steps">
-        <template v-for="(step, i) in steps" :key="`${step.path}|${step.queryStage || ''}`">
-          <div
-            class="step"
-            :class="{
-              active: i === currentIndex,
-              completed: i < currentIndex,
-              clickable: true,
-            }"
-            @click="navigate(step)"
-          >
-            <div class="step-number">{{ step.number }}</div>
-            <div class="step-label">{{ step.label }}</div>
-          </div>
-          <div v-if="i < steps.length - 1" class="step-connector" :class="{ filled: i < currentIndex }" />
-        </template>
+    <nav class="wizard-header" aria-label="Workflow steps">
+      <div ref="stepStrip" class="steps">
+        <button
+          v-for="(step, i) in steps"
+          :key="`${step.path}|${step.queryStage || ''}`"
+          type="button"
+          class="step"
+          :class="{ active: i === currentIndex, completed: i < currentIndex }"
+          :aria-current="i === currentIndex ? 'step' : undefined"
+          @click="navigate(step)"
+        >
+          <span class="step-number" aria-hidden="true">{{ step.number }}</span>
+          <span class="step-label">{{ step.label }}</span>
+        </button>
       </div>
 
       <div class="wizard-nav">
         <button class="btn-neutral btn-sm" :disabled="!canPrev" @click="prev">&larr; Prev</button>
         <button class="btn-neutral btn-sm" :disabled="!canNext" @click="next">Next &rarr;</button>
       </div>
-    </div>
+    </nav>
 
     <!-- Content -->
     <div class="wizard-content">
@@ -100,15 +121,17 @@ function next() {
   padding: 10px 20px;
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: 8px 16px;
+  flex-wrap: wrap;
   flex-shrink: 0;
 }
 
 .steps {
   display: flex;
   align-items: center;
-  gap: 0;
-  flex: 1;
+  flex: 1 1 280px;
+  min-width: 0;
+  flex-wrap: wrap;
 }
 
 .step {
@@ -118,9 +141,10 @@ function next() {
   cursor: pointer;
   padding: 4px 8px;
   border-radius: 4px;
+  background: transparent;
   transition: background .1s;
 }
-.step:hover { background: #252535; }
+.step:hover { background: var(--bg-surface0); }
 
 .step-number {
   width: 22px;
@@ -132,7 +156,7 @@ function next() {
   font-size: 11px;
   font-weight: 700;
   background: var(--bg-surface0);
-  color: var(--text-muted);
+  color: var(--text-sub);
   flex-shrink: 0;
 }
 
@@ -148,19 +172,11 @@ function next() {
 .step-label {
   font-size: 11px;
   font-weight: 600;
-  color: var(--text-muted);
+  color: var(--text-sub);
   white-space: nowrap;
 }
 .step.active .step-label { color: var(--text); }
 .step.completed .step-label { color: var(--text-sub); }
-
-.step-connector {
-  width: 24px;
-  height: 2px;
-  background: var(--bg-surface0);
-  flex-shrink: 0;
-}
-.step-connector.filled { background: var(--green); }
 
 .wizard-nav {
   display: flex;
@@ -168,8 +184,18 @@ function next() {
   flex-shrink: 0;
 }
 
+@media (max-width: 760px), (max-height: 500px) {
+  .steps {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding: 3px;
+  }
+  .step { flex-shrink: 0; }
+}
+
 .wizard-content {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
 }
 </style>
