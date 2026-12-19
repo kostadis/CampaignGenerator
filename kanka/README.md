@@ -2,6 +2,8 @@
 
 Reusable scripts for mirroring published campaign summaries, NPC dossiers, calendars, and portraits into **one interconnected Kanka world** (shared recurring cast, nested campaign books, cross-campaign `@mentions`, and Harptos calendars).
 
+> For the full operator manual (world config schema, portrait canon rules, Kanka Free-tier 150 MB storage compaction, and troubleshooting), see [`docs/cli/kanka_publishing_howto.md`](../docs/cli/kanka_publishing_howto.md).
+
 ## Repository Split
 
 - **Code & tooling** live here in `CampaignGenerator/kanka/`:

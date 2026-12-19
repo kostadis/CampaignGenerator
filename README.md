@@ -240,6 +240,18 @@ kanka_push --campaign 1 --input docs/world_state.md --apply
 }
 ```
 
+### Kanka multi-campaign publisher & NPC portraits
+
+For publishing finished campaigns from `campaigns-public` (with private portraits, prompts, world config, and Harptos calendars from `campaigns`) into one unified hosted [Kanka](https://app.kanka.io) world, three standalone `uv run --script` tools live in [`kanka/`](kanka/README.md):
+
+| Script | Purpose |
+|---|---|
+| `kanka/sync-to-kanka.py` | Mirror campaign tags, nested chapter Journals, unified cross-campaign Characters + `@mentions`, and Campaign Hub Notes |
+| `kanka/sync-calendar-to-kanka.py` | Sync Harptos `player_calendar.json` / `dated_events.json` feeds into Kanka Calendar Events + Reminders |
+| `kanka/npc_wave_helper.py` | Batch NPC visual research (`inspect`), `512Ã—512` portrait optimization + verbatim prompt logging + upload (`upload`), and Kanka gallery compaction (`compact`) |
+
+See [`docs/cli/kanka_publishing_howto.md`](docs/cli/kanka_publishing_howto.md) for the three-repo layout, world config schema, storage limits, and full operator walkthrough.
+
 ### MCP server setup
 
 Five MCP servers can be wired into campaign workspaces, so Claude can reach campaign data, 5etools, the entity registry, Kanka and provenance search directly. A single script installs them: **`configure_mcp`** (`pipelines/workspace/configure_mcp.py`). It writes each campaign's `.mcp.json`, or merges into the one already there.
@@ -321,6 +333,7 @@ The human checkpoint between retrieval and rendering is enforced by a CI test â€
 | [`docs/cli/cli_tools.md`](docs/cli/cli_tools.md) | Per-script flags and typical new-campaign workflow |
 | [`docs/web/web_ui.md`](docs/web/web_ui.md) | Web UI: pages, Session Doc Editor, Quote Ledger, Connection Graph |
 | [`docs/rlm/rlm_pipeline.md`](docs/rlm/rlm_pipeline.md) | RLM three-state retrieval, ingest flow, MCP tools |
+| [`docs/cli/kanka_publishing_howto.md`](docs/cli/kanka_publishing_howto.md) | Hosted Kanka multi-campaign publishing, Harptos calendars, and NPC portrait wave workflow |
 | [`docs/README.md`](docs/README.md) | Full doc index |
 
 ---

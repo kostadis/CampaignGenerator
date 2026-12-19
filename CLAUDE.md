@@ -60,6 +60,11 @@ pipelines/content_ingest/fivetools_ingest.py # 5etools JSON → MemPalace drawer
 pipelines/rlm/resolve_refs.py     # Resolve refs.yaml + refs.local.yaml → concrete JSON paths
 pipelines/rlm/launch_5etools_mcp.py # Per-campaign 5etools MCP server launcher (reads refs.yaml)
 
+# ── Kanka multi-campaign publisher & portraits ──
+kanka/sync-to-kanka.py           # Mirror campaigns-public + campaigns portraits into unified Kanka world
+kanka/sync-calendar-to-kanka.py  # Sync Harptos player_calendar.json / dated_events.json to Kanka Calendar
+kanka/npc_wave_helper.py         # Batch NPC visual cue inspect, 512x512 portrait optimize/prompt-log/upload, gallery compact
+
 # ── Config & docs ──
 config/
   config.yaml               # Default paths to documents and agent prompts
@@ -91,6 +96,7 @@ tests/test_prep.py          # Tests for campaignlib, prep, and session_doc logic
 | `docs/cli/provenance_howto.md` | **Start here for `provenance`.** Task-oriented: trust a hit or don't, scope to canon, chapter horizons, resolve a name, cross-campaign, what to do when results look wrong |
 | `docs/cli/library_search_howto.md` | **Start here for the DMsGuild library.** `library build` / `refresh` / `search` / `status` / `verify-citation`, the `library:` + `env:` keys in `hypostasis.yaml`, every exit code (3 not configured, 4 not built, 5 embedder mismatch, 6 refused live palace), the agent workflow (search, read, verify quote, cite `title (book id) — section`), and passages in `rpg_search` / dossier proposals. No UI; hypostasis decides when to build |
 | `docs/cli/provenance_search.md` | The reference behind it — the two hand-authored files (`~/src/campaigns/provenance.yaml`, per-campaign `docs/corrections.yaml`): trust tiers, corrections matching, all ten `check` findings |
+| `docs/cli/kanka_publishing_howto.md` | **Start here for publishing campaigns & portraits to hosted Kanka.** Three-repo split (`CampaignGenerator/kanka` code, `campaigns` world config/portraits/prompts/calendars, `campaigns-public` public text), `sync-to-kanka.py`, `sync-calendar-to-kanka.py`, `npc_wave_helper.py`, Free-tier 150 MB storage compaction, and error decoding |
 | `docs/web/web_ui.md` | FastAPI/Vue UI: pages, Session Doc Editor, Quote Ledger, Connection Graph, `ui_config.yaml`, dev workflow |
 | `docs/rlm/dossier_aliases.md` | Dossier merge rules and cross-pipeline alias propagation |
 | `docs/rlm/rlm_pipeline.md` | Three-state retrieval, ingest flow, MCP tools, palace/rpglib path resolution |
