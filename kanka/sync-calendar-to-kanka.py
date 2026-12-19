@@ -234,19 +234,27 @@ def ensure_kanka_calendar(
             if (c.name or "").strip().lower() == target_name.lower():
                 return int(c.id)
     units = spec["units"]
+    date_str = ""
+    raw_today = (cal_data.get("today_day") or "").strip()
+    if raw_today:
+        try:
+            ty, tm, td = parse_calendar_date(system, raw_today)
+            date_str = f"{ty}-{tm}-{td}"
+        except ValueError:
+            date_str = ""
     payload = {
         "name": target_name,
         "type": "World Calendar",
         "suffix": spec["suffix"],
-        "date": cal_data.get("today_day") or "",
+        "date": date_str or None,
         "month_name": [name for name, _, _ in units],
         "month_length": [length for _, length, _ in units],
         "month_type": ["intercalary" if is_fest else "standard" for _, _, is_fest in units],
         "weekday": spec["weekdays"],
         "has_leap_year": system == "harptos",
-        "leap_year_amount": 4 if system == "harptos" else None,
+        "leap_year_amount": 1 if system == "harptos" else None,
         "leap_year_month": 10 if system == "harptos" else None,
-        "leap_year_offset": 0 if system == "harptos" else None,
+        "leap_year_offset": 4 if system == "harptos" else None,
         "leap_year_start": 4 if system == "harptos" else None,
         "is_private": False,
     }
