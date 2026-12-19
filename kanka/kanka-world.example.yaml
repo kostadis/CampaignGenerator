@@ -1,0 +1,28 @@
+# Example world-level Kanka configuration.
+# Live campaign data lives in the private `campaigns` repo at:
+#   campaigns/kanka/kanka-world.yaml
+
+world_name: "Interconnected Campaigns"
+
+campaigns:
+  todq:
+    title: "Tyranny of Dragons"
+    order: 1
+    color: "red"
+    status: "completed"
+    hub_description: "Public summaries and cast for Tyranny of Dragons."
+    player_npc_slugs: []
+    players: []
+  stormgiants:
+    title: "Storm Giants"
+    order: 2
+    color: "blue"
+    status: "active"
+    hub_description: "Public summaries and cast for Storm Giants."
+    player_npc_slugs: []
+    players: []
+
+# Disambiguate different characters who share a name across campaigns:
+# disambiguate:
+#   "campaign_a/slug": "Character Name (Campaign A)"
+disambiguate: {}
