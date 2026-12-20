@@ -147,9 +147,7 @@ class PartyConfigService:
             raise HTTPException(
                 status_code=409, detail=f"duplicate character names: {', '.join(dupes)}"
             )
-        try:
-            config = PartyConfig(characters=characters)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        config = self._load()
+        config.characters = characters
         self._save(config)
         return [self._with_missing(pc) for pc in config.characters]

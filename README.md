@@ -306,7 +306,7 @@ By default the script **merges** into any existing `.mcp.json`, so servers you a
 | Script | What it does |
 |---|---|
 | `new_workspace.py` (`pipelines/workspace/`) | Create a new campaign workspace with a `config.yaml` |
-| `dnd_sheet.py` (`pipelines/content_ingest/`) | D&D Beyond character sheet PDF → markdown (vision API) |
+| `dnd_sheet.py` (`pipelines/content_ingest/`) | D&D Beyond character sheet PDF → Markdown. Roster mode uses the original export filename and the roster’s character ID. |
 | `make_tracking.py` (`pipelines/grounding/`) | Extract trackable events from an adventure module |
 | `transform.py` (`pipelines/session_prep/`) | Convert NotebookLLM dossiers to `prep` input |
 

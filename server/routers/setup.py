@@ -55,23 +55,11 @@ async def run_dnd_sheet(
     output_dir: str = "",
     model: str | None = None,
 ):
-    # Same defect class as the twelve request-body defaults Phase 5a fixed,
-    # just wearing a constant instead of a bareword literal — so a
-    # "claude-sonnet-4-6" grep never surfaced it. Defaulting to
-    # DEFAULT_MODEL here meant an omitted `model` silently took the module
-    # constant rather than the operator's persisted runtime.default_model.
+    selected_pdfs = [pdf.strip() for pdf in pdfs if pdf.strip()]
+    if not selected_pdfs:
+        raise HTTPException(status_code=400, detail="Select at least one PDF.")
     selection = resolve_selection(request, request_model=model)
     cmd = [console_script("dnd_sheet")]
-
-    for pdf in pdfs:
-        if pdf.strip():
-            cmd.append(pdf.strip())
-
-    # Feature 008: the roster names the sheet and archives the one it
-    # displaces. Feature 009: who plays the character comes from the player
-    # entity, so that is a second flag rather than a second field in the
-    # roster. The router only forwards them — attribution, naming, level
-    # reading and archival all live in the CLI (Constitution VI).
     _cmd_opt(cmd, "--party-config", party_config.strip())
     # Derived, not taken from the browser: players.yaml has ONE declared
     # location. Omitted when it is not there — the CLI then empties the
@@ -81,17 +69,11 @@ async def run_dnd_sheet(
     if players_config.is_file():
         cmd += ["--players-config", str(players_config)]
 
-    # --output for single PDF, --output-dir for multiple. Both are forwarded
-    # ONLY when the operator actually set one: an explicit output location
-    # suppresses roster naming and archival (FR-017), so synthesising a default
-    # here would make roster mode unreachable from the browser. The CLI's own
-    # --output-dir default (doc/) covers the legacy case.
-    if len(pdfs) == 1 and output.strip():
-        cmd += ["--output", output.strip()]
-    elif output_dir.strip():
-        cmd += ["--output-dir", output_dir.strip()]
-
+    # The CLI validates output combinations and owns both conversion modes.
+    _cmd_opt(cmd, "--output", output.strip())
+    _cmd_opt(cmd, "--output-dir", output_dir.strip())
     cmd += selection_cli_args(selection)
+    cmd += ["--", *selected_pdfs]
 
     return _sse_response(stream_subprocess(cmd, cwd=str(Path.cwd())))
 

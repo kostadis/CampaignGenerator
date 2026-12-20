@@ -4,25 +4,14 @@
 Extracts text via PyMuPDF (no vision required) and sends it to Claude as a
 plain-text prompt. Works with the claude-code (subscription) backend.
 
-With ``--party-config`` the campaign's roster decides where the sheet goes and
-who plays the character (feature 008): the ``# `` title of the converted sheet
-is matched to a roster entry, the file is written to
-``<roster sheet dir>/<char-name>.md``, whatever sheet was already there is
-archived under ``old/level/<N>/`` keyed by *its* level, and the roster's
-``player`` replaces the exported one — a D&D Beyond download stamps the
-downloader's name into every sheet it produces.
-
-Attribution is exact (case-insensitive, trimmed) with **no fuzzy fallback**;
-every disagreement is a refusal that names the fix and touches nothing.
-The API call completes before the first filesystem mutation. Roster writes stage
-the replacement beside the live sheet and preserve the live path until installation.
-See ``contracts/cli-dnd-sheet.md`` in ``specs/008-sheet-naming-archival/`` for the
-refusal messages.
+With ``--party-config``, the ID in the original D&D Beyond export filename
+selects a uniquely mapped roster character before conversion. Roster imports
+archive the existing sheet by level and replace its name and player with
+campaign values. A custom output path selects standalone conversion.
 
 Usage:
-  dnd_sheet Soma.pdf --party-config config/party.yaml   # roster mode
-  dnd_sheet Soma.pdf --output soma.md                   # legacy: explicit path
-  dnd_sheet Soma.pdf                                    # legacy: writes to doc/
+  dnd_sheet account_4271883.pdf --party-config config/party.yaml
+  dnd_sheet Soma.pdf --output soma.md
   dnd_sheet *.pdf --output-dir ~/campaigns/Phandalin/characters/
 """
 
@@ -31,17 +20,20 @@ import os
 import shutil
 import stat
 import sys
-from tempfile import TemporaryDirectory
+from collections import defaultdict
+from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Callable
 
 from campaignlib import add_backend_args, call_api, client_from_args, run_single_batch, DEFAULT_MODEL
 from campaignlib.api.client import resolve_cli_model
 from campaignlib.party_config import (
     PartyCharacter,
     load_party_config,
-    load_party_config_arg,
 )
 from campaignlib.players_config import (
+    PlayersConfig,
     load_players_config_arg,
     player_name_for,
 )
@@ -49,16 +41,16 @@ from campaignlib.sheet_identity import read_player, sheet_name
 from campaignlib.sheet_naming import (
     ArchivePlan,
     ArchiveSlotOccupied,
-    AttributionError,
+    ExportDestination,
     DisplacedLevelUnreadable,
     RosterDirectoryMissing,
     RosterFilenameMismatch,
     SheetNamingError,
     apply_roster_name,
     apply_roster_player,
-    attribute,
-    check_destination,
+    export_id,
     plan_archive,
+    resolve_export,
 )
 
 #: FR-017 — an explicit output location wins, and the run has to say that the
@@ -71,7 +63,7 @@ SKIPPED_FOR_EXPLICIT_OUTPUT = (
 #: FR-018 — legacy behaviour is still legacy behaviour, but it no longer looks
 #: like roster mode silently doing nothing.
 NO_ROSTER_NOTICE = (
-    "Note: no usable party roster, so roster naming and archival were not applied "
+    "Note: no party roster was requested, so roster naming and archival were not applied "
     "— each sheet is named from its source PDF, as before. Pass --party-config "
     "config/party.yaml to name sheets from the roster."
 )
@@ -185,13 +177,10 @@ def extract_text(pdf_path: Path) -> str:
     # habit #424 is about.
     try:
         import fitz  # pymupdf
-    except ImportError:
-        print("Error: PyMuPDF not installed. Run: pip install pymupdf",
-              file=sys.stderr)
-        sys.exit(1)
-    doc = fitz.open(str(pdf_path))
-    pages = [page.get_text() for page in doc]
-    doc.close()
+    except ImportError as exc:
+        raise RuntimeError("PyMuPDF not installed. Run: pip install pymupdf") from exc
+    with fitz.open(str(pdf_path)) as doc:
+        pages = [page.get_text() for page in doc]
     return "\n\n".join(pages)
 
 
@@ -210,49 +199,14 @@ def pdf_to_markdown(client, pdf_path: Path, model: str, batch: bool = False) -> 
             return run_single_batch(client, system=SYSTEM_PROMPT, user=user_prompt,
                                     model=model, max_tokens=8096)
         except RuntimeError as e:
-            print(f"Error: batch item failed: {e}", file=sys.stderr)
-            sys.exit(1)
+            raise RuntimeError(f"Error: batch item failed: {e}") from e
     return call_api(client, SYSTEM_PROMPT, user_prompt, model)
 
 
-def refusal(pdf_name: str, error: SheetNamingError, party_config_arg: str) -> str:
-    """The stderr block for one refused PDF (contracts/cli-dnd-sheet.md).
-
-    Every one names the file, shows the values that disagree, says which file
-    to fix, and ends by stating that nothing was touched — because nothing was:
-    the API call runs before the first filesystem mutation (D7), so every
-    refusal below costs tokens and changes no bytes.
-    """
+def refusal(pdf_name: str, error: Exception | str) -> str:
+    """Format an actionable refusal for one PDF."""
     head = f"REFUSED {pdf_name}: "
     tail = "  Nothing was written or moved."
-
-    if isinstance(error, AttributionError):
-        if error.matches > 1:
-            return (
-                f'{head}"{error.extracted_name}" matches {error.matches} roster '
-                f"entries. Check for a sheet_name alias or name collision.\n{tail}"
-            )
-        if not error.extracted_name:
-            return (
-                f"{head}the converted sheet has no '# ' title, so there is no "
-                f"name to attribute.\n"
-                f"  Roster has:      {', '.join(error.roster_names) or '(empty)'}\n"
-                f"{tail}"
-            )
-        return (
-            f"{head}the name on this sheet is not in the roster.\n"
-            f'  Sheet says:      "{error.extracted_name}"\n'
-            f"  Roster has:      {', '.join(error.roster_names) or '(empty)'}\n"
-            f"  The roster and the sheet disagree, and there is no fuzzy matching\n"
-            f"  here on purpose. Three ways out, in order of preference:\n"
-            f"    1. Fix the name at source in D&D Beyond and re-download.\n"
-            f"    2. Rename the character in {party_config_arg} to match the sheet.\n"
-            f"    3. If the sheet's spelling is wrong and cannot be corrected, add\n"
-            f'       sheet_name: "{error.extracted_name}" to that character\'s roster\n'
-            f"       entry — the sheet is then matched on it while the roster's own\n"
-            f"       name still names the file.\n"
-            f"{tail}"
-        )
 
     if isinstance(error, RosterFilenameMismatch):
         return (
@@ -274,8 +228,8 @@ def refusal(pdf_name: str, error: SheetNamingError, party_config_arg: str) -> st
             f"  party.yaml says: sheet: {error.declared}\n"
             f"  which resolves to: {error.directory}\n"
             f"  Relative roster paths resolve against the current directory, so either\n"
-            f"  run this from the directory {party_config_arg}'s paths are written\n"
-            f"  against, or fix the entry for {error.character_name}. This will not\n"
+            f"  run this from the campaign root,\n"
+            f"  or fix the roster entry for {error.character_name}. This will not\n"
             f"  create the directory: writing a character sheet into a tree nobody\n"
             f"  meant to exist is worse than stopping.\n"
             f"{tail}"
@@ -309,23 +263,96 @@ def refusal(pdf_name: str, error: SheetNamingError, party_config_arg: str) -> st
     return f"{head}{error}\n{tail}"
 
 
-def load_roster(path_str: str | None) -> list[PartyCharacter] | None:
-    """The campaign's roster entries as the GM authored them, or ``None``.
+@dataclass(frozen=True)
+class SheetInput:
+    submitted: str
+    source: Path
+    destination: ExportDestination | None
 
-    ``load_party_config_arg`` owns the soft-fail contract every ``--party-config``
-    CLI shares — a missing or malformed file prints and degrades to ``None``
-    rather than raising — so it is the gate. Its result is a *resolved* config,
-    though, and the refusals here have to print a ``sheet:`` line the GM can
-    paste straight back into ``party.yaml``; an absolute resolved path would
-    make their roster machine-specific, which is exactly what the
-    authored-vs-resolved split in ``campaignlib/party_config.py`` exists to
-    prevent. So the authored copy is read alongside it.
-    """
-    if not path_str:
-        return None
-    if load_party_config_arg(path_str, Path.cwd()) is None:
-        return None
-    return load_party_config(Path(path_str).expanduser()).characters
+    @property
+    def basename(self) -> str:
+        return Path(self.submitted).name
+
+
+def load_roster(path: Path) -> list[PartyCharacter]:
+    characters = load_party_config(path.expanduser()).characters
+    if not characters:
+        raise SheetNamingError(f"party roster {path} is missing or empty. Select a populated party.yaml.")
+    return characters
+
+
+def preflight(
+    submitted_paths: list[str], base: Path, roster_path: Path | None,
+) -> list[SheetInput]:
+    roster: list[PartyCharacter] = []
+    if roster_path is not None:
+        try:
+            roster = load_roster(roster_path)
+        except (SheetNamingError, OSError, RuntimeError, ValueError) as exc:
+            for submitted in submitted_paths:
+                print(refusal(Path(submitted).name, f"cannot use {roster_path}: {exc}"), file=sys.stderr)
+            return []
+
+    candidates: list[SheetInput] = []
+    by_character: dict[str, list[SheetInput]] = defaultdict(list)
+    by_destination: dict[Path, list[SheetInput]] = defaultdict(list)
+    for submitted in submitted_paths:
+        basename = Path(submitted).name
+        try:
+            source = Path(submitted).expanduser().resolve(strict=True)
+            if not source.is_file():
+                raise SheetNamingError(f"source is not a regular file: {source}")
+            with source.open("rb"):
+                pass
+
+            destination = None
+            if roster_path is not None:
+                destination = resolve_export(export_id(basename), roster, base, roster_path)
+        except (SheetNamingError, OSError, RuntimeError, ValueError) as exc:
+            print(refusal(basename, exc), file=sys.stderr)
+            continue
+
+        entry = SheetInput(submitted, source, destination)
+        candidates.append(entry)
+        if destination is not None:
+            by_character[destination.character_name].append(entry)
+            by_destination[destination.resolved_path].append(entry)
+
+    admitted: list[SheetInput] = []
+    for entry in candidates:
+        destination = entry.destination
+        if destination is not None:
+            same_character = by_character[destination.character_name]
+            same_destination = by_destination[destination.resolved_path]
+            if len(same_character) > 1 or len(same_destination) > 1:
+                competitors = ", ".join(dict.fromkeys(
+                    item.submitted for item in same_character + same_destination
+                ))
+                print(refusal(
+                    entry.basename,
+                    f"multiple inputs compete for {destination.character_name} or "
+                    f"{destination.path}: {competitors}. Select one export per sheet.",
+                ), file=sys.stderr)
+                continue
+            print(
+                f"Matched roster entry: {destination.character_name} "
+                f"({entry.basename} -> {destination.path})",
+                file=sys.stderr,
+            )
+        admitted.append(entry)
+    return admitted
+
+
+def verify_destination(selected: ExportDestination, base: Path, roster_path: Path) -> None:
+    try:
+        current = resolve_export(selected.export_id, load_roster(roster_path), base, roster_path)
+    except (SheetNamingError, OSError, RuntimeError, ValueError) as exc:
+        raise SheetNamingError(f"roster attribution changed during conversion: {exc}") from exc
+    if current != selected:
+        raise SheetNamingError(
+            f"roster attribution changed during conversion for D&D Beyond ID "
+            f"{selected.export_id} in {roster_path}. Check the roster and rerun."
+        )
 
 
 def _copy_archive(plan: ArchivePlan) -> None:
@@ -347,7 +374,9 @@ def _copy_archive(plan: ArchivePlan) -> None:
             raise
 
 
-def _write_roster_sheet(out: Path, text: str, character_name: str) -> ArchivePlan | None:
+def _write_roster_sheet(
+    out: Path, text: str, character_name: str, verify: Callable[[], None],
+) -> ArchivePlan | None:
     import fcntl
 
     # The directory inode survives atomic replacements and exists even before
@@ -355,6 +384,7 @@ def _write_roster_sheet(out: Path, text: str, character_name: str) -> ArchivePla
     fd = os.open(out.parent, os.O_RDONLY | os.O_DIRECTORY)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
+        verify()
         plan = plan_archive(out, character_name)
         _install_roster_sheet(out, text, plan)
         return plan
@@ -385,146 +415,129 @@ def _install_roster_sheet(out: Path, text: str, plan: ArchivePlan | None) -> Non
             raise
 
 
+def _write_converted(
+    entry: SheetInput, markdown: str, args: argparse.Namespace,
+    base: Path, roster_path: Path | None, players_config: PlayersConfig | None,
+) -> Path:
+    destination = entry.destination
+    if roster_path is not None and destination is not None:
+        name = destination.character_name
+        downloaded = read_player(markdown)
+        roster_player = player_name_for(players_config, name) if players_config else None
+        markdown = apply_roster_name(markdown, name)
+        markdown = apply_roster_player(markdown, roster_player)
+        if roster_player and roster_player.strip():
+            print(
+                f"Player: {downloaded or '(none)'} -> {roster_player.strip()}"
+                "  (from players.yaml)", file=sys.stderr,
+            )
+        else:
+            print(
+                "Player: nobody in players.yaml plays this character — "
+                "left empty (the downloaded value names the downloader, "
+                "not the player)", file=sys.stderr,
+            )
+        out = destination.path
+        plan = _write_roster_sheet(
+            out, markdown.strip() + "\n", name,
+            lambda: verify_destination(destination, base, roster_path),
+        )
+        if plan is not None:
+            print(
+                f"Archived: {plan.source} -> {plan.destination}  (level {plan.level})",
+                file=sys.stderr,
+            )
+        return out
+
+    if args.output:
+        out = Path(args.output).expanduser()
+    else:
+        out_dir = Path(args.output_dir or "doc").expanduser()
+        out = out_dir / (entry.source.stem + ".md")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(markdown.strip() + "\n", encoding="utf-8")
+    return out
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Convert a D&D Beyond character sheet PDF to markdown."
     )
     parser.add_argument("pdfs", nargs="+", metavar="PDF",
                         help="PDF file(s) to convert")
-    parser.add_argument("--party-config", metavar="PATH", default=None,
-                        help="The campaign's config/party.yaml. Giving it turns on "
-                             "roster mode: each sheet is attributed to a roster "
-                             "entry by the character name on the sheet, written to "
-                             "<roster sheet dir>/<char-name>.md, any sheet already "
-                             "there is archived under old/level/<N>/, and the "
-                             "player recorded in players.yaml replaces the one "
-                             "in the export (a D&D Beyond download stamps the "
-                             "downloader's name). Relative paths in the roster "
-                             "resolve against the current directory.")
-    parser.add_argument("--players-config", metavar="PATH", default=None,
-                        help="The campaign's config/players.yaml. Supplies the "
-                             "person's name stamped into each converted sheet. "
-                             "The stamped value is a RENDERED COPY, not an "
-                             "authority: nothing reads it back, and re-running "
-                             "the conversion is what refreshes it.")
+    parser.add_argument("--party-config", metavar="PATH",
+                        help="Campaign party.yaml. Match each original D&D Beyond export "
+                             "filename (<account>_<character ID>.pdf) to a character's "
+                             "dndbeyond_id before conversion. Write to the roster's "
+                             "sheet path and archive the previous sheet by level. Roster "
+                             "paths are relative to the current directory.")
+    parser.add_argument("--players-config", metavar="PATH",
+                        help="The campaign's players.yaml supplies the player name "
+                             "rendered into roster-backed sheets.")
     parser.add_argument("--output", "-o", metavar="FILE",
                         help="Output file (single PDF only). Overrides --output-dir. "
                              "Suppresses roster naming and archival.")
-    parser.add_argument("--output-dir", metavar="DIR", default=None,
+    parser.add_argument("--output-dir", metavar="DIR",
                         help="Output directory (default: doc). One .md per PDF. "
                              "Suppresses roster naming and archival.")
     parser.add_argument("--model", default=None,
                         help="Claude model to use")
     add_backend_args(parser)
     args = parser.parse_args()
-    args.model = resolve_cli_model(
-        args, legacy_default=DEFAULT_MODEL
-    ).effective_model
 
-    # Mode selection (contracts/cli-dnd-sheet.md). --output-dir's default is
-    # None rather than "doc" precisely so "unset" is distinguishable from
-    # "explicitly doc" — without that the web UI, which always had an output
-    # field, could never reach roster mode (D11).
-    explicit_output = bool((args.output or "").strip()) or bool((args.output_dir or "").strip())
-    roster: list[PartyCharacter] | None = None
-    if args.party_config and explicit_output:
-        print(SKIPPED_FOR_EXPLICIT_OUTPUT, file=sys.stderr)
-    else:
-        roster = load_roster(args.party_config)
-        # Who plays each character. Absent is legitimate — the sheet's player
-        # line is then emptied rather than left naming the downloader, and the
-        # message below says so.
-        players_config = load_players_config_arg(args.players_config)
-        if roster is None:
-            print(NO_ROSTER_NOTICE, file=sys.stderr)
+    args.output = (args.output or "").strip()
+    args.output_dir = (args.output_dir or "").strip()
+    party_config = (args.party_config or "").strip()
+    if args.output and len(args.pdfs) != 1:
+        parser.error("--output requires exactly one PDF. Use --output-dir for multiple PDFs.")
 
-    client = client_from_args(args)
+    roster_path = None
+    if args.party_config is not None:
+        if args.output or args.output_dir:
+            print(SKIPPED_FOR_EXPLICIT_OUTPUT, file=sys.stderr)
+        elif not party_config:
+            parser.error("--party-config requires a path to the campaign roster.")
+        else:
+            roster_path = Path(party_config)
+    elif not (args.output or args.output_dir):
+        print(NO_ROSTER_NOTICE, file=sys.stderr)
+
     base = Path.cwd()
-    refused = False
+    entries = preflight(args.pdfs, base, roster_path)
+    if not entries:
+        sys.exit(1)
+    failed = len(entries) != len(args.pdfs)
+    players_config = load_players_config_arg(args.players_config) if roster_path else None
 
-    for pdf_path_str in args.pdfs:
-        pdf_path = Path(pdf_path_str).expanduser().resolve()
-        if not pdf_path.exists():
-            # Per-PDF, like every refusal below: one unreadable file does not
-            # cancel the conversions that would have succeeded (FR-004).
-            print(f"Error: file not found: {pdf_path}", file=sys.stderr)
-            refused = True
+    args.model = resolve_cli_model(args, legacy_default=DEFAULT_MODEL).effective_model
+    client = client_from_args(args)
+    for entry in entries:
+        print(f"Converting {entry.basename}...", file=sys.stderr)
+        try:
+            # Strip before modifying the document so its frontmatter is anchored.
+            markdown = pdf_to_markdown(client, entry.source, args.model, batch=args.batch).strip()
+            if not markdown:
+                raise ValueError("converter returned an empty sheet")
+            if entry.destination is not None and not sheet_name(markdown):
+                raise ValueError("converter returned a sheet without a Markdown title")
+        except Exception as exc:
+            print(f"FAILED {entry.basename}: conversion failed: {exc}", file=sys.stderr)
+            failed = True
             continue
 
-        print(f"Converting {pdf_path.name}...", file=sys.stderr)
-        # The API call comes before the first filesystem mutation, which is what
-        # makes every refusal below free (D7, FR-015).
-        #
-        # Stripped HERE, not at the write. Everything downstream that reads the
-        # frontmatter — `read_player`, `read_class_level`, the substitution in
-        # `apply_roster_player` — anchors its match at \A, so one stray leading
-        # newline from the model would silently skip the machine channel while
-        # still rewriting the prose one. The sheet would then name one person in
-        # ## Identity and the downloader in frontmatter — a document that
-        # contradicts itself, which is the whole reason `apply_roster_player`
-        # writes both channels together.
-        markdown = pdf_to_markdown(client, pdf_path, args.model, batch=args.batch).strip()
-
-        if roster is not None:
-            try:
-                character = attribute(sheet_name(markdown), roster)
-                out = check_destination(character, base)
-            except SheetNamingError as e:
-                print(refusal(pdf_path.name, e, args.party_config), file=sys.stderr)
-                refused = True
-                continue
-
-            print(f"Matched roster entry: {character.name}", file=sys.stderr)
-
-            downloaded = read_player(markdown)
-            # The person comes from the player entity (feature 009). What lands
-            # in the sheet is a rendered copy: no consumer reads it back, so it
-            # going stale between conversions is harmless by design.
-            roster_player = (
-                player_name_for(players_config, character.name)
-                if players_config else None
-            )
-            markdown = apply_roster_name(markdown, character.name)
-            markdown = apply_roster_player(markdown, roster_player)
-            if roster_player and roster_player.strip():
-                print(
-                    f"Player: {downloaded or '(none)'} -> {roster_player.strip()}"
-                    f"  (from players.yaml)",
-                    file=sys.stderr,
-                )
-            else:
-                print(
-                    "Player: nobody in players.yaml plays this character — "
-                    "left empty (the downloaded value names the downloader, "
-                    "not the player)",
-                    file=sys.stderr,
-                )
-
-            try:
-                plan = _write_roster_sheet(out, markdown.strip() + "\n", character.name)
-            except SheetNamingError as e:
-                print(refusal(pdf_path.name, e, args.party_config), file=sys.stderr)
-                refused = True
-                continue
-
-            if plan is not None:
-                print(
-                    f"Archived: {plan.source} -> {plan.destination}  "
-                    f"(level {plan.level})",
-                    file=sys.stderr,
-                )
-        elif args.output and len(args.pdfs) == 1:
-            out = Path(args.output).expanduser()
-            out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_text(markdown.strip() + "\n", encoding="utf-8")
-        else:
-            out_dir = Path(args.output_dir or "doc").expanduser()
-            out_dir.mkdir(parents=True, exist_ok=True)
-            out = out_dir / (pdf_path.stem + ".md")
-            out.write_text(markdown.strip() + "\n", encoding="utf-8")
+        try:
+            out = _write_converted(entry, markdown, args, base, roster_path, players_config)
+        except SheetNamingError as exc:
+            print(refusal(entry.basename, exc), file=sys.stderr)
+            failed = True
+            continue
+        except (OSError, ValueError, RuntimeError) as exc:
+            print(f"FAILED {entry.basename}: could not write sheet: {exc}", file=sys.stderr)
+            failed = True
+            continue
         print(f"Saved to: {out}", file=sys.stderr)
 
-    if refused:
+    if failed:
         sys.exit(1)
 
 

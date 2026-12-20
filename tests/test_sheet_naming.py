@@ -27,6 +27,7 @@ sys.path.insert(0, str(REPO_ROOT))
 from campaignlib.sheet_naming import (  # noqa: E402
     ArchiveSlotOccupied,
     AttributionError,
+    SheetNamingError,
     DisplacedLevelUnreadable,
     RosterDirectoryMissing,
     RosterFilenameMismatch,
@@ -35,6 +36,7 @@ from campaignlib.sheet_naming import (  # noqa: E402
     attribute,
     check_destination,
     destination_for,
+    export_id,
     plan_archive,
 )
 
@@ -487,3 +489,19 @@ def test_a_player_line_outside_the_identity_block_is_left_alone():
     out = apply_roster_player(sheet, "Wade")
     assert "- **Player:** see above" in out
     assert out.count("- **Player:** Wade") == 1
+
+
+@pytest.mark.parametrize("basename", [
+    "account_67390528.pdf", "a_123_test_00067390528.PDF", "different_67390528.PdF",
+])
+def test_export_id_uses_final_suffix_and_ignores_account(basename):
+    assert export_id(basename) == "67390528"
+
+
+@pytest.mark.parametrize("basename", [
+    "Soma.pdf", "_42.pdf", "account_0.pdf", "account_１２.pdf", "account42.pdf",
+    "account_42_backup.pdf", "account_42.pdf.bak", "account_-42.pdf",
+])
+def test_export_id_rejects_renamed_and_malformed_exports(basename):
+    with pytest.raises(SheetNamingError, match="original D&D Beyond export filename"):
+        export_id(basename)

@@ -40,6 +40,7 @@ import yaml
 from campaignlib.selection import ModelSelection
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, ValidationInfo, model_validator
 
+from campaignlib.sheet_naming import normalize_dndbeyond_id
 from campaignlib.util import atomic_write_text
 
 PARTY_CONFIG_FILENAME = "party.yaml"
@@ -115,18 +116,9 @@ class PartyCharacter(BaseModel):
     (campaigns#175). Optional — a character that declares neither has neither,
     stated rather than inferred.
 
-    ``sheet_name`` is the character name as the *downloaded PDF prints it*, and
-    exists only for the case where that spelling is wrong and the download
-    cannot be corrected — a typo the player typed into D&D Beyond. Declaring it
-    lets ``dnd_sheet`` attribute the sheet without the roster having to adopt
-    the typo as the character's name: ``name`` still owns the output filename,
-    the ``players.yaml`` join and the ``party.md`` heading. It is an explicit
-    human-authored mapping in the same sense as ``dossier`` — the exact-match
-    ruling in :mod:`campaignlib.sheet_naming` bans *inferring* that two
-    spellings are one character, not *stating* it. When the sheet's spelling is
-    the correct one and the world merely calls the character something else,
-    this is the wrong field: make ``name`` the sheet's spelling and put the
-    other name in the character's prose, where narrators read it.
+    ``sheet_name`` is an optional alternate spelling used when reading
+    character sheet sources. ``dndbeyond_id`` is the optional character ID
+    from the original D&D Beyond export filename, used by the sheet importer.
 
     There is deliberately **no ``player`` field**. It lived here between
     features 008 and 009 and had exactly one production reader; who plays a
@@ -140,6 +132,7 @@ class PartyCharacter(BaseModel):
     name: str
     sheet: Annotated[str, BeforeValidator(_as_authored)]
     sheet_name: DeclaredName = None
+    dndbeyond_id: str | None = None
     aliases: list[str] = Field(default_factory=list)
     pronouns: DeclaredName = None
     backstory: AuthoredPath = None
@@ -174,6 +167,11 @@ class PartyCharacter(BaseModel):
             raise ValueError(
                 f"{prefix}character entry missing 'name' or 'sheet': {entry}"
             )
+        if entry.get("dndbeyond_id") is not None:
+            try:
+                entry["dndbeyond_id"] = normalize_dndbeyond_id(entry["dndbeyond_id"])
+            except ValueError as exc:
+                raise ValueError(f"{prefix}character {name!r} has an invalid 'dndbeyond_id': {exc}") from exc
         if from_yaml:
             entry["name"] = str(name)
             entry["sheet"] = str(sheet)
@@ -400,11 +398,21 @@ def save_party_config(path: Path, cfg: PartyConfig) -> None:
     are different documents and only one of them can be a field default.
     """
     cfg._validate_sheet_aliases()
+    owners: dict[str, str] = {}
     entries: list[dict[str, Any]] = []
     for pc in cfg.characters:
         entry: dict[str, Any] = {"name": pc.name, "sheet": pc.sheet}
         if pc.sheet_name:
             entry["sheet_name"] = pc.sheet_name
+        if pc.dndbeyond_id is not None:
+            character_id = normalize_dndbeyond_id(pc.dndbeyond_id)
+            if character_id in owners:
+                raise ValueError(
+                    f"D&D Beyond ID {character_id} is assigned to both "
+                    f"{owners[character_id]!r} and {pc.name!r}."
+                )
+            owners[character_id] = pc.name
+            entry["dndbeyond_id"] = character_id
         if pc.aliases:
             entry["aliases"] = list(pc.aliases)
         if pc.pronouns:

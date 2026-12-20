@@ -15,6 +15,7 @@ interface PartyChar {
    * `name`. Empty means the sheet prints `name`, which is the normal case.
    */
   sheet_name: string
+  dndbeyond_id: string | null
   aliases: string[]
   pronouns: string
   backstory: string
@@ -79,6 +80,7 @@ function normalize(rows: PartyChar[]): PartyChar[] {
     name: c.name ?? '',
     sheet: c.sheet ?? '',
     sheet_name: c.sheet_name ?? '',
+    dndbeyond_id: c.dndbeyond_id ?? '',
     aliases: Array.isArray(c.aliases) ? [...c.aliases] : [],
     pronouns: c.pronouns ?? '',
     backstory: c.backstory ?? '',
@@ -117,7 +119,10 @@ async function save() {
     // PartyCharacter is extra="forbid" — sending it back makes every save a
     // 422. Strip it here rather than loosening the model: the strictness is
     // what turns a typo'd key into an error instead of silent overflow.
-    const payload = characters.value.map(({ missing_files, ...row }) => row)
+    const payload = characters.value.map(({ missing_files, dndbeyond_id, ...row }) => ({
+      ...row,
+      dndbeyond_id: dndbeyond_id?.trim() || null,
+    }))
     // One atomic PUT of the whole roster, not delete-all-then-recreate: row
     // order is meaningful here and the file is never briefly empty.
     const rows = await apiPut<PartyChar[]>('/api/party/characters', payload)
@@ -137,7 +142,7 @@ async function save() {
 
 function addChar() {
   characters.value.push({
-    name: '', sheet: '', sheet_name: '', aliases: [], pronouns: '', backstory: '', dossier: '',
+    name: '', sheet: '', sheet_name: '', dndbeyond_id: '', aliases: [], pronouns: '', backstory: '', dossier: '',
     voice: '', examples: '', arc_score: '', trackless: false, missing_files: [],
   })
 }
@@ -221,20 +226,33 @@ watch(() => open.value, (o) => {
               :base-dir="yamlParentDir"
               help="Path relative to the campaign root (e.g. docs/party/soma.md)."
             />
-            <div class="text-field">
-              <label class="field-label">Name on the downloaded sheet</label>
+            <label class="text-field">
+              <span class="field-label">D&amp;D Beyond character ID</span>
+              <input
+                type="text"
+                inputmode="numeric"
+                class="field-input"
+                v-model="c.dndbeyond_id"
+                :aria-describedby="`dndbeyond-id-help-${i}`"
+              />
+              <span :id="`dndbeyond-id-help-${i}`" class="field-help">
+                Optional. Enter the number after the last underscore in the original
+                export filename, such as 67390528 in account_67390528.pdf.
+              </span>
+            </label>
+            <label class="text-field">
+              <span class="field-label">Name on the downloaded sheet</span>
               <input
                 type="text"
                 class="field-input"
                 v-model="c.sheet_name"
-                placeholder="(leave empty if the PDF prints the name above)"
+                placeholder="(leave empty if the sheet prints the name above)"
               />
-              <div class="field-help">
-                Optional. Only for a D&amp;D Beyond sheet whose character name is
-                wrong and cannot be fixed at source. dnd_sheet matches the PDF
-                against this; the name above still names the output file.
-              </div>
-            </div>
+              <span class="field-help">
+                Optional alternate spelling for readers of the character sheet.
+                PDF import uses the D&amp;D Beyond character ID.
+              </span>
+            </label>
             <label class="text-field">
               <span class="field-label">Pronouns</span>
               <input type="text" class="field-input" v-model="c.pronouns" placeholder="e.g. he/him" />
