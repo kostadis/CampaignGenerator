@@ -18,23 +18,14 @@ const pdfList = computed(() =>
 
 const ready = computed(() => pdfList.value.length > 0)
 
-// Which mode the current inputs select. Roster mode needs a party config AND
-// no output location — an explicit one suppresses roster naming and archival
-// (FR-017), and that is invisible unless the page says so.
-//
-// This must mirror what the ROUTER actually forwards, not what the fields hold:
-// it sends --output only for a single PDF, so a filled "output file" box with
-// several PDFs queued reaches the CLI as no output flag at all. Reading the
-// fields naively would announce "archival is off" for a run that archives.
-const explicitOutput = computed(() =>
-  !!((pdfList.value.length === 1 && output.value.trim()) || outputDir.value.trim())
-)
+const singleOutput = computed(() => pdfList.value.length === 1 ? output.value.trim() : '')
+const explicitOutput = computed(() => !!(singleOutput.value || outputDir.value.trim()))
 const rosterMode = computed(() => !!partyConfig.value.trim() && !explicitOutput.value)
 
 const runParams = computed(() => ({
   pdfs: pdfList.value,
   party_config: partyConfig.value,
-  output: output.value,
+  output: singleOutput.value || undefined,
   output_dir: outputDir.value,
   model: config.model || undefined,
 }))
@@ -44,46 +35,48 @@ const runParams = computed(() => ({
   <div class="page">
     <div class="page-header">
       <h2>D&amp;D Sheet &rarr; Markdown</h2>
-      <p class="subtitle">Convert D&amp;D Beyond PDF character sheets to structured markdown via Claude vision.</p>
+      <p class="subtitle">Convert D&amp;D Beyond PDF character sheets to structured Markdown.</p>
     </div>
 
     <div class="form-grid">
       <div class="form-section">
         <MultiPathField v-model="pdfs" label="PDF files" required resolve-base="campaign"
-          help="One PDF path per line." />
+          help="One PDF path per line. For roster imports, keep the original D&amp;D Beyond export filenames." />
       </div>
 
       <div class="form-section">
         <PathField v-model="partyConfig" label="Party config (party.yaml)" resolve-base="campaign"
-          help="The campaign's config/party.yaml. Sets it to name each sheet from the roster, archive the sheet it replaces under old/level/&lt;N&gt;/, and write the roster's player over the one in the export — a D&amp;D Beyond download stamps the downloader's name into every sheet. Leave blank for the old behaviour." />
+          help="Select the campaign’s party.yaml to import into roster sheets. Leave blank for standalone conversion." />
       </div>
 
       <div class="form-section">
-        <PathField v-model="output" label="Output file (single PDF)" is-output resolve-base="campaign"
+        <PathField v-if="pdfList.length <= 1" v-model="output" label="Output file (single PDF)" is-output resolve-base="campaign"
           help="For a single PDF. Leave blank to let the roster name the file." />
-        <PathField v-model="outputDir" label="Output directory (multiple PDFs)" is-output resolve-base="campaign"
+        <PathField v-model="outputDir" label="Output directory" is-output resolve-base="campaign"
           help="One .md file per PDF, named after the input. Leave blank to let the roster name the files." />
       </div>
 
       <div :class="['info-box', rosterMode ? 'mode-roster' : 'mode-legacy']">
         <template v-if="rosterMode">
-          <strong>Roster mode.</strong> Each sheet is matched to a roster entry by the
-          character name on it, written to the path the roster declares, and any sheet
-          already there is archived under <code>old/level/&lt;N&gt;/</code> first. A name
-          that isn't in the roster is refused — nothing is written or moved.
+          <strong>Roster mode.</strong> Use the original export filename, for example
+          <code>account_67390528.pdf</code>. Set the number after the last underscore in
+          Grounding → <router-link to="/grounding/party">Party Document</router-link> under the character’s D&amp;D Beyond character ID.
+          Download renamed PDFs again and resolve missing or duplicate IDs before retrying.
+          The importer archives the existing sheet under <code>old/level/&lt;N&gt;/</code>.
         </template>
-        <template v-else-if="explicitOutput && partyConfig.trim()">
-          <strong>Roster naming and archival are off</strong> because an output location is
-          set. Clear both output fields to turn them back on.
+        <template v-else-if="explicitOutput">
+          <strong>Standalone conversion.</strong> The output goes to the selected location.
+          Clear the output fields and select a party config to import into the roster.
         </template>
         <template v-else>
-          <strong>Legacy mode.</strong> Each sheet is named after its source PDF. Set a
-          party config above to name sheets from the roster and archive what they replace.
+          <strong>Standalone conversion.</strong> Output goes to <code>doc/</code>,
+          with one Markdown file per PDF. Select a party config to import into the roster.
         </template>
       </div>
 
-      <div v-if="pdfList.length > 1 && output.trim()" class="info-box">
-        --output only works for a single PDF. Use output directory for multiple files.
+      <div v-if="pdfList.length > 1 && output.trim()" class="info-box" role="status">
+        The single-file output is inactive for this selection. Use an output directory
+        for standalone conversion of multiple PDFs.
       </div>
 
       <RunPanel
@@ -104,7 +97,7 @@ const runParams = computed(() => ({
 .page-header h2 { font-size: 16px; font-weight: 700; color: var(--text); margin-bottom: 4px; }
 .subtitle { font-size: 12px; color: var(--text-muted); }
 
-.form-grid { display: flex; flex-direction: column; gap: 16px; }
+.form-grid { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 .form-section {
   padding-bottom: 12px;
   border-bottom: 1px solid var(--bg-surface0);
@@ -119,6 +112,7 @@ const runParams = computed(() => ({
   font-family: var(--font-mono, monospace); font-size: 10px;
   background: rgba(0, 0, 0, 0.25); padding: 1px 4px; border-radius: 3px;
 }
+.info-box a { color: var(--blue); }
 .info-box.mode-roster { background: var(--bg-surface0); color: var(--text-sub); }
 .info-box.mode-legacy { background: var(--bg-surface0); color: var(--text-muted); }
 </style>

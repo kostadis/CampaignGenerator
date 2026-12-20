@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch, computed } from 'vue'
+import { ref, watch, computed, useId } from 'vue'
 import { apiFetch } from '../../api/client'
 import { resolvePathWithBase, type ResolveBase } from '../../utils/paths'
 
@@ -11,6 +11,9 @@ const props = defineProps<{
   /** Which base directory to resolve relative paths against. Default: 'session'. */
   resolveBase?: ResolveBase
 }>()
+
+const inputId = useId()
+const helpId = useId()
 
 const emit = defineEmits<{
   'update:modelValue': [value: string]
@@ -53,11 +56,14 @@ function onInput(e: Event) {
 
 <template>
   <div class="multi-path-field">
-    <label class="field-label">
+    <label class="field-label" :for="inputId">
       {{ label }}
-      <span v-if="required" class="required">*</span>
+      <span v-if="required" class="required" aria-hidden="true">*</span>
     </label>
     <textarea
+      :id="inputId"
+      :aria-describedby="help ? helpId : undefined"
+      :aria-required="required || undefined"
       class="field-textarea"
       :value="modelValue"
       @input="onInput"
@@ -73,7 +79,7 @@ function onInput(e: Event) {
         <span class="path-name">{{ p.split('/').pop() }}</span>
       </span>
     </div>
-    <div v-if="help" class="field-help">{{ help }}</div>
+    <div v-if="help" :id="helpId" class="field-help">{{ help }}</div>
   </div>
 </template>
 
@@ -117,7 +123,8 @@ function onInput(e: Event) {
   align-items: center;
   gap: 2px;
 }
-.path-name { color: var(--text-muted); }
+.path-name { min-width: 0; overflow-wrap: anywhere; color: var(--text-muted); }
+.path-status { min-width: 0; }
 .ok { color: var(--green); }
 .missing { color: var(--red); }
 .checking { color: var(--text-muted); }

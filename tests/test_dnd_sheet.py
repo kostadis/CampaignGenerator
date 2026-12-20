@@ -206,8 +206,12 @@ PHANDALIN_ROSTER = """\
     characters:
     - name: Soma
       sheet: docs/party/Soma.md
+      dndbeyond_id: 4271883
     - name: Brewbarry
       sheet: docs/party/Brewbarry.md
+      dndbeyond_id: 67390528
+    - name: Unmapped
+      sheet: docs/party/Unmapped.md
 """
 
 
@@ -244,7 +248,7 @@ def test_roster_mode_writes_to_the_roster_path(monkeypatch, stub_convert,
     """FR-005/FR-002b: the roster names the file, and the run says which entry
     it matched."""
     campaign = _campaign(tmp_path, PHANDALIN_ROSTER)
-    pdf = _pdf(tmp_path, "Soma")
+    pdf = _pdf(tmp_path, "downloader_4271883")
     _run(monkeypatch, campaign, str(pdf), "--party-config", "config/party.yaml")
 
     written = campaign / "docs" / "party" / "Soma.md"
@@ -256,40 +260,18 @@ def test_roster_mode_writes_to_the_roster_path(monkeypatch, stub_convert,
 
 
 def test_output_filename_ignores_the_pdf_name(monkeypatch, tmp_path):
-    """A D&D Beyond export is called Soma-4271883.pdf; the sheet is Soma.md."""
+    """A D&D Beyond export is called downloader_4271883.pdf; the sheet is Soma.md."""
     campaign = _campaign(tmp_path, PHANDALIN_ROSTER)
-    pdf = tmp_path / "Soma-4271883.pdf"
+    pdf = tmp_path / "downloader_4271883.pdf"
     pdf.write_bytes(b"not a real pdf")
     monkeypatch.setattr(dnd_sheet, "pdf_to_markdown",
-                        lambda *a, **kw: _sheet_markdown("Soma"))
+                        lambda *a, **kw: _sheet_markdown("Brewbarry"))
     monkeypatch.setattr(dnd_sheet, "client_from_args", lambda *a, **kw: None)
     _run(monkeypatch, campaign, str(pdf), "--party-config", "config/party.yaml")
 
-    assert (campaign / "docs" / "party" / "Soma.md").exists()
-    assert not (campaign / "docs" / "party" / "Soma-4271883.md").exists()
-
-
-def test_unattributable_pdf_writes_nothing_and_exits_1(monkeypatch, tmp_path,
-                                                       capsys):
-    """FR-003/FR-003a — the live Phandalin case: the sheet titles itself
-    'Valphine Sotorra', the roster says 'Valphine'."""
-    campaign = _campaign(tmp_path, PHANDALIN_ROSTER)
-    pdf = _pdf(tmp_path, "Valphine")
-    monkeypatch.setattr(dnd_sheet, "pdf_to_markdown",
-                        lambda *a, **kw: _sheet_markdown("Valphine Sotorra"))
-    monkeypatch.setattr(dnd_sheet, "client_from_args", lambda *a, **kw: None)
-
-    with pytest.raises(SystemExit) as exc:
-        _run(monkeypatch, campaign, str(pdf), "--party-config", "config/party.yaml")
-
-    assert exc.value.code == 1
-    assert list((campaign / "docs" / "party").iterdir()) == []
-    err = capsys.readouterr().err
-    assert "REFUSED Valphine.pdf" in err
-    assert '"Valphine Sotorra"' in err          # what the sheet said
-    assert "Brewbarry, Soma" in err             # what it could have meant
-    assert "config/party.yaml" in err           # which file to fix
-    assert "Nothing was written or moved." in err
+    assert "# Soma\n" in (campaign / "docs/party/Soma.md").read_text()
+    assert not (campaign / "docs/party/Brewbarry.md").exists()
+    assert not (campaign / "docs" / "party" / "downloader_4271883.md").exists()
 
 
 def test_roster_filename_mismatch_prints_the_replacement_line(monkeypatch,
@@ -301,9 +283,10 @@ def test_roster_filename_mismatch_prints_the_replacement_line(monkeypatch,
         characters:
         - name: Soma
           sheet: docs/party/soma.md
+          dndbeyond_id: 4271883
     """)
     original = (campaign / "config" / "party.yaml").read_text(encoding="utf-8")
-    pdf = _pdf(tmp_path, "Soma")
+    pdf = _pdf(tmp_path, "downloader_4271883")
 
     with pytest.raises(SystemExit):
         _run(monkeypatch, campaign, str(pdf), "--party-config", "config/party.yaml")
@@ -326,20 +309,22 @@ def test_missing_sheet_directory_refuses_instead_of_creating_it(monkeypatch,
         characters:
         - name: Soma
           sheet: ../docs/party/Soma.md
+          dndbeyond_id: 4271883
     """)
-    pdf = _pdf(tmp_path, "Soma")
+    pdf = _pdf(tmp_path, "downloader_4271883")
 
     with pytest.raises(SystemExit):
         _run(monkeypatch, campaign, str(pdf), "--party-config", "config/party.yaml")
 
     assert not (tmp_path.parent / "docs").exists()
     assert "does not exist" in capsys.readouterr().err
+    assert stub_convert == []
 
 
 def test_one_refusal_does_not_stop_the_other_pdfs(monkeypatch, tmp_path, capsys):
     """FR-004: three PDFs, one unattributable — the other two still land."""
     campaign = _campaign(tmp_path, PHANDALIN_ROSTER)
-    pdfs = [_pdf(tmp_path, s) for s in ("Soma", "Nobody", "Brewbarry")]
+    pdfs = [_pdf(tmp_path, s) for s in ("example_4271883", "Nobody", "example_67390528")]
     monkeypatch.setattr(dnd_sheet, "pdf_to_markdown",
                         lambda client, pdf_path, model, batch=False:
                         _sheet_markdown(pdf_path.stem))
@@ -347,11 +332,14 @@ def test_one_refusal_does_not_stop_the_other_pdfs(monkeypatch, tmp_path, capsys)
 
     with pytest.raises(SystemExit) as exc:
         _run(monkeypatch, campaign, *[str(p) for p in pdfs],
-             "--party-config", "config/party.yaml")
+             "--party-config", "config/party.yaml",
+             "--players-config", _players(campaign, PLAYERS_YAML.replace("[Soma]", "[Soma, Brewbarry]")))
 
     assert exc.value.code == 1
     party = campaign / "docs" / "party"
     assert sorted(p.name for p in party.iterdir()) == ["Brewbarry.md", "Soma.md"]
+    for name in ("Soma", "Brewbarry"):
+        assert "player: Wade" in (party / f"{name}.md").read_text()
     assert "REFUSED Nobody.pdf" in capsys.readouterr().err
 
 
@@ -370,7 +358,7 @@ def test_level_up_round_trip(monkeypatch, stub_convert, tmp_path, capsys):
     campaign = _campaign(tmp_path, PHANDALIN_ROSTER)
     old = _existing_sheet(campaign, "Soma", "Druid 5")
     old_text = old.read_text(encoding="utf-8")
-    pdf = _pdf(tmp_path, "Soma")
+    pdf = _pdf(tmp_path, "downloader_4271883")
 
     _run(monkeypatch, campaign, str(pdf), "--party-config", "config/party.yaml")
 
@@ -389,7 +377,7 @@ def test_failed_sheet_install_preserves_the_live_sheet_and_allows_retry(
     live = _existing_sheet(campaign, "Soma", "Druid 5")
     original = live.read_bytes()
     archived = live.parent / "old" / "level" / "5" / live.name
-    pdf = _pdf(tmp_path, "Soma")
+    pdf = _pdf(tmp_path, "downloader_4271883")
     replace = os.replace
     write_text = Path.write_text
 
@@ -406,7 +394,7 @@ def test_failed_sheet_install_preserves_the_live_sheet_and_allows_retry(
     with monkeypatch.context() as failure:
         failure.setattr(os, "replace", fail_install)
         failure.setattr(Path, "write_text", fail_in_place_write)
-        with pytest.raises(OSError, match="cannot install sheet"):
+        with pytest.raises(SystemExit, match="1"):
             _run(monkeypatch, campaign, str(pdf), "--party-config", "config/party.yaml")
 
     assert live.read_bytes() == original
@@ -423,7 +411,7 @@ def test_level_up_preserves_access_without_hard_links(monkeypatch, stub_convert,
     live.chmod(0o640)
     original = live.read_bytes()
     archived = live.parent / "old" / "level" / "5" / live.name
-    pdf = _pdf(tmp_path, "Soma")
+    pdf = _pdf(tmp_path, "downloader_4271883")
 
     def link_unavailable(*args, **kwargs):
         raise OSError(errno.EXDEV, "archive is on another filesystem")
@@ -440,7 +428,7 @@ def test_concurrent_first_writes_archive_the_first_installed_sheet(
     monkeypatch, stub_convert, tmp_path,
 ):
     campaign = _campaign(tmp_path, PHANDALIN_ROSTER)
-    pdf = _pdf(tmp_path, "Soma")
+    pdf = _pdf(tmp_path, "downloader_4271883")
     context = multiprocessing.get_context("fork")
     first_planned = context.Event()
     second_started = context.Event()
@@ -493,7 +481,7 @@ def test_an_archive_claimed_after_planning_is_preserved(monkeypatch, stub_conver
     campaign = _campaign(tmp_path, PHANDALIN_ROSTER)
     live = _existing_sheet(campaign, "Soma", "Druid 5")
     original = live.read_bytes()
-    pdf = _pdf(tmp_path, "Soma")
+    pdf = _pdf(tmp_path, "downloader_4271883")
     plan_archive = dnd_sheet.plan_archive
     archived = live.parent / "old" / "level" / "5" / live.name
 
@@ -518,7 +506,7 @@ def test_rerunning_the_same_conversion_refuses_rather_than_overwriting(
     """FR-014. The second run must not quietly destroy what the first archived."""
     campaign = _campaign(tmp_path, PHANDALIN_ROSTER)
     _existing_sheet(campaign, "Soma", "Druid 5")
-    pdf = _pdf(tmp_path, "Soma")
+    pdf = _pdf(tmp_path, "downloader_4271883")
     _run(monkeypatch, campaign, str(pdf), "--party-config", "config/party.yaml")
 
     archived = campaign / "docs" / "party" / "old" / "level" / "5" / "Soma.md"
@@ -543,7 +531,7 @@ def test_a_multiclass_sheet_archives_at_its_total_level(monkeypatch, stub_conver
     campaign = _campaign(tmp_path, PHANDALIN_ROSTER)
     old = _existing_sheet(campaign, "Soma", "Fighter 9 / Bard 2")
     old_text = old.read_text(encoding="utf-8")
-    pdf = _pdf(tmp_path, "Soma")
+    pdf = _pdf(tmp_path, "downloader_4271883")
 
     _run(monkeypatch, campaign, str(pdf), "--party-config", "config/party.yaml")
 
@@ -560,7 +548,7 @@ def test_a_class_recorded_without_a_level_still_refuses(monkeypatch, stub_conver
     campaign = _campaign(tmp_path, PHANDALIN_ROSTER)
     old = _existing_sheet(campaign, "Soma", "Fighter 9 / Bard")
     old_text = old.read_text(encoding="utf-8")
-    pdf = _pdf(tmp_path, "Soma")
+    pdf = _pdf(tmp_path, "downloader_4271883")
 
     with pytest.raises(SystemExit):
         _run(monkeypatch, campaign, str(pdf), "--party-config", "config/party.yaml")
@@ -577,7 +565,7 @@ def test_nothing_is_touched_before_the_api_call_returns(monkeypatch, tmp_path):
     campaign = _campaign(tmp_path, PHANDALIN_ROSTER)
     old = _existing_sheet(campaign, "Soma", "Druid 5")
     old_text = old.read_text(encoding="utf-8")
-    pdf = _pdf(tmp_path, "Soma")
+    pdf = _pdf(tmp_path, "downloader_4271883")
 
     def _boom(*a, **kw):
         raise RuntimeError("the API call died mid-run")
@@ -585,7 +573,7 @@ def test_nothing_is_touched_before_the_api_call_returns(monkeypatch, tmp_path):
     monkeypatch.setattr(dnd_sheet, "pdf_to_markdown", _boom)
     monkeypatch.setattr(dnd_sheet, "client_from_args", lambda *a, **kw: None)
 
-    with pytest.raises(RuntimeError):
+    with pytest.raises(SystemExit, match="1"):
         _run(monkeypatch, campaign, str(pdf), "--party-config", "config/party.yaml")
 
     assert old.read_text(encoding="utf-8") == old_text
@@ -624,7 +612,7 @@ def test_roster_player_replaces_the_downloaders_name(monkeypatch, stub_convert,
     as a D&D Beyond download does — that is the GM, not the player."""
     campaign = _campaign(tmp_path, PHANDALIN_ROSTER)
     players = _players(campaign)
-    pdf = _pdf(tmp_path, "Soma")
+    pdf = _pdf(tmp_path, "downloader_4271883")
     _run(monkeypatch, campaign, str(pdf), "--party-config", "config/party.yaml",
          "--players-config", players)
 
@@ -640,7 +628,7 @@ def test_the_substitution_does_not_revert_on_a_second_conversion(monkeypatch,
                                                                  tmp_path):
     campaign = _campaign(tmp_path, PHANDALIN_ROSTER)
     players = _players(campaign)
-    pdf = _pdf(tmp_path, "Soma")
+    pdf = _pdf(tmp_path, "downloader_4271883")
     _run(monkeypatch, campaign, str(pdf), "--party-config", "config/party.yaml",
          "--players-config", players)
     # Bump the level so the second run has a free archive slot.
@@ -664,7 +652,7 @@ def test_a_ragged_model_response_still_rewrites_both_channels(monkeypatch,
     channels together."""
     campaign = _campaign(tmp_path, PHANDALIN_ROSTER)
     players = _players(campaign)
-    pdf = _pdf(tmp_path, "Soma")
+    pdf = _pdf(tmp_path, "downloader_4271883")
     monkeypatch.setattr(dnd_sheet, "pdf_to_markdown",
                         lambda *a, **kw: "\n\n  " + _sheet_markdown("Soma"))
     monkeypatch.setattr(dnd_sheet, "client_from_args", lambda *a, **kw: None)
@@ -686,7 +674,7 @@ def test_nobody_playing_this_character_empties_the_field_and_says_why(
     character's player."""
     campaign = _campaign(tmp_path, PHANDALIN_ROSTER)
     players = _players(campaign, "players: []\n")
-    pdf = _pdf(tmp_path, "Soma")
+    pdf = _pdf(tmp_path, "downloader_4271883")
     _run(monkeypatch, campaign, str(pdf), "--party-config", "config/party.yaml",
          "--players-config", players)
 
@@ -701,7 +689,7 @@ def test_no_players_config_at_all_also_empties_the_field(monkeypatch,
     """A campaign that has not been adopted yet still must not have the
     downloader's name stamped into its sheets."""
     campaign = _campaign(tmp_path, PHANDALIN_ROSTER)
-    pdf = _pdf(tmp_path, "Soma")
+    pdf = _pdf(tmp_path, "downloader_4271883")
     _run(monkeypatch, campaign, str(pdf), "--party-config", "config/party.yaml")
 
     written = (campaign / "docs" / "party" / "Soma.md").read_text(encoding="utf-8")
@@ -750,25 +738,234 @@ def test_explicit_output_dir_also_suppresses_roster_naming(monkeypatch,
     assert "roster naming and archival were skipped" in capsys.readouterr().err
 
 
-def test_unreadable_party_config_degrades_to_legacy_with_a_notice(monkeypatch,
-                                                                  stub_convert,
-                                                                  tmp_path, capsys):
+@pytest.mark.parametrize("roster_contents", [None, "characters: [", ""])
+def test_unusable_party_config_refuses_without_fallback(
+    monkeypatch, tmp_path, capsys, roster_contents,
+):
     campaign = _campaign(tmp_path, PHANDALIN_ROSTER)
-    pdf = _pdf(tmp_path, "Soma")
-    _run(monkeypatch, campaign, str(pdf), "--party-config", "config/nope.yaml")
+    roster = tmp_path / "config/broken.yaml"
+    if roster_contents is not None:
+        roster.write_text(roster_contents)
+    pdf = _pdf(tmp_path, "downloader_4271883")
+    monkeypatch.setattr(dnd_sheet, "client_from_args", lambda *a: pytest.fail("client created"))
 
-    assert (campaign / "doc" / "Soma.md").exists()
-    err = capsys.readouterr().err
-    assert "--party-config not found" in err
-    assert "roster naming and archival were not applied" in err
+    with pytest.raises(SystemExit, match="1"):
+        _run(monkeypatch, campaign, str(pdf), "--party-config", str(roster))
+
+    assert not (campaign / "doc").exists()
+    assert f"REFUSED {pdf.name}: cannot use {roster}" in capsys.readouterr().err
 
 
 def test_aliased_pdf_is_written_with_roster_identity(monkeypatch, stub_convert, tmp_path):
     roster = PHANDALIN_ROSTER.replace("sheet: docs/party/Soma.md", 'sheet: docs/party/Soma.md\n      sheet_name: Somma')
     campaign = _campaign(tmp_path, roster)
-    pdf = _pdf(tmp_path, "Somma")
+    pdf = _pdf(tmp_path, "Somma_4271883")
     _run(monkeypatch, campaign, str(pdf), "--party-config", "config/party.yaml")
     written = (campaign / "docs/party/Soma.md").read_text()
     assert "# Soma\n" in written
     assert "name: Soma\n" in written
     assert "Somma" not in written
+
+
+def test_renamed_export_is_refused_before_creating_client(monkeypatch, tmp_path, capsys):
+    campaign = _campaign(tmp_path, PHANDALIN_ROSTER)
+    pdf = _pdf(tmp_path, "Soma")
+    monkeypatch.setattr(
+        dnd_sheet, "client_from_args", lambda *a: pytest.fail("client created for renamed export")
+    )
+
+    with pytest.raises(SystemExit, match="1"):
+        _run(monkeypatch, campaign, str(pdf), "--party-config", "config/party.yaml")
+
+    assert "original D&D Beyond export filename" in capsys.readouterr().err
+    assert not list((campaign / "docs/party").iterdir())
+
+
+def test_mixed_batch_reports_every_input_before_converting_independent_sheet(
+    monkeypatch, tmp_path, capsys,
+):
+    campaign = _campaign(tmp_path, PHANDALIN_ROSTER)
+    soma = _existing_sheet(campaign, "Soma", "Druid 5")
+    brewbarry = _existing_sheet(campaign, "Brewbarry", "Fighter 4")
+    prior_soma = soma.read_bytes()
+    prior_brewbarry = brewbarry.read_bytes()
+    filenames = [
+        "prefix_changed_4271883", "Brewbarry", "account_919191",
+        "first_67390528", "second_00067390528",
+    ]
+    paths = [_pdf(tmp_path, stem) for stem in filenames]
+    clients = []
+    converted = []
+
+    def make_client(*args):
+        report = capsys.readouterr().err
+        assert "Matched roster entry: Soma" in report
+        for path in paths[1:]:
+            assert f"REFUSED {path.name}" in report
+        assert "no mapping" in report
+        assert "multiple inputs compete" in report
+        clients.append(True)
+
+    def convert(client, path, model, batch=False):
+        converted.append(path.name)
+        return _sheet_markdown("Brewbarry")
+
+    monkeypatch.setattr(dnd_sheet, "client_from_args", make_client)
+    monkeypatch.setattr(dnd_sheet, "pdf_to_markdown", convert)
+    with pytest.raises(SystemExit, match="1"):
+        _run(
+            monkeypatch, campaign, *map(str, paths),
+            "--party-config", "config/party.yaml",
+            "--players-config", _players(campaign, PLAYERS_YAML.replace("[Soma]", "[Soma, Brewbarry]")),
+        )
+    assert clients == [True]
+    assert converted == [paths[0].name]
+    assert brewbarry.read_bytes() == prior_brewbarry
+    assert (soma.parent / "old/level/5/Soma.md").read_bytes() == prior_soma
+    assert "# Soma\n" in soma.read_text()
+    assert "player: Wade" in soma.read_text()
+    assert f"Saved to: {soma}" in capsys.readouterr().err
+
+
+def test_hand_edited_duplicate_id_refuses_only_the_ambiguous_mapping(
+    monkeypatch, tmp_path, capsys, stub_convert,
+):
+    roster = PHANDALIN_ROSTER.replace(
+        "sheet: docs/party/Unmapped.md", "sheet: docs/party/Unmapped.md\n      dndbeyond_id: '04271883'",
+    )
+    campaign = _campaign(tmp_path, roster)
+    ambiguous = _pdf(tmp_path, "account_4271883")
+    valid = _pdf(tmp_path, "account_67390528")
+
+    with pytest.raises(SystemExit, match="1"):
+        _run(monkeypatch, campaign, str(ambiguous), str(valid), "--party-config", "config/party.yaml")
+
+    assert stub_convert == [valid.stem]
+    assert "4271883 is ambiguous in config/party.yaml (Soma, Unmapped)" in capsys.readouterr().err
+    assert (campaign / "docs/party/Brewbarry.md").exists()
+    assert not (campaign / "docs/party/Soma.md").exists()
+
+
+def test_missing_unreadable_repeated_and_renamed_symlink_paths_are_refused(
+    monkeypatch, tmp_path, capsys,
+):
+    campaign = _campaign(tmp_path, PHANDALIN_ROSTER)
+    valid = _pdf(tmp_path, "account_4271883")
+    renamed = tmp_path / "Soma.pdf"
+    renamed.symlink_to(valid)
+    unreadable = _pdf(tmp_path, "account_67390528")
+    missing = tmp_path / "missing_4271883.pdf"
+    original_open = Path.open
+
+    def open_file(path, *args, **kwargs):
+        if path == unreadable:
+            raise PermissionError(f"Permission denied: {path}")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_file)
+    monkeypatch.setattr(dnd_sheet, "client_from_args", lambda *a: pytest.fail("client created"))
+    with pytest.raises(SystemExit, match="1"):
+        _run(
+            monkeypatch, campaign, str(valid), str(valid), str(renamed), str(unreadable),
+            str(missing), "--party-config", "config/party.yaml",
+        )
+    report = capsys.readouterr().err
+    assert report.count(f"REFUSED {valid.name}: multiple inputs") == 2
+    assert f"REFUSED {renamed.name}: use the original" in report
+    assert f"REFUSED {unreadable.name}: Permission denied" in report
+    assert f"REFUSED {missing.name}:" in report
+    assert list((campaign / "docs/party").iterdir()) == []
+
+
+def test_distinct_mappings_with_a_shared_destination_are_refused(monkeypatch, tmp_path, capsys):
+    campaign = _campaign(tmp_path, PHANDALIN_ROSTER)
+    target = tmp_path / "docs/party/shared.md"
+    target.touch()
+    for name in ("Soma", "Brewbarry"):
+        (target.parent / f"{name}.md").symlink_to(target)
+    pdfs = [_pdf(tmp_path, stem) for stem in ("account_4271883", "account_67390528")]
+    monkeypatch.setattr(dnd_sheet, "client_from_args", lambda *a: pytest.fail("client created"))
+
+    with pytest.raises(SystemExit, match="1"):
+        _run(monkeypatch, campaign, *map(str, pdfs), "--party-config", "config/party.yaml")
+
+    report = capsys.readouterr().err
+    assert report.count("multiple inputs compete") == 2
+    assert target.read_bytes() == b""
+
+
+@pytest.mark.parametrize("failure", ["conversion", "no-title", "mapping", "write"])
+def test_failed_item_preserves_sheet_and_archive_and_other_items_continue(
+    monkeypatch, tmp_path, capsys, failure,
+):
+    campaign = _campaign(tmp_path, PHANDALIN_ROSTER)
+    live = _existing_sheet(campaign, "Soma", "Druid 5")
+    prior = live.read_bytes()
+    original = os.replace
+    soma = _pdf(tmp_path, "account_4271883")
+    brewbarry = _pdf(tmp_path, "account_67390528")
+    seen = []
+
+    def move(source, destination):
+        if destination == live and failure == "write":
+            raise OSError("cannot install sheet")
+        return original(source, destination)
+
+    def convert(client, path, model, batch=False):
+        seen.append(path)
+        if path == soma:
+            if failure == "conversion":
+                raise RuntimeError("conversion broke")
+            if failure == "no-title":
+                return "The PDF could not be read."
+            if failure == "mapping":
+                (campaign / "config/party.yaml").write_text(textwrap.dedent(
+                    PHANDALIN_ROSTER.replace("dndbeyond_id: 4271883", "dndbeyond_id: 91234")
+                ))
+        return _sheet_markdown("Other")
+
+    monkeypatch.setattr(dnd_sheet, "client_from_args", lambda *a: None)
+    monkeypatch.setattr(dnd_sheet, "pdf_to_markdown", convert)
+    monkeypatch.setattr(os, "replace", move)
+    with pytest.raises(SystemExit, match="1"):
+        _run(monkeypatch, campaign, str(soma), str(brewbarry), "--party-config", "config/party.yaml")
+
+    assert seen == [soma, brewbarry]
+    assert live.read_bytes() == prior
+    assert not (live.parent / "old/level/5/Soma.md").exists()
+    assert (live.parent / "Brewbarry.md").exists()
+    message = {
+        "conversion": "conversion failed",
+        "no-title": "without a Markdown title",
+        "mapping": "roster attribution changed during conversion",
+        "write": "could not write sheet",
+    }[failure]
+    assert message in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("pdfs, expected", [
+    ([], "required"),
+    (["a.pdf", "--party-config", ""], "--party-config requires a path"),
+    (["a.pdf", "b.pdf", "--output", "sheet.md"], "--output requires exactly one PDF"),
+])
+def test_invalid_selection_stops_before_creating_client(monkeypatch, tmp_path, capsys, pdfs, expected):
+    monkeypatch.setattr(dnd_sheet, "client_from_args", lambda *a: pytest.fail("client created"))
+    with pytest.raises(SystemExit, match="2"):
+        _run(monkeypatch, tmp_path, *pdfs)
+    assert expected in capsys.readouterr().err
+
+
+def test_roster_rename_keeps_export_id_and_current_sheet_custody(monkeypatch, tmp_path):
+    roster = PHANDALIN_ROSTER.replace("Soma", "Soma Vale")
+    campaign = _campaign(tmp_path, roster)
+    live = _existing_sheet(campaign, "Soma Vale", "Druid 5")
+    prior = live.read_bytes()
+    pdf = _pdf(tmp_path, "account_4271883")
+    monkeypatch.setattr(dnd_sheet, "client_from_args", lambda *a: None)
+    monkeypatch.setattr(dnd_sheet, "pdf_to_markdown", lambda *a, **kw: _sheet_markdown("Soma"))
+
+    _run(monkeypatch, campaign, str(pdf), "--party-config", "config/party.yaml")
+
+    assert "# Soma Vale\n" in live.read_text()
+    assert (live.parent / "old/level/5/Soma Vale.md").read_bytes() == prior
+    assert not (live.parent / "Soma.md").exists()

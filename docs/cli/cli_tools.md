@@ -393,53 +393,50 @@ party \
 
 ## dnd_sheet
 
-Converts a D&D Beyond character sheet PDF to structured markdown using Claude's vision API.
+Converts a D&D Beyond character sheet PDF to structured Markdown.
 
 ```bash
-dnd_sheet Soma.pdf --party-config config/party.yaml    # roster mode (recommended)
-dnd_sheet Soma.pdf --output soma.md                    # legacy: explicit path
-dnd_sheet *.pdf --output-dir ~/campaigns/characters/   # legacy: one .md per PDF
+dnd_sheet --party-config config/party.yaml imports/account_67390528.pdf
+dnd_sheet Soma.pdf --output soma.md
+dnd_sheet *.pdf --output-dir docs/characters/
 ```
 
-**Roster mode** (`--party-config`, feature 008). The campaign's `party.yaml`
-becomes the authority for where the sheet goes and who plays the character:
+In roster mode, keep the original export filename and set the character’s ID in
+Grounding → Party Document or in the campaign’s `party.yaml`.
 
-| Step | What happens |
-|---|---|
-| Attribute | The `# ` title of the converted sheet is matched to a roster `name`. **Exact match, case-insensitive, whitespace-trimmed — no fuzzy fallback.** |
-| Name | The sheet is written to `<the roster's sheet directory>/<char-name>.md`, never to the PDF's own name. |
-| Archive | Any sheet already there is moved to `old/level/<N>/<char-name>.md` first, keyed by the level *that* sheet records — so the archive reads as "the sheet as it was at level N". |
-| Player | The roster's `player:` is written over the exported one, in **both** the YAML frontmatter and the `## Identity` block. A D&D Beyond download stamps the *downloader's* name into every sheet, so the export is wrong about this for every character. |
-| Report | Per PDF: `Matched roster entry`, `Archived … (level N)`, `Player: … (from party.yaml)`, `Saved to`. |
+```yaml
+characters:
+  - name: Orsik
+    sheet: docs/party/Orsik.md
+    dndbeyond_id: "67390528"
+```
 
-`player:` must be the player's **Zoom display name**, not their legal name —
-`normalize_vtt_speakers` matches transcript prefixes exactly, and a near-miss
-silently drops that character's lines from every downstream extraction.
-
-Relative paths in the roster resolve against the **current directory**, and
-every campaign's roster is written campaign-root-relative (`docs/party/…`), so
-run this from the campaign root — the same invariant every other CLI here has.
-If you run it from somewhere else it refuses rather than writing a stray tree.
-
-**Refusals.** Each names the file, shows the values that disagree, says which
-file to fix, and ends `Nothing was written or moved.` — literally nothing: the
-API call completes before the first filesystem mutation, so a refusal costs
-tokens and changes no bytes. The run exits `1`; other PDFs in the same
-invocation still convert.
+The importer matches the number after the last underscore to one roster entry
+before conversion. The downloader prefix may vary. It writes to the declared
+sheet path, archives any sheet it displaces under `old/level/<N>/` by its current
+total level, and uses `players.yaml` for the rendered player name when supplied
+through `--players-config`. Setup supplies the campaign’s players config when
+present. Run the CLI from the campaign root so relative roster paths resolve
+correctly.
 
 | Refusal | Fix |
 |---|---|
-| The sheet's name is not in the roster | Edit `party.yaml` or the sheet's `# ` title so one matches exactly. Prefer the sheet: `characters[].name` is also the canonical PC name consumed by `load_pc_names` and `roster_from_config`. |
-| The name matches two roster entries | Roster names must be unique. |
-| The roster's `sheet:` basename isn't what would be written | The message prints the exact replacement line. This tool never edits `party.yaml`. |
-| The displaced sheet records no level, or more than one (`Fighter 9 / Bard 2`) | Archive it by hand, or record a single class & level. Picking one of two invents precision the source lacks. |
-| `old/level/<N>/<char-name>.md` already exists | Never overwritten and never suffixed — losing an archived sheet is the one thing this exists to prevent. |
-| The roster's sheet directory doesn't exist | You are probably running from the wrong directory. It will not create the tree. |
+| Renamed or malformed PDF filename | Download the export again and keep its original filename. |
+| Missing, empty, or malformed roster | Select or correct the campaign’s `party.yaml`. |
+| Unknown or ambiguous character ID | Set the ID on the intended character and make sure it has one owner. |
+| Multiple inputs compete for one sheet | Choose one export for the sheet and retry. |
+| Invalid roster sheet path | Check the declared directory and use the exact roster character name as the Markdown basename. |
+| Missing or ambiguous level on the displaced sheet | Set the level for each class or archive the sheet by hand. |
+| Archive slot already occupied | Review the existing archive before trying again. |
 
-**Legacy modes are unchanged.** With no `--party-config`, or with an explicit
-`--output`/`--output-dir`, sheets are named after their source PDF exactly as
-before — and the run says which mode it is in, so a suppressed roster is never
-silent.
+Preflight reports refusals before model conversion. Independent valid files
+still convert in a mixed batch. A refusal or conversion failure makes the run
+exit nonzero, so check the per-file results.
+
+For standalone conversion, omit `--party-config` to write to `doc/` by default
+or supply an explicit output. `--output` takes one PDF, and `--output-dir`
+writes one Markdown file per PDF using the source stem. Explicit output
+bypasses roster attribution and archival.
 
 ## npc_table
 

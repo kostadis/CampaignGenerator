@@ -1,36 +1,4 @@
-"""Roster-driven naming for converted character sheets (feature 008).
-
-The roster (``<config>/party.yaml``) is the authority for a converted sheet's
-character name, the file it is written to, and who plays it. This module holds
-the deterministic decisions that follow from that; ``dnd_sheet`` orchestrates
-them around its one API call, and the web router only forwards flags.
-
-**There is no fuzzy matching here, on purpose.** :func:`attribute` is an exact,
-case-insensitive, whitespace-trimmed match requiring exactly one hit. Zero hits
-and two hits both refuse. GM ruling, 2026-08-13: "let's just have it fail
-loudly, and then I will go and fix the yaml." It is also what this project
-already learned the hard way — a similarity band tells you an edit happened and
-never that the result is safe (``project_similarity_cannot_separate_semantic_edits``),
-so no prefix, token, edit-distance or embedding fallback may be added below.
-Case-insensitivity is not fuzziness: ``sheet_frontmatter.propose`` already keys
-its party cross-check on ``name.lower()``, and stripping is required because
-``zalthir.md:5`` has a documented trailing space.
-
-A **declared** alias is not fuzziness and is allowed: a roster entry may carry
-``sheet_name``, the spelling the downloaded PDF prints, and :func:`attribute`
-then matches the sheet against that value instead of ``name``. The match stays
-exact — the difference is that the GM wrote down which two strings are the same
-character, rather than a similarity band guessing it. Everything else still
-comes from ``name``: the filename, the ``players.yaml`` join, the ``party.md``
-heading. Use it when the sheet is *wrong* and the download cannot be corrected;
-when the sheet is *right* and the world simply calls the character something
-else, ``name`` should be the sheet's spelling and the other name belongs in the
-character's prose, where narrators read it.
-
-Every refusal carries the values that disagree and the one-line fix, and
-nothing on disk is touched — ``dnd_sheet`` runs its API call before the first
-filesystem mutation (D7), so a refusal costs tokens, never damage.
-"""
+"""Deterministic roster attribution, sheet naming, and level archival."""
 
 from __future__ import annotations
 
@@ -84,6 +52,65 @@ class SheetNamingError(Exception):
     ``AttributeError``, which differs by one character and would swallow a
     genuine bug.
     """
+
+
+def normalize_dndbeyond_id(value: object) -> str:
+    """Canonical positive decimal ID, shared by the roster and export parser."""
+    if type(value) is int:
+        value = str(value)
+    if isinstance(value, str) and re.fullmatch(r"[0-9]+", value):
+        canonical = value.lstrip("0")
+        if canonical:
+            return canonical
+    raise ValueError("D&D Beyond ID must be a positive decimal number")
+
+
+def export_id(basename: str) -> str:
+    """Parse the submitted basename, ignoring the account prefix."""
+    match = re.fullmatch(r"(.+)_([0-9]+)\.pdf", basename, re.IGNORECASE)
+    if match:
+        try:
+            return normalize_dndbeyond_id(match[2])
+        except ValueError:
+            pass
+    raise SheetNamingError(
+        "use the original D&D Beyond export filename (<account>_<character ID>.pdf). "
+        "Download the PDF again with its original filename."
+    )
+
+
+@dataclass(frozen=True)
+class ExportDestination:
+    export_id: str
+    character_name: str
+    path: Path
+    resolved_path: Path
+
+
+class ExportRosterCharacter(RosterCharacter, Protocol):
+    dndbeyond_id: str | None
+
+
+def resolve_export(
+    character_id: str, roster: Iterable[ExportRosterCharacter], base: Path, roster_path: Path,
+) -> ExportDestination:
+    matches = [character for character in roster if character.dndbeyond_id == character_id]
+    if not matches:
+        raise SheetNamingError(
+            f"D&D Beyond ID {character_id} has no mapping in {roster_path}. "
+            "Add dndbeyond_id to the character in the party roster."
+        )
+    if len(matches) > 1:
+        names = ", ".join(character.name for character in matches)
+        raise SheetNamingError(
+            f"D&D Beyond ID {character_id} is ambiguous in {roster_path} ({names}). "
+            "Give each ID one owner in the party roster."
+        )
+    character = matches[0]
+    destination = check_destination(character, base)
+    if destination.exists() and not destination.is_file():
+        raise SheetNamingError(f"sheet destination {destination} is not a regular file.")
+    return ExportDestination(character_id, character.name, destination, destination.resolve())
 
 
 class AttributionError(SheetNamingError):

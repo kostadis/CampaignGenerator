@@ -163,3 +163,65 @@ def test_command_index_rejects_invocation_overrides(command_reference, options):
 
     assert response.status_code == 400
     assert not command_reference
+
+
+def test_sheet_route_preserves_order_and_relays_cli_outcomes(monkeypatch, tmp_path):
+    import json
+    import subprocess
+
+    party = tmp_path / "party"
+    party.mkdir()
+    roster = tmp_path / "config/party.yaml"
+    roster.write_text(
+        "characters:\n- name: Soma\n  sheet: party/Soma.md\n  dndbeyond_id: '4271883'\n"
+    )
+    valid = tmp_path / "account with spaces_4271883.PDF"
+    renamed = tmp_path / "Soma.pdf"
+    unknown = tmp_path / "account_123.PDF"
+    for pdf in (valid, renamed, unknown):
+        pdf.touch()
+    monkeypatch.chdir(tmp_path)
+    calls = []
+
+    async def run_stubbed_cli(cmd, cwd=None):
+        calls.append(cmd)
+        script = (
+            f"import sys; sys.path.insert(0, {str(SETUP_ROUTER.parents[2])!r}); "
+            "from pipelines.content_ingest import dnd_sheet as cli; "
+            "cli.client_from_args = lambda args: None; "
+            "cli.pdf_to_markdown = lambda *a, **k: '# Other Character\\n'; "
+            "cli.main()"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", script, *cmd[1:]], cwd=cwd,
+            capture_output=True, text=True, check=False,
+        )
+        assert result.returncode == 1, result.stderr
+        yield f"data: {json.dumps(result.stderr)}\n\n"
+        yield f'event: done\ndata: {{"returncode":{result.returncode}}}\n\n'
+
+    monkeypatch.setattr("server.routers.setup.stream_subprocess", run_stubbed_cli)
+    response = _run({"pdfs": list(map(str, (valid, renamed, unknown))), "party_config": str(roster)})
+
+    assert calls[0][-4:] == ["--", str(valid), str(renamed), str(unknown)]
+    assert f"Matched roster entry: Soma ({valid.name}" in response.text
+    assert f"REFUSED {renamed.name}: use the original" in response.text
+    assert f"REFUSED {unknown.name}: D&D Beyond ID 123 has no mapping" in response.text
+    assert f"Saved to: {party / 'Soma.md'}" in response.text
+    assert '"returncode":1' in response.text
+    assert "# Soma\n" in (party / "Soma.md").read_text()
+    assert not (tmp_path / "doc").exists()
+
+
+def test_sheet_route_leaves_invalid_output_combination_for_cli_validation(captured_cmd):
+    _run({"pdfs": ["A.pdf", "B.pdf"], "output": "soma.md"})
+    cmd = captured_cmd["cmd"]
+    assert cmd[cmd.index("--output") + 1] == "soma.md"
+    assert cmd[-3:] == ["--", "A.pdf", "B.pdf"]
+
+
+def test_empty_sheet_selection_never_launches_cli(captured_cmd):
+    response = client.get("/api/setup/run/dnd-sheet", params={"pdfs": [" "]})
+    assert response.status_code == 400
+    assert "Select at least one PDF." in response.text
+    assert captured_cmd == {}

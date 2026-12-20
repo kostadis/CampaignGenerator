@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, useId } from 'vue'
 import { apiFetch } from '../../api/client'
 import { resolvePathWithBase, type ResolveBase } from '../../utils/paths'
 
@@ -17,6 +17,9 @@ const props = defineProps<{
   /** Explicit base dir for relative paths. Takes precedence over resolveBase. */
   baseDir?: string
 }>()
+
+const inputId = useId()
+const helpId = useId()
 
 const emit = defineEmits<{
   'update:modelValue': [value: string]
@@ -66,13 +69,16 @@ function onInput(e: Event) {
 
 <template>
   <div class="path-field">
-    <label class="field-label">
+    <label class="field-label" :for="inputId">
       {{ label }}
-      <span v-if="required" class="required">*</span>
+      <span v-if="required" class="required" aria-hidden="true">*</span>
       <span v-if="exists === true" class="status ok">&#x2705;</span>
       <span v-else-if="exists === false && modelValue.trim()" class="status missing">&#x274C; not found</span>
     </label>
     <input
+      :id="inputId"
+      :aria-describedby="help ? helpId : undefined"
+      :aria-required="required || undefined"
       type="text"
       class="field-input"
       :value="modelValue"
@@ -80,7 +86,7 @@ function onInput(e: Event) {
       :placeholder="placeholder || ''"
     />
     <div v-if="isRelative" class="resolved-hint">&rarr; {{ resolvedPath }}</div>
-    <div v-if="help" class="field-help">{{ help }}</div>
+    <div v-if="help" :id="helpId" class="field-help">{{ help }}</div>
   </div>
 </template>
 
@@ -119,6 +125,7 @@ function onInput(e: Event) {
   font-family: var(--mono);
   margin-top: 2px;
   opacity: 0.7;
+  overflow-wrap: anywhere;
 }
 
 .field-help {

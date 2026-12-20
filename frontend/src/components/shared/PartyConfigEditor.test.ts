@@ -56,4 +56,47 @@ describe('PartyConfigEditor', () => {
     const [, payload] = apiPutMock.mock.calls[0]
     expect(payload[0].aliases).toEqual(['Kenku'])
   })
+
+  it('loads, authors, saves and clears the character export ID', async () => {
+    const soma = { name: 'Soma', sheet: 'docs/Soma.md', dndbeyond_id: '42' }
+    apiFetchMock.mockResolvedValueOnce([soma])
+    apiPutMock.mockResolvedValueOnce([{ ...soma, dndbeyond_id: '123' }])
+    apiPutMock.mockResolvedValueOnce([{ ...soma, dndbeyond_id: null }])
+
+    const w = mount(PartyConfigEditor, { global: { stubs: { PathField: true } } })
+    await w.get('button').trigger('click')
+    await flushPromises()
+    const id = w.get('input[inputmode="numeric"]')
+    expect((id.element as HTMLInputElement).value).toBe('42')
+    const save = w.findAll('button').find(b => b.text().includes('Save'))!
+
+    await id.setValue(' 00123 ')
+    await save.trigger('click')
+    await flushPromises()
+    expect(apiPutMock.mock.calls[0][1][0].dndbeyond_id).toBe('00123')
+    expect((id.element as HTMLInputElement).value).toBe('123')
+
+    await id.setValue('')
+    await save.trigger('click')
+    await flushPromises()
+    expect(apiPutMock.mock.calls[1][1][0].dndbeyond_id).toBeNull()
+    expect((id.element as HTMLInputElement).value).toBe('')
+  })
+
+  it('reports the duplicate owners returned by the roster API', async () => {
+    apiFetchMock.mockResolvedValueOnce([{ name: 'Soma', sheet: 'docs/Soma.md' }])
+    const detail = "D&D Beyond ID 42 is assigned to both 'Soma' and 'Brewbarry'."
+    apiPutMock.mockRejectedValueOnce(new Error(detail))
+    const w = mount(PartyConfigEditor, { global: { stubs: { PathField: true } } })
+    await w.get('button').trigger('click')
+    await flushPromises()
+
+    const id = w.get('input[inputmode="numeric"]')
+    await id.setValue('42')
+    await w.findAll('button').find(b => b.text().includes('Save'))!.trigger('click')
+    await flushPromises()
+    expect(w.text()).toContain(detail)
+    expect((id.element as HTMLInputElement).value).toBe('42')
+  })
+
 })

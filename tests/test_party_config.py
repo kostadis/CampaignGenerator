@@ -349,3 +349,32 @@ def test_load_party_names_vs_load_pc_names_with_aliases(tmp_path):
     assert load_pc_names(tmp_path, include_aliases=False) == ["Whistler", "Daz"]
 
 
+
+
+@pytest.mark.parametrize("authored", ['"000123"', '"123"', '123', 'null', None])
+def test_dndbeyond_id_round_trips_as_canonical_text(tmp_path, authored):
+    path = tmp_path / "party.yaml"
+    text = "characters:\n- name: Soma\n  sheet: docs/Soma.md\n  sheet_name: Somma\n  aliases: [Hero]\n"
+    if authored is not None:
+        text += f"  dndbeyond_id: {authored}\n"
+    path.write_text(text)
+    config = load_party_config(path)
+    expected = None if authored in ("null", None) else "123"
+    assert config.characters[0].dndbeyond_id == expected
+
+    save_party_config(path, config)
+    assert load_party_config(path) == config
+    assert config.characters[0].aliases == ["Hero"]
+    assert config.characters[0].sheet_name == "Somma"
+    if expected is None:
+        assert "dndbeyond_id" not in path.read_text()
+    else:
+        assert "dndbeyond_id: '123'" in path.read_text()
+
+
+@pytest.mark.parametrize("authored", ["true", "0", "-1", "1.2", '"12a"', '"１２"', '""'])
+def test_invalid_dndbeyond_id_names_character_and_key(tmp_path, authored):
+    path = tmp_path / "party.yaml"
+    path.write_text(f"characters:\n- name: Soma\n  sheet: docs/Soma.md\n  dndbeyond_id: {authored}\n")
+    with pytest.raises(ValueError, match=r"Soma.*dndbeyond_id.*positive decimal"):
+        load_party_config(path)

@@ -264,3 +264,38 @@ def test_save_is_atomic_leaving_no_tmp_file(tmp_path):
         PartyCharacter(name="A", sheet=_touch(tmp_path, "docs/party/a.md"))
     )
     assert not list(svc.party_path.parent.glob("*.tmp*"))
+
+
+def test_dndbeyond_mapping_survives_roster_editor_save_and_can_be_cleared(tmp_path):
+    svc = _service(tmp_path)
+    svc.party_path.write_text("shared_examples: [docs/style.md]\n")
+    soma = PartyCharacter(name="Soma", sheet="docs/Soma.md", dndbeyond_id="0042")
+    assert svc.create_character(soma)["dndbeyond_id"] == "42"
+    assert svc.get_character("Soma")["dndbeyond_id"] == "42"
+    assert svc.replace_all([soma])[0]["dndbeyond_id"] == "42"
+    assert load_party_config(svc.party_path).shared_examples == ["docs/style.md"]
+    assert svc.update_character("Soma", PartyCharacter(name="Soma", sheet=soma.sheet))["dndbeyond_id"] is None
+    assert "dndbeyond_id:" not in svc.party_path.read_text()
+
+
+@pytest.mark.parametrize("operation", ["create", "update", "replace-all"])
+def test_dndbeyond_duplicate_mutations_preserve_roster(tmp_path, operation):
+    svc = _service(tmp_path)
+    soma = PartyCharacter(name="Soma", sheet="Soma.md", dndbeyond_id="42")
+    svc.create_character(soma)
+    if operation == "update":
+        svc.create_character(PartyCharacter(name="Brewbarry", sheet="Brewbarry.md"))
+    brewbarry = PartyCharacter(name="Brewbarry", sheet="Brewbarry.md", dndbeyond_id="00042")
+    prior = svc.party_path.read_bytes()
+
+    with pytest.raises(HTTPException) as error:
+        if operation == "create":
+            svc.create_character(brewbarry)
+        elif operation == "update":
+            svc.update_character("Brewbarry", brewbarry)
+        else:
+            svc.replace_all([soma, brewbarry])
+
+    assert error.value.status_code == 400
+    assert "D&D Beyond ID 42 is assigned to both 'Soma' and 'Brewbarry'" in error.value.detail
+    assert svc.party_path.read_bytes() == prior
