@@ -42,6 +42,7 @@ class NpcBaseline(BaseModel):
     evidence: str | None = None
     composition: str | None = None
     authored: str | None = None
+    artifact_paths: dict[str, str] = Field(default_factory=dict)
     horizon: int | None = None
     attestations: list[dict] = Field(default_factory=list)
     status: str = "ok"
@@ -109,6 +110,15 @@ def load_baselines(campaign_dir: Path | str, *, npc_root: Path | None = None,
     return {s: _build(root, nroot, s, log[s], require_evidence) for s in sorted(log)}
 
 
+def artifact_path(root: Path, baseline: NpcBaseline, kind: str) -> Path:
+    path = baseline.artifact_paths.get(kind)
+    if path is not None:
+        return root / path
+    stem = npc_slug.stem_for("npc", baseline.subject)
+    folder = "gm" if kind == "composition" else kind
+    return npc_root_for(root) / str(baseline.publication.get("range")) / folder / f"{stem}.md"
+
+
 def _build(root: Path, nroot: Path, slug: str, entry: dict, require_evidence: bool) -> NpcBaseline:
     target = nroot.parent / f"{slug}.md"
     rng = str(entry.get("range") or "")
@@ -127,6 +137,8 @@ def _build(root: Path, nroot: Path, slug: str, entry: dict, require_evidence: bo
     m = _NPC_FIELD_RE.search(first)
     if m:
         b.subject = m.group(1)
+    if entry.get("correction_head"):
+        b.publication["correction_head"] = entry["correction_head"]
     b.attestations = load_attestations(root, slug, logged)
 
     if body_sha is None or body_sha != header_sha or body_sha != logged:
@@ -139,13 +151,31 @@ def _build(root: Path, nroot: Path, slug: str, entry: dict, require_evidence: bo
         b.status = "repair_required:bad_range"
         return b
 
-    stem = npc_slug.stem_for("npc", b.subject)
-    rdir = nroot / rng
-    draft = rdir / "draft" / f"{stem}.md"
+    def read_artifact(path: str) -> bytes | None:
+        from pipelines.summary_native.review.store import _reject_symlinks
+
+        file = _reject_symlinks(root.resolve(), root.resolve() / path)
+        return file.read_bytes() if file.is_file() else None
+
+    try:
+        b.artifact_paths = npc_publish.correction_artifact_paths(entry, slug, read_artifact)
+    except (ValueError, OSError):
+        b.status = "repair_required:correction_artifacts"
+        return b
+    if b.artifact_paths:
+        draft = artifact_path(root, b, "draft")
+        composition = artifact_path(root, b, "composition")
+        evidence = artifact_path(root, b, "evidence")
+    else:
+        stem = npc_slug.stem_for("npc", b.subject)
+        rdir = nroot / rng
+        draft = rdir / "draft" / f"{stem}.md"
+        composition = rdir / "gm" / f"{stem}.md"
+        evidence = rdir / "evidence" / f"{stem}.md"
     b.draft = _sha_file(draft)
-    b.composition = _sha_file(rdir / "gm" / f"{stem}.md")
+    b.composition = _sha_file(composition)
     b.authored = _sha_file(nroot.parent / "authored" / f"{slug}.authored.yaml")
-    b.evidence = _sha_file(rdir / "evidence" / f"{stem}.md")
+    b.evidence = _sha_file(evidence)
     if b.draft is None:
         b.status = "repair_required:draft_missing"
         return b

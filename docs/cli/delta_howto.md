@@ -641,3 +641,7 @@ to 400 with the CLI's text. No capability URL or token appears in any response o
 
 > The routes and the page are described from `specs/039-incremental-campaign-updates/contracts/http.md`;
 > check them against the running server before relying on a path.
+
+### Corrections to already published NPCs
+
+Use `summary_native npc-correction` for a signed correction that adds no chapter evidence. It publishes one exact batch to the designated NPC branch and preserves each member's chapter horizon. Rebind and later NPC deltas resolve the corrected draft and evidence from retained publication artifacts, so corrected history is inherited once. See [Publish a signed correction](npc_dossiers_howto.md#publish-a-signed-correction-without-replaying-a-chapter) for preview and recovery commands.

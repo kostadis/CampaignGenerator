@@ -9,6 +9,7 @@
  */
 import { ref, computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
+import NpcCorrection from './NpcCorrection.vue'
 import {
   fetchLineageStatus,
   createRenamePlan,
@@ -383,6 +384,8 @@ onMounted(async () => {
 
     <div v-if="error" class="banner banner-err" role="alert" data-testid="error-banner">{{ error }}</div>
     <div v-if="notice" class="banner banner-ok" role="status" data-testid="notice-banner">{{ notice }}</div>
+
+    <NpcCorrection :published="status?.published_slugs ?? []" @published="refreshAll" />
 
     <!-- Section 1: Saved plans & New plan -->
     <section class="card" data-testid="plan-section">
@@ -785,6 +788,15 @@ onMounted(async () => {
         </li>
       </ul>
       <p v-else class="muted" data-testid="lineage-chains-empty">No rename lineage recorded.</p>
+
+      <template v-if="status?.corrections?.length">
+        <h4>Published corrections</h4>
+        <ul>
+          <li v-for="correction in status.corrections" :key="correction.receipt">
+            <code>{{ correction.slug }}</code> — {{ correction.cause.reference }}
+          </li>
+        </ul>
+      </template>
 
       <h4>Retired dossiers</h4>
       <ul v-if="retiredRows.length" data-testid="retired-list">

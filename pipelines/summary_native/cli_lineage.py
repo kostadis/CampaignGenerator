@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -167,8 +168,36 @@ def _published_slugs(root: Path, log: dict[str, dict]) -> list[dict]:
             "run": entry.get("run"),
             "live_patched": live_patched,
             "has_predecessor": bool(entry.get("supersedes")),
+            **({"correction_head": entry["correction_head"]} if entry.get("correction_head") else {}),
         })
     return out
+
+
+def _correction_history(root: Path, entries: list[dict]) -> list[dict]:
+    from pipelines.summary_native.review.store import _reject_symlinks
+
+    result = []
+    seen: set[str] = set()
+    for entry in entries:
+        path = entry.get("correction_head")
+        while isinstance(path, str) and path not in seen and re.fullmatch(
+            r"docs/npcs/summary_native/corrections/receipts/[0-9a-f]{64}/[a-z0-9_-]+/receipt\.json", path,
+        ):
+            seen.add(path)
+            try:
+                receipt = json.loads(_reject_symlinks(root, root / path).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                break
+            if (not isinstance(receipt, dict) or receipt.get("kind") != "correction"
+                    or receipt.get("slug") != Path(path).parent.name
+                    or not isinstance(receipt.get("cause"), dict)
+                    or not isinstance(receipt.get("previous"), dict)):
+                break
+            previous = receipt["previous"]
+            result.append({"slug": receipt["slug"], "cause": receipt["cause"], "receipt": path,
+                           "prior_published_sha256": previous.get("published_sha256")})
+            path = previous.get("correction_head")
+    return result
 
 
 def _status(root: Path, args) -> int:
@@ -202,10 +231,14 @@ def _status(root: Path, args) -> int:
         rows = {slug: npc_lineage.chain(log[slug]) for slug in slugs}
         retired = all_retired
 
+    entries = ([log[slug] for slug in rows] if args.slug else list(log.values()))
+    corrections = _correction_history(root, entries + [node for entry in entries for node in npc_lineage.chain(entry)])
     lines = [f"{slug}: " + (" <- ".join(c["slug"] for c in chain) or "no predecessor") for slug, chain in rows.items()]
     lines += [f"retired {r['slug']} ({r['reason']}) by plan {r['plan_id']}" for r in retired]
+    lines += [f"corrected {row['slug']} ({row['cause'].get('reference', '')})" for row in corrections]
     _emit(args, {
         "lineage": rows,
+        "corrections": corrections,
         "retired": retired,
         "published_slugs": _published_slugs(root, log),
         "plans": npc_lineage.list_plans(root),

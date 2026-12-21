@@ -64,7 +64,7 @@ _GM_HEADER_RE = re.compile(
     r"\| authored sha256: (?P<authored>\S+) \| composed sha256: \S+ -->\n"
 )
 _DRAFT_HEADER_RE = re.compile(
-    r"\A<!-- summary_native npc draft \| npc: .*? \| range: (?P<range>\S+) \| run: (?P<run>\S+?)(?: \||\s*-->)"
+    r"\A<!-- summary_native npc draft \| npc: (?P<npc>.*?) \| range: (?P<range>\S+) \| run: (?P<run>\S+?)(?: \||\s*-->)"
 )
 _VERDICT_RE = re.compile(r"\*\*Verdict: (pass|fail)\*\*")
 
@@ -287,7 +287,7 @@ class SignoffFreshness:
 
 def signoff_freshness(root: Path, draft_path: Path, draft_sha256: str, *,
                       dependency_graph=None, graph_item: str | None = None,
-                      current_digests=None, probe=None) -> SignoffFreshness:
+                      current_digests=None, probe=None, accept_review=None) -> SignoffFreshness:
     """Whether authority holds a current sign-off for these exact draft bytes (spec 042 FR-011).
 
     Each ledger sign-off record is matched to its review item FIRST (approve, disposition, verdict,
@@ -300,7 +300,7 @@ def signoff_freshness(root: Path, draft_path: Path, draft_sha256: str, *,
 
     from pipelines.summary_native.authority import AuthorityError, ReviewDecisionRecord, load_ledger
     from pipelines.summary_native.review import custody as review_custody
-    from pipelines.summary_native.review.store import read_review_state, read_snapshot
+    from pipelines.summary_native.review.store import read_review_state
 
     root = Path(root).resolve()
     try:
@@ -330,9 +330,7 @@ def signoff_freshness(root: Path, draft_path: Path, draft_sha256: str, *,
             continue
         try:
             if record.review_id not in states:
-                _manifest, items, events, stale = read_review_state(root, record.review_id)
-                _manifest, custody, _items = read_snapshot(root, record.review_id)
-                states[record.review_id] = (_manifest, items, events, stale, custody)
+                states[record.review_id] = read_review_state(root, record.review_id, with_custody=True)
             manifest, items, events, stale, custody = states[record.review_id]
         except (OSError, ValueError):
             continue
@@ -394,7 +392,8 @@ def signoff_freshness(root: Path, draft_path: Path, draft_sha256: str, *,
         graph_stale = (dependency_graph is not None and graph_item is not None
                        and dependency_graph.item_stale(graph_item, current_digests or {}))
         if not custody_stale and not changed and record.item_id not in stale and not graph_stale:
-            return SignoffFreshness(True)
+            if accept_review is None or accept_review(manifest, custody, items, item, current):
+                return SignoffFreshness(True)
         if stale_best is None or record.recorded_at >= stale_best[0]:
             stale_best = (record.recorded_at, tuple(changed), record.review_id, manifest.generation)
     if stale_best is None:
@@ -716,7 +715,40 @@ def _read_json(path: Path) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
-def publication_entry(item: PublishItem, stamp: str, *, supersedes: dict | None = None) -> dict:
+def correction_artifact_paths(entry: dict, slug: str, read: Callable[[str], bytes | None]) -> dict[str, str]:
+    """Validate retained corrected artifacts, independently of chapter coverage."""
+    artifacts = entry.get("correction_artifacts")
+    if artifacts is None:
+        return {}
+    receipt = entry.get("correction_head")
+    base = f"docs/npcs/summary_native/corrections/receipts"
+    if (not isinstance(receipt, str) or not re.fullmatch(
+        rf"{base}/[0-9a-f]{{64}}/{re.escape(slug)}/receipt.json", receipt,
+    ) or not isinstance(artifacts, dict)
+            or set(artifacts) != {"draft", "composition", "evidence", "verification"}):
+        raise ValueError(f"invalid correction artifact locator for {slug}")
+    evidence = read(receipt)
+    try:
+        record = json.loads(evidence) if evidence is not None else None
+    except (ValueError, UnicodeError) as exc:
+        raise ValueError(f"invalid correction receipt for {slug}") from exc
+    if (not isinstance(record, dict) or record.get("kind") != "correction"
+            or record.get("slug") != slug or record.get("publication") != entry
+            or record.get("artifacts") != artifacts):
+        raise ValueError(f"missing or changed correction receipt for {slug}")
+    result = {}
+    for kind, record in artifacts.items():
+        path = f"{receipt.rsplit('/', 1)[0]}/{kind}.md"
+        data = read(path)
+        if (not isinstance(record, dict) or record.get("path") != path
+                or data is None or sha256_text(data) != record.get("sha256")):
+            raise ValueError(f"missing or changed corrected {kind} for {slug}")
+        result[kind] = path
+    return result
+
+
+def publication_entry(item: PublishItem, stamp: str, *, supersedes: dict | None = None,
+                      correction_head: str | None = None) -> dict:
     """The ordinary publish log entry for a fully validated NPC plan item.
 
     ``supersedes`` (spec 050) names the predecessor a rename retired; it is absent for an ordinary publication.
@@ -727,6 +759,8 @@ def publication_entry(item: PublishItem, stamp: str, *, supersedes: dict | None 
     }
     if supersedes is not None:
         entry["supersedes"] = supersedes
+    if correction_head is not None:
+        entry["correction_head"] = correction_head
     return entry
 
 
@@ -751,7 +785,9 @@ def prepare_member_publication(item: PublishItem, stamp: str,
 
     ``previous`` is the slug's existing log entry: a republish carries its ``supersedes`` lineage forward.
     """
-    entry = publication_entry(item, stamp, supersedes=(previous or {}).get("supersedes"))
+    prior = previous or {}
+    entry = publication_entry(item, stamp, supersedes=prior.get("supersedes"),
+                              correction_head=prior.get("correction_head"))
     digest = entry["published_sha256"]
     rendered = render_published(item.source, item.body, item.facts).encode()
     receipt = publication_receipt(
@@ -878,7 +914,9 @@ def publish(
             try:
                 text = render_published(it.source, it.body, it.facts)
                 stamp = clock().isoformat(timespec="seconds")
-                entry = publication_entry(it, stamp, supersedes=(log.get(it.slug) or {}).get("supersedes"))
+                prior = log.get(it.slug) or {}
+                entry = publication_entry(it, stamp, supersedes=prior.get("supersedes"),
+                                          correction_head=prior.get("correction_head"))
                 intent_id = f"{it.slug}-{entry['published_sha256'][:12]}-{stamp}"
                 if (receipt_dir is not None and it.target.is_file()
                         and it.target.read_text(encoding="utf-8") == text

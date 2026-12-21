@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import NpcLineage from './NpcLineage.vue'
+import NpcCorrection from './NpcCorrection.vue'
 import type { LineageStatus, LineagePlanDetail } from '../../api/npcLineage'
 
 const mocks = vi.hoisted(() => ({
@@ -14,6 +15,9 @@ const mocks = vi.hoisted(() => ({
   publishLineageLocal: vi.fn(),
   previewLineageRemote: vi.fn(),
   confirmLineageRemote: vi.fn(),
+  reviewCorrection: vi.fn(),
+  showCorrection: vi.fn(),
+  confirmCorrection: vi.fn(),
   designateNpcDestination: vi.fn(),
   retryNpcPublication: vi.fn(),
 }))
@@ -32,6 +36,9 @@ vi.mock('../../api/npcLineage', () => ({
   publishLineageLocal: (...args: unknown[]) => mocks.publishLineageLocal(...args),
   previewLineageRemote: (...args: unknown[]) => mocks.previewLineageRemote(...args),
   confirmLineageRemote: (...args: unknown[]) => mocks.confirmLineageRemote(...args),
+  reviewCorrection: (...args: unknown[]) => mocks.reviewCorrection(...args),
+  showCorrection: (...args: unknown[]) => mocks.showCorrection(...args),
+  confirmCorrection: (...args: unknown[]) => mocks.confirmCorrection(...args),
 }))
 
 vi.mock('../../api/delta', () => ({
@@ -356,4 +363,44 @@ describe('NpcLineage', () => {
     // Section 1 saved plans dropdown still retains its options.
     expect(w.get('[data-testid=saved-plan-select]').text()).toContain('plan-1')
   })
+})
+
+it('shows a correction refusal, invalidates a changed preview and recovers a saved CLI preview', async () => {
+  const preview = {
+    preview_sha256: 'a'.repeat(64), head: 'b'.repeat(40), destination: { branch_ref: 'refs/heads/published' },
+    cause: { kind: 'gm-ruling', reference: 'Harper Seat' },
+    members: [{ slug: 'harper-seat', draft: 'draft.md', approval: { review_id: 'review-1' }, diff: '+Harper Seat' }],
+  }
+  mocks.reviewCorrection.mockRejectedValueOnce(new Error('harper-seat: custody proof is missing'))
+  mocks.reviewCorrection.mockResolvedValueOnce(preview)
+  mocks.showCorrection.mockResolvedValueOnce(preview)
+  mocks.confirmCorrection.mockResolvedValueOnce({
+    publication_status: 'unconfirmed', request_id: 'request-1', local_reconciliation_pending: true,
+  })
+  mocks.retryNpcPublication.mockResolvedValueOnce({
+    publication_status: 'confirmed', request_id: 'request-1', local_reconciliation_pending: false,
+  })
+  const wrapper = mount(NpcCorrection, { props: { published: [] } })
+  const inputs = wrapper.findAll('input')
+  const click = async (label: string) => {
+    const node = wrapper.findAll('button').find(button => button.text() === label)
+    expect(node).toBeDefined()
+    await node!.trigger('click')
+    await flushPromises()
+  }
+  await inputs[0].setValue('harper-seat')
+  await inputs[1].setValue('draft.md')
+  await inputs[2].setValue('Harper Seat')
+  await click('Check correction')
+  expect(wrapper.get('[role="alert"]').text()).toContain('custody proof is missing')
+  await click('Save correction preview')
+  await inputs[2].setValue('Changed')
+  expect(wrapper.text()).not.toContain('Confirm correction publication')
+  await click('Load correction preview')
+  await click('Confirm correction publication')
+  expect(mocks.confirmCorrection).toHaveBeenCalledWith(preview.preview_sha256)
+  expect(wrapper.text()).toContain('Local reconciliation is pending')
+  await click('Retry request')
+  expect(mocks.retryNpcPublication).toHaveBeenCalledWith('request-1')
+  expect(wrapper.text()).toContain('Publication confirmed')
 })

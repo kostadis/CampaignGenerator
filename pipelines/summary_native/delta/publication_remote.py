@@ -348,6 +348,15 @@ class PublicationRemote:
             raise PublicationRemoteError(f"publication path is not a regular tracked file: {path}")
         return mode, blob.decode()
 
+    def regular_blob_id(self, revision: str, path: str) -> str | None:
+        """Identity of a regular tree entry without reading its content."""
+        blob = self._regular_blob_at(revision, path)
+        return blob[1] if blob else None
+
+    def blob_id(self, data: bytes) -> str:
+        """Compute the repository-format Git identity of retained content."""
+        return _oid(_git(self.git_root, "hash-object", "--stdin", input_bytes=data).stdout.decode().strip())
+
     def list_paths(self, revision: str, prefix: str) -> tuple[str, ...]:
         output = _git(self.git_root, "ls-tree", "--full-tree", "-r", "--name-only", "-z",
                       _oid(revision), "--", self._repo_path(prefix.rstrip("/"))).stdout
@@ -501,6 +510,7 @@ def _verify_baseline(read: Callable[[str], bytes | None], label: str, *,
             if not isinstance(digest, str) or not _SHA256.fullmatch(digest) or target is None:
                 raise ValueError(f"missing published target or digest for {slug}")
             _check_supersedes(read, log, slug, entry.get("supersedes"))
+            npc_publish.correction_artifact_paths(entry, slug, read)
             if (lineage_exempt is not None and slug == lineage_exempt.slug
                     and hashlib.sha256(target).hexdigest() == lineage_exempt.file_sha256
                     and entry == lineage_exempt.log_entry):

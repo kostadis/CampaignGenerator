@@ -10,6 +10,7 @@ Principle XII: exact CLI option spellings in ``_LINEAGE_FLAG_ORDER`` / ``_REMOTE
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -216,3 +217,68 @@ async def remote_confirm(request: Request, plan_id: str, body: RemoteConfirmBody
         json=True,
     )
     return await _run_json(argv, cwd=root, timeout_seconds=_REMOTE_CONFIRM_TIMEOUT)
+
+
+class CorrectionMember(BaseModel):
+    slug: str
+    draft: str
+
+
+class CorrectionSelection(BaseModel):
+    members: list[CorrectionMember]
+
+
+class CorrectionReview(CorrectionSelection):
+    cause_kind: str
+    cause_ref: str
+
+
+def build_correction_argv(command: str, root: str, *, members: Iterable[CorrectionMember] = (),
+                          **flags: Any) -> list[str]:
+    order = ("cause_kind", "cause_ref", "preview_sha")
+    argv = [*_cli_prefix(), "npc-correction", command, "--campaign-dir", root]
+    # Use --flag=value so a typed value remains one value at the CLI boundary.
+    argv.extend(f"--member={member.slug}={member.draft}" for member in members)
+    unknown = set(flags) - set(order)
+    if unknown:
+        raise ValueError(f"unknown NPC correction flags: {sorted(unknown)}")
+    argv.extend(f"--{key.replace('_', '-')}={flags[key]}" for key in order if key in flags)
+    argv.append("--json")
+    return argv
+
+
+@router.post("/corrections/custody")
+async def correction_prepare(request: Request, body: CorrectionSelection):
+    root = _root(request)
+    return await _run_json(build_correction_argv("custody-prepare", root, members=body.members), cwd=root)
+
+
+async def _correction_review(request: Request, body: CorrectionReview, command: str):
+    root = _root(request)
+    return await _run_json(build_correction_argv(command, root, members=body.members,
+                                                cause_kind=body.cause_kind, cause_ref=body.cause_ref), cwd=root)
+
+
+@router.post("/corrections/preflight")
+async def correction_preflight(request: Request, body: CorrectionReview):
+    return await _correction_review(request, body, "preflight")
+
+
+@router.post("/corrections/preview")
+async def correction_preview(request: Request, body: CorrectionReview):
+    return await _correction_review(request, body, "preview")
+
+
+@router.get("/corrections/preview/{digest}")
+async def correction_show(request: Request, digest: str):
+    root = _root(request)
+    return await _run_json(build_correction_argv("show", root, preview_sha=digest), cwd=root)
+
+
+@router.post("/corrections/confirm")
+async def correction_confirm(request: Request, body: RemoteConfirmBody):
+    root = _root(request)
+    if not body.preview_sha:
+        raise HTTPException(status_code=400, detail="A correction preview digest is required.")
+    return await _run_json(build_correction_argv("confirm", root, preview_sha=body.preview_sha),
+                           cwd=root, timeout_seconds=_REMOTE_CONFIRM_TIMEOUT)

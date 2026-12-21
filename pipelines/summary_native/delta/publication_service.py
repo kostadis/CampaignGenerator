@@ -143,6 +143,10 @@ def _eligibility(root: Path, plan: DeltaPlan, rows: list[dict], remote: Publicat
     graph = npc_update.load_graph(root, plan.plan_id)
     tracked_changes = set(_tracked_inputs(root, plan, graph, rows, remote, head))
     issues = {path: "authoritative input differs from the publication branch" for path in sorted(tracked_changes)}
+    for row in npc_update.stale_correction_members(rows, log):
+        issues[f"{schema.NPCS_DIR}/{row['slug']}.md"] = (
+            f"{row['subject']}: published correction changed the baseline; draft and review this delta again"
+        )
     verdicts, reviewed = {}, {}
     source_root = Path(plan.campaign_root) if plan.campaign_root is not None else root
     selected_sources = {Path(source.path).relative_to(source_root).as_posix(): source.sha256 for source in plan.sources}
@@ -659,7 +663,12 @@ def publication_status(root: Path, plan_id: str | None = None, request_id: str |
     def status(record: PublicationAttempt) -> dict:
         with journal.lock(record.request.request_id):
             attempt = journal.read(record.request.request_id)
-            recovery, resolved = _recover(root, journal, attempt, remote, reconcile=False)
+            from . import publication_correction
+
+            if publication_correction.is_correction_request(attempt.request):
+                recovery, resolved = publication_correction.recover(root, remote, journal, attempt, reconcile=False)
+            else:
+                recovery, resolved = _recover(root, journal, attempt, remote, reconcile=False)
             return resolved or _result(
                 "unconfirmed", attempt.request, remote.destination.to_dict(), recovery=recovery,
                 reason="publication may be retried using the saved request ID",
@@ -679,9 +688,11 @@ def retry_publication(root: Path, request_id: str) -> dict:
     root = root.resolve()
     remote = PublicationRemote.load(root)
     journal = AttemptJournal(root, campaign_id=remote.destination.campaign_id)
-    from . import publication_lineage
+    from . import publication_correction, publication_lineage
 
     peek = journal.read(request_id)
+    if peek is not None and publication_correction.is_correction_request(peek.request):
+        return publication_correction.retry(root, request_id)
     if peek is not None and publication_lineage.is_lineage_request(peek.request):  # rename or retire (spec 050)
         return publication_lineage.retry_lineage(root, request_id)  # takes the request lock itself
     with journal.lock(request_id):

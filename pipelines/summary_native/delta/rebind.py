@@ -197,10 +197,23 @@ def _npc_carried(root: Path, old: DeltaPlan, new: DeltaPlan) -> tuple[list[dict]
     carried: list[dict] = []
     if old_proj != new_proj:
         return carried, new_proj
+    from pipelines.summary_native import npc_publish
+    from . import npc_baseline, npc_update
+
+    state_path = npc_update._state_path(root, old.plan_id)
+    stale_members = set()
+    if state_path.is_file():
+        log = npc_publish.read_publish_log(root, npc_baseline.npc_root_for(root))
+        stale_members = {
+            row["slug"] for row in npc_update.stale_correction_members(read_json(state_path)["members"], log)
+        }
     old_digest = plan_digest(old)
     for scope in rb.APPROVAL_SCOPES:
         path = rb.binding_path(root, old.plan_id, "npc", scope)
-        if path.is_file() and read_json(path).get("plan_sha256") == old_digest:
+        if not path.is_file():
+            continue
+        record = read_json(path)
+        if record.get("plan_sha256") == old_digest and not stale_members.intersection(record.get("members", ())):
             carried.append({"scope": scope, "plan_sha256_from": old_digest})
     return carried, new_proj
 

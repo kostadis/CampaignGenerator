@@ -328,6 +328,8 @@ def build_parser() -> argparse.ArgumentParser:
     add_review_parser(sub)
     from pipelines.summary_native.cli_lineage import add_parser as add_lineage_parser
     add_lineage_parser(sub)
+    from pipelines.summary_native.cli_correction import add_parser as add_correction_parser
+    add_correction_parser(sub)
     from pipelines.summary_native.delta.cli import add_delta_parser
     add_delta_parser(sub)
     return parser
@@ -384,6 +386,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "review":
         from pipelines.summary_native.review.cli import run as run_review
         return run_review(args)
+    if args.command == "npc-correction":
+        from pipelines.summary_native.cli_correction import run as run_correction
+        return run_correction(args)
     if args.command == "npc-lineage":
         from pipelines.summary_native.cli_lineage import run as run_lineage
         return run_lineage(args)

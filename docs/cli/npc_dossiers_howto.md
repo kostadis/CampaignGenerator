@@ -1100,3 +1100,24 @@ verification is deterministic and model-free, and never submits an LLM call.
 - It cannot judge whether a draft is *good*. Verification proves every quote is
   real, every citation points at this NPC's own evidence and every manual edit was
   used. Whether the dossier reads right is yours to decide before you publish it.
+
+## Publish a signed correction without replaying a chapter
+
+Use this workflow for an existing summary-native dossier that needs a reviewed wording correction at its current location. Prepare and sign each exact draft through the existing review workflow. Choose the published slug and its signed campaign-relative draft path explicitly for each member. A correction batch may use different review ranges. Its published chapter coverage and existing history stay intact.
+
+```bash
+summary_native npc-correction preflight \
+  --member harper-seat=docs/npcs/summary_native/ch002-061/draft/npc_harper-seat.md \
+  --cause-kind gm-ruling --cause-ref 'Harper Seat wording'
+summary_native npc-correction preview \
+  --member harper-seat=docs/npcs/summary_native/ch002-061/draft/npc_harper-seat.md \
+  --cause-kind gm-ruling --cause-ref 'Harper Seat wording'
+summary_native npc-correction show --preview-sha SHA
+summary_native npc-correction confirm --preview-sha SHA
+```
+
+Repeat `--member` for every dossier governed by the same correction. Use `--cause-kind summary` to cite a corrected summary. Before confirming, review the diff and designated branch. A changed input, sign-off, baseline or branch head requires a new preview, and a failure holds the entire batch.
+
+If preflight reports missing legacy custody proof, run `summary_native npc-correction custody-prepare` with the same member flags. That explicit step reads only the bound chapter files on the designated branch to prove their exact bytes. It keeps the existing native draft sign-off when the files match. A decision bound to a different chapter-delta publication requires a native content sign-off on the exact draft before it can be used here. Preflight, preview and confirmation use the saved proof and Git tree metadata for chapter checks.
+
+The same workflow is available in Grounding → NPC Lineage. A saved preview digest works both there and at the CLI. If delivery is uncertain, use the saved request ID with `summary_native delta npc status --request-id ID` or `summary_native delta npc retry --request-id ID`. Retry recovers the original publication and can finish local reconciliation when the expected files still match. If a local authority transaction was interrupted, complete it through the existing authority recovery workflow before retrying. A divergent local file remains pending for the GM to reconcile.

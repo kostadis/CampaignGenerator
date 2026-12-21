@@ -275,3 +275,6 @@ export const retryNpcPublication = (requestId: string) =>
 export function applyGrounding(planId: string, previewSha: string, onLine?: (l: string) => void) {
   return streamStage(`/plans/${encodeURIComponent(planId)}/grounding/apply`, { preview_sha: previewSha }, onLine)
 }
+
+export const fetchNpcPublicationRequest = (requestId: string) =>
+  publicationResult(readDelta(`${npcPath}/publication/status?request_id=${encodeURIComponent(requestId)}`))

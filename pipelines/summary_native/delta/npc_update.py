@@ -176,14 +176,8 @@ def split_sections(text: str) -> list[tuple[str, str]]:
     return [(h, "".join(lines)) for h, lines in out]
 
 
-def _baseline_draft_path(root: Path, baseline: npc_baseline.NpcBaseline) -> Path:
-    rng = baseline.publication.get("range")
-    stem = npc_slug.stem_for("npc", baseline.subject)
-    return npc_baseline.npc_root_for(root) / str(rng) / "draft" / f"{stem}.md"
-
-
 def _read_prior(root: Path, baseline: npc_baseline.NpcBaseline) -> str:
-    text = _baseline_draft_path(root, baseline).read_text(encoding="utf-8")
+    text = npc_baseline.artifact_path(root, baseline, "draft").read_text(encoding="utf-8")
     return re.sub(r"\A<!--.*?-->[ \t]*\n", "", text, count=1, flags=re.DOTALL)
 
 
@@ -256,9 +250,7 @@ def _inherited_spans(root: Path, member: Member, forms: set[str], *, allow_histo
     """
     bl = member.baseline
     assert bl is not None and member.prior_text is not None
-    nroot = npc_baseline.npc_root_for(root)
-    stem = npc_slug.stem_for("npc", bl.subject)
-    pack = nroot / str(bl.publication.get("range")) / "evidence" / f"{stem}.md"
+    pack = npc_baseline.artifact_path(root, bl, "evidence")
     if pack.is_file():
         member.reads["reused_artifact"] += 1
         rel, sha = _rel(root, pack), _sha_file(pack)
@@ -690,11 +682,25 @@ def draft(campaign_dir: Path | str, plan: DeltaPlan, *, backend: str | None = No
     historical_parse = None
     if allow_historical_parse:
         historical_parse = {"plan_id": plan.plan_id, "subjects": sorted(chapters_read), "chapters_read": chapters_read}
-    write_json(_state_path(root, plan.plan_id), {
+    state_path = _state_path(root, plan.plan_id)
+    if code == 0 and not dump_only:
+        correction_heads = {
+            m.slug: m.baseline.publication.get("correction_head") for m in members if m.baseline
+        }
+    elif state_path.is_file():
+        correction_heads = {
+            row["slug"]: row.get("baseline_correction_head") for row in read_json(state_path)["members"]
+        }
+    else:
+        correction_heads = {}
+    write_json(state_path, {
         "plan_id": plan.plan_id, "range": range_name(since, until), "since": since, "until": until,
         "members": [{"subject": m.subject, "slug": m.slug, "stem": m.stem, "disposition": m.entry.disposition,
                      "horizon": m.horizon,
-                     "associations": [a.id for a in m.assocs]} for m in members],
+                     "associations": [a.id for a in m.assocs],
+                     **({"baseline_correction_head": correction_heads[m.slug]}
+                        if correction_heads.get(m.slug) else {})}
+                    for m in members],
         "read_counts": reads, "historical_parse": historical_parse, "drops": spec.drops, "exit_code": code})
     verify: dict[str, dict] = {}
     if not dump_only:
@@ -729,6 +735,12 @@ def load_state(campaign_dir: Path | str, plan_id: str) -> dict:
     if not p.is_file():
         raise DeltaRefusal(f"no NPC drafts recorded for plan {plan_id}; run `delta npc draft` first", EXIT_USAGE)
     return read_json(p)
+
+
+def stale_correction_members(rows: Iterable[dict], log: dict) -> list[dict]:
+    """Find candidates drafted before a new correction entered their lineage."""
+    return [row for row in rows if (head := log.get(row["slug"], {}).get("correction_head"))
+            and head != row.get("baseline_correction_head")]
 
 
 def verify(campaign_dir: Path | str, plan: DeltaPlan, *, subjects: Iterable[str] | None = None) -> dict[str, dict]:
