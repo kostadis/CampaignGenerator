@@ -1,5 +1,7 @@
 # CLI tools reference
 
+See the [CLI coverage audit](capability-inventory.md) for the 38 surveyed commands, verified UI choices, pending reviews and GM exemptions at revision `8f8b364`.
+
 Per-script invocations and flags. All scripts auto-detect `config.yaml` from CWD, falling back to `<script-dir>/config/config.yaml`.
 
 ## Shared flag: `--batch` (Message Batches, 50% cost)
