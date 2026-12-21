@@ -48,6 +48,7 @@ export interface SavedLineagePlan {
 export interface LineageStatus {
   lineage: Record<string, LineageChainNode[]>
   retired: RetiredRecord[]
+  corrections?: { slug: string; cause: { kind: string; reference: string }; receipt: string }[]
   published_slugs: PublishedSlugSummary[]
   plans: SavedLineagePlan[]
   destination_configured: boolean
@@ -228,6 +229,44 @@ export async function confirmLineageRemote(planId: string, previewSha: string): 
           return inner as unknown as NpcPublicationResult
         }
       }
+    }
+    throw error
+  }
+}
+
+export interface CorrectionMember {
+  slug: string
+  draft: string
+}
+
+export interface CorrectionSelection {
+  members: CorrectionMember[]
+  cause_kind: 'summary' | 'gm-ruling'
+  cause_ref: string
+}
+
+export interface CorrectionPreview {
+  preview_sha256: string
+  head: string
+  destination: NpcPublicationDestination
+  cause: { kind: string; reference: string }
+  members: (CorrectionMember & { diff: string; approval: { review_id: string } })[]
+}
+
+const correctionBase = `${LINEAGE_BASE}/corrections`
+export const prepareCorrectionCustody = (members: CorrectionMember[]) =>
+  postLineage(`${correctionBase}/custody`, { members })
+export const reviewCorrection = (mode: 'preflight' | 'preview', selection: CorrectionSelection) =>
+  postLineage<CorrectionPreview>(`${correctionBase}/${mode}`, selection)
+export const showCorrection = (digest: string) =>
+  readLineage<CorrectionPreview>(`${correctionBase}/preview/${encodeURIComponent(digest)}`)
+export async function confirmCorrection(digest: string): Promise<NpcPublicationResult> {
+  try {
+    return await postLineage<NpcPublicationResult>(`${correctionBase}/confirm`, { preview_sha: digest })
+  } catch (error) {
+    if (error instanceof ApiError && error.data && typeof error.data === 'object'
+        && 'publication_status' in error.data) {
+      return error.data as NpcPublicationResult
     }
     throw error
   }

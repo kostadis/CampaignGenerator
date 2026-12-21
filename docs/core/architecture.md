@@ -549,3 +549,7 @@ When you need depth on one area, read the matching file:
 | Retrieval architecture | [`docs/rlm/retrieval_architecture.md`](../rlm/retrieval_architecture.md) |
 | Per-tool input/output formats | [`docs/specs/formats.md`](../specs/formats.md) |
 | Configuration storage / schema / load & save across CLI + UI + server | [`docs/core/configuration.md`](configuration.md), [`docs/config/schema.md`](../config/schema.md) |
+
+### NPC correction publication
+
+The summary-native CLI publishes explicit batches of same-dossier corrections through the existing NPC destination and publication journal. It verifies the selected exact draft and composition, native approval, retained chapter custody and a preview of the exact destination head before submitting one commit. The NPC lineage routes forward to that CLI. Correction receipts preserve predecessor lineage and identify the retained draft and evidence separately from the published chapter horizon, which later delta baseline readers keep intact.

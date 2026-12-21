@@ -191,3 +191,29 @@ def test_delta_destination_forwards_lineage_plan(tmp_path, monkeypatch):
     assert r.status_code == 200, r.text
     assert captured and "--lineage-plan" in captured[0]
     assert captured[0][captured[0].index("--lineage-plan") + 1] == "plan-abc"
+
+
+def test_cli_preview_can_be_loaded_and_confirmed_via_http(tmp_path, monkeypatch, capsys):
+    from pipelines.summary_native.delta import publication_correction
+    from tests._npc_correction_support import CorrectionWorld
+
+    world = CorrectionWorld(tmp_path, capsys)
+    monkeypatch.setattr(summary_native_lineage, "_cli_prefix",
+                        lambda: [sys.executable, "-m", "pipelines.summary_native.cli"])
+    # The editable installation can point at the main checkout when a subprocess
+    # starts in the campaign instead of the feature worktree.
+    monkeypatch.setenv("PYTHONPATH", str(Path(__file__).resolve().parents[1]))
+    client = _make_client(world.root)
+    base = "/api/summary-native/npc-lineage/corrections"
+    members = [dict(zip(("slug", "draft"), member.split("=", 1))) for member in world.members]
+    selection = {"members": members, "cause_kind": "gm-ruling", "cause_ref": "Harper Seat"}
+    refused = client.post(base + "/preflight", json=selection)
+    assert refused.status_code == 422 and refused.json()["issues"]
+    prepared = client.post(base + "/custody", json={"members": members})
+    assert prepared.status_code == 200, prepared.text
+    record = publication_correction.preview(world.root, world.members, "gm-ruling", "Harper Seat")
+    digest = record["preview_sha256"]
+    assert client.get(f"{base}/preview/{digest}").json() == record
+    assert client.post(base + "/preview", json=selection).json() == record
+    confirmed = client.post(base + "/confirm", json={"preview_sha": digest})
+    assert confirmed.status_code == 200 and confirmed.json()["published"], confirmed.text

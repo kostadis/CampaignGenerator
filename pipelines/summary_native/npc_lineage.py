@@ -468,6 +468,7 @@ def supersedes_record(old_slug: str, old_entry: dict, observed_sha: str, plan_id
         "published_at": old_entry.get("published_at"),
         "lineage_plan": plan_id,
         "supersedes": old_entry.get("supersedes"),
+        **({"correction_head": old_entry["correction_head"]} if "correction_head" in old_entry else {}),
     }
 
 
