@@ -567,8 +567,8 @@ def main() -> None:
             portrait_id = img_by_slug.get(norm_slug)
             extra: dict[str, Any] = {}
             if portrait_id is None and norm_slug in public_portraits:
-                extra["displaySidebar"] = True
-                extra["sidepanelcontenttop"] = f"[img:{public_portraits[norm_slug]}|center|320]"
+                full_bb = f"[img:{public_portraits[norm_slug]}|right|300]\n\n{full_bb}"
+                extra["sidepanelcontenttop"] = ""
             upsert_article(
                 client,
                 args.world_id,
