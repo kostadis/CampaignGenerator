@@ -62,6 +62,58 @@ HARPTOS_MONTHS = {
 }
 HARPTOS_FESTIVALS = {"midwinter", "greengrass", "midsummer", "shieldmeet", "highharvestide", "feast of the moon"}
 
+GREYHAWK_MONTHS = {
+    "needfest": 1,
+    "fireseek": 1,
+    "readying": 2,
+    "coldeven": 3,
+    "growfest": 3,
+    "planting": 4,
+    "flocktime": 5,
+    "wealsun": 6,
+    "richfest": 6,
+    "reaping": 7,
+    "goodmonth": 8,
+    "harvester": 9,
+    "brewfest": 9,
+    "patchwall": 10,
+    "ready'reat": 11,
+    "readyreat": 11,
+    "sunsebb": 12,
+}
+GREYHAWK_FESTIVALS = {"needfest", "growfest", "richfest", "brewfest"}
+
+TIMELINE_DEFS = {
+    "main": {
+        "title": "History of the Interconnected Realms",
+        "center_year": 1492,
+        "description": "Shared Faerun Harptos timeline across Tyranny of Dragons, Storm Giants, Out of the Abyss, and Phandalin.",
+    },
+    "greyhawk": {
+        "title": "History of Oerth (Greyhawk CY)",
+        "center_year": 585,
+        "description": "Shared Greyhawk Common Year (CY) timeline across Original ToEE (576 CY) and Drow Empire (595–596 CY).",
+    },
+    "barovia": {
+        "title": "Days in Barovia (Curse of Strahd)",
+        "center_year": 735,
+        "description": "Day-by-day chronicle of the party's 28 days in Barovia under the shadow of Castle Ravenloft.",
+    },
+}
+
+CAMPAIGN_TIMELINE = {
+    "todq": "main",
+    "stormgiants": "main",
+    "out-of-the-abyss": "main",
+    "Phandalin": "main",
+    "Hillsfar": "main",
+    "obelisk": "main",
+    "original-group-toee": "greyhawk",
+    "toee": "greyhawk",
+    "drow-empire": "greyhawk",
+    "curse-of-strahd": "barovia",
+}
+
 
 class WorldAnvilClient:
     def __init__(self, app_key: str, auth_token: str, pacing: float = 0.5) -> None:
@@ -346,23 +398,37 @@ def upsert_article(
     return rec
 
 
-def _parse_harptos_date(date_str: str, fallback_year: int | None = None) -> tuple[int, int, int] | None:
-    """Parse a Harptos date like '7 Alturiak 1490', 'Midwinter 1494', or '12 Eleasis'."""
+def _parse_campaign_date(
+    date_str: str,
+    calendar_kind: str = "harptos",
+    fallback_year: int | None = None,
+) -> tuple[int, int, int] | None:
+    """Parse a Harptos (DR), Greyhawk (CY), or Barovia ('Day N') date into (year, month 1..12, day)."""
     cleaned = re.sub(r"[*_`]", "", date_str).strip()
     cleaned = re.sub(r"^(?:about|on or before|circa|~)\s+", "", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r",.*$", "", cleaned).strip()
+
+    if calendar_kind == "barovia":
+        dm = re.search(r"day\s+(\d{1,3})", cleaned, flags=re.IGNORECASE)
+        if not dm:
+            return None
+        return (735, 1, int(dm.group(1)))
+
+    months = GREYHAWK_MONTHS if calendar_kind == "greyhawk" else HARPTOS_MONTHS
+    festivals = GREYHAWK_FESTIVALS if calendar_kind == "greyhawk" else HARPTOS_FESTIVALS
+
     dm = re.search(
-        r"^(?:(\d{1,2})\s+)?([A-Za-z][A-Za-z ]+?)(?:\s+(\d{3,4})(?:\s*(?:DR|CY))?)?$",
+        r"^(?:(\d{1,2})\s+)?([A-Za-z][A-Za-z' ]+?)(?:\s+(\d{3,4})(?:\s*(?:DR|CY))?)?$",
         cleaned,
     )
     if not dm:
         return None
     month_name = dm.group(2).strip().lower()
-    day = int(dm.group(1)) if dm.group(1) else (31 if month_name in HARPTOS_FESTIVALS else 1)
+    day = int(dm.group(1)) if dm.group(1) else (31 if month_name in festivals else 1)
     year = int(dm.group(3)) if dm.group(3) else fallback_year
-    if year is None or month_name not in HARPTOS_MONTHS:
+    if year is None or month_name not in months:
         return None
-    return (year, HARPTOS_MONTHS[month_name], day)
+    return (year, months[month_name], day)
 
 
 def classify_event_significance(camp_slug: str, group_id: str, what: str) -> int:
@@ -371,7 +437,7 @@ def classify_event_significance(camp_slug: str, group_id: str, what: str) -> int
     0 = Trivial/Personal (local party scale)
     1 = Minor/Regional   (town / regional scale)
     2 = Important/National (major faction / city-state / realm politics)
-    3 = Major/Global     (realm-wide events affecting everyone across Faerun)
+    3 = Major/Global     (realm-wide events affecting everyone)
     """
     w = what.lower()
     g = group_id.lower()
@@ -382,8 +448,15 @@ def classify_event_significance(camp_slug: str, group_id: str, what: str) -> int
         "third council",
         "the maelstrom",
         "the wedding feast",
+        "twelve seconds",
+        "end of strahd",
     )
-    if w == "sloobludop" or any(k in w for k in global_keywords):
+    if (
+        w in ("sloobludop", "zuggtmoy")
+        or any(k in w for k in global_keywords)
+        or (camp_slug == "original-group-toee" and g == "zugg")
+        or (camp_slug == "drow-empire" and g == "lolth")
+    ):
         return 3
 
     # Downtime / travel / personal interludes are always local/personal (0)
@@ -416,6 +489,11 @@ def classify_event_significance(camp_slug: str, group_id: str, what: str) -> int
         "only viable shipper",
         "outside leilon",
         "wayside inn",
+        "shopping at walter",
+        "seven days in hiding",
+        "waiting for the portal",
+        "questions for halete",
+        "on to fax",
     )
     if any(k in w for k in local_keywords):
         return 0
@@ -457,6 +535,32 @@ def classify_event_significance(camp_slug: str, group_id: str, what: str) -> int
         if g in ("axe", "dragon", "thunder", "city"):
             return 1
 
+    if camp_slug == "original-group-toee":
+        if g == "nulb":
+            return 2 if "battle of nulb" in w else 0
+        if g == "temple":
+            return 2 if "prince thrommel" in w else 1
+        if g in ("greater", "earth", "water", "air", "fire"):
+            return 2
+
+    if camp_slug == "drow-empire":
+        if g == "farjvad":
+            return 0
+        if g in ("fax", "isle", "forge", "fey", "giants"):
+            return 1
+        if g in ("vallaki", "lizard", "rampart", "capital"):
+            if "citadel falls" in w or "empress" in w:
+                return 3
+            return 2
+
+    if camp_slug == "curse-of-strahd":
+        if g in ("death", "village"):
+            return 0
+        if g in ("vallaki", "west", "hunt"):
+            return 1
+        if g in ("castle", "argyn", "north"):
+            return 2
+
     return 1
 
 
@@ -468,14 +572,18 @@ def parse_campaign_calendar(
         return []
     events: list[dict[str, Any]] = []
     prefix = f"[{camp_tag}] " if camp_tag else ""
+    tl_key = CAMPAIGN_TIMELINE.get(camp_slug, "main")
+    cal_kind = "greyhawk" if tl_key == "greyhawk" else ("barovia" if tl_key == "barovia" else "harptos")
 
     if cal_path.suffix.lower() == ".json":
         data = json.loads(cal_path.read_text(encoding="utf-8"))
         groups = {g["id"]: g.get("name", "") for g in data.get("groups", []) if isinstance(g, dict) and g.get("id")}
+        era_suffix = " CY" if cal_kind == "greyhawk" else (" DR" if cal_kind == "harptos" else "")
+
         for idx, ev in enumerate(data.get("events", []), 1):
             from_str = str(ev.get("from", "")).strip()
             to_str = str(ev.get("to", "")).strip()
-            parsed = _parse_harptos_date(from_str)
+            parsed = _parse_campaign_date(from_str, calendar_kind=cal_kind)
             if not parsed:
                 continue
             year, month, day = parsed
@@ -484,7 +592,10 @@ def parse_campaign_calendar(
             desc = str(ev.get("desc", "")).strip()
             group_id = str(ev.get("group", "")).strip()
             arc_name = groups.get(group_id, "")
-            display_date = f"{from_str} DR" if (not to_str or to_str == from_str) else f"{from_str} – {to_str} DR"
+            if not to_str or to_str == from_str:
+                display_date = f"{from_str}{era_suffix}"
+            else:
+                display_date = f"{from_str} – {to_str}{era_suffix}"
             title = f"{prefix}{what}" if what else f"{prefix}{chapters}"
             parts = []
             if chapters:
@@ -494,6 +605,7 @@ def parse_campaign_calendar(
             events.append(
                 {
                     "key": f"{camp_slug}:ev:{idx}:{year}-{month}-{day}",
+                    "timeline": tl_key,
                     "title": title[:120],
                     "year": str(year),
                     "month": month,
@@ -504,11 +616,60 @@ def parse_campaign_calendar(
                     "tags": camp_tag,
                 }
             )
+
+        # Also parse companion multi-realm calendar parts (e.g. drow-empire/player_calendar_beyond.json)
+        for part_name in data.get("parts", []):
+            part_path = cal_path.parent / part_name
+            if not part_path.exists():
+                continue
+            pdata = json.loads(part_path.read_text(encoding="utf-8"))
+            pgroups = {g["id"]: g.get("name", "") for g in pdata.get("groups", []) if isinstance(g, dict) and g.get("id")}
+            prealms = {r["id"]: r.get("name", "") for r in pdata.get("realms", []) if isinstance(r, dict) and r.get("id")}
+            # Place off-Oerth events chronologically between 18 Goodmonth 595 and 15 Fireseek 596 CY
+            # using days 19..30 of Goodmonth (month 8) 595 so they sort cleanly between Ch. 26 and Ch. 52.
+            for b_idx, ev in enumerate(pdata.get("events", []), 1):
+                from_str = str(ev.get("from", "")).strip()
+                to_str = str(ev.get("to", "")).strip()
+                what = str(ev.get("what", "")).strip()
+                chapters = str(ev.get("chapters", "")).strip()
+                desc = str(ev.get("desc", "")).strip()
+                group_id = str(ev.get("group", "")).strip()
+                realm_id = str(ev.get("realm", "")).strip()
+                arc_name = pgroups.get(group_id, "")
+                realm_name = prealms.get(realm_id, "Beyond Oerth")
+                day_span = from_str if (not to_str or to_str == from_str) else f"{from_str}–{to_str}"
+                display_date = f"Beyond Oerth ({realm_name}, {day_span})"
+                title = f"{prefix}{what}" if what else f"{prefix}{chapters}"
+                parts = []
+                if chapters:
+                    parts.append(f"**{chapters}**" + (f" ({arc_name})" if arc_name else ""))
+                if desc:
+                    parts.append(desc)
+                # Spread across Goodmonth 19..28 then Harvester 1..28 of 595 CY
+                sort_day = 18 + b_idx
+                sort_month = 8 if sort_day <= 28 else 9
+                sort_day = sort_day if sort_day <= 28 else (sort_day - 28)
+                events.append(
+                    {
+                        "key": f"{camp_slug}:beyond:{b_idx}:595-{sort_month}-{sort_day}",
+                        "timeline": tl_key,
+                        "title": title[:120],
+                        "year": "595",
+                        "month": sort_month,
+                        "day": sort_day,
+                        "display_date": display_date,
+                        "content": "\n\n".join(parts) or title,
+                        "significance": classify_event_significance(camp_slug, group_id, what),
+                        "tags": camp_tag,
+                    }
+                )
+
         return events
 
     # Fallback: Markdown table in docs/arcs/calendar.md or *calendar*.md
     text = cal_path.read_text(encoding="utf-8")
     current_year: int | None = None
+    era_suffix = " CY" if cal_kind == "greyhawk" else (" DR" if cal_kind == "harptos" else "")
     for idx, line in enumerate(text.splitlines(), 1):
         ym = re.search(r"\b(14\d\d|13\d\d|5\d\d)\s*(?:DR|CY)\b", line)
         if (line.startswith("#") or line.startswith(">")) and ym:
@@ -517,9 +678,9 @@ def parse_campaign_calendar(
             cols = [c.strip() for c in line.strip().strip("|").split("|")]
             if len(cols) >= 6 and cols[0].lower() not in ("ch.", "chapter", "date", "harptos date"):
                 # | Ch. | Days | Starts | Ends | How dated | Basis | Source |
-                parsed = _parse_harptos_date(cols[2], fallback_year=current_year)
+                parsed = _parse_campaign_date(cols[2], calendar_kind=cal_kind, fallback_year=current_year)
                 if not parsed:
-                    parsed = _parse_harptos_date(cols[3], fallback_year=current_year)
+                    parsed = _parse_campaign_date(cols[3], calendar_kind=cal_kind, fallback_year=current_year)
                 if parsed:
                     year, month, day = parsed
                     current_year = year
@@ -529,12 +690,15 @@ def parse_campaign_calendar(
                     events.append(
                         {
                             "key": f"{camp_slug}:ev:{idx}:{year}-{month}-{day}",
+                            "timeline": tl_key,
                             "title": f"{prefix}{ch_label}: {basis}"[:120],
                             "year": str(year),
                             "month": month,
                             "day": day,
-                            "display_date": f"{display_date} DR",
+                            "display_date": f"{display_date}{era_suffix}",
                             "content": f"**{ch_label}** ({cols[2]} – {cols[3]})\n\n{basis}",
+                            "significance": 1,
+                            "tags": camp_tag,
                         }
                     )
     return events
@@ -651,9 +815,20 @@ def main() -> None:
                 )
                 save_state(state_file, state)
 
-    # 2. NPCs (merged across campaigns by slug)
+    # 2. NPCs (merged across campaigns by slug, honoring disambiguate)
     if not args.skip_npcs:
+        disambig: dict[str, str] = cfg.get("disambiguate", {}) or {}
+        slug_campaigns: dict[str, set[str]] = {}
+        for cslug in camp_slugs:
+            npc_dir = args.public_repo / cslug / "npcs"
+            if not npc_dir.exists():
+                continue
+            for f in sorted(npc_dir.glob("*.md")):
+                slug_campaigns.setdefault(f.stem, set()).add(cslug)
+
         merged_npcs: dict[str, list[tuple[str, dict[str, Any], str]]] = {}
+        name_overrides: dict[str, str] = {}
+        legacy_campaigns = {"todq", "stormgiants", "out-of-the-abyss", "Phandalin"}
         for cslug in camp_slugs:
             npc_dir = args.public_repo / cslug / "npcs"
             if not npc_dir.exists():
@@ -662,8 +837,20 @@ def main() -> None:
                 slug = f.stem
                 if only_npcs is not None and slug not in only_npcs:
                     continue
+                dname = disambig.get(f"{cslug}/{slug}")
+                if dname:
+                    dname = str(dname).strip()
+                    if f"npc:{slug}" in state["articles"] and cslug in legacy_campaigns:
+                        merge_key = slug
+                        if len(slug_campaigns.get(slug, set())) > 1:
+                            name_overrides[merge_key] = dname
+                    else:
+                        merge_key = re.sub(r"[^a-z0-9]+", "-", dname.lower()).strip("-")
+                        name_overrides[merge_key] = dname
+                else:
+                    merge_key = slug
                 meta, body = strip_frontmatter_and_comments(f.read_text(encoding="utf-8"))
-                merged_npcs.setdefault(slug, []).append((cslug, meta, body))
+                merged_npcs.setdefault(merge_key, []).append((cslug, meta, body))
 
         # Index locally staged public portraits (e.g. campaigns-public/portraits/<slug>.jpg)
         public_portraits: dict[str, str] = {}
@@ -683,7 +870,7 @@ def main() -> None:
 
         print(f"\n=== Syncing {len(merged_npcs)} NPCs ===")
         for slug, entries in sorted(merged_npcs.items()):
-            display_name = entries[0][1].get("subject") or slug.replace("-", " ").title()
+            display_name = name_overrides.get(slug) or entries[0][1].get("subject") or slug.replace("-", " ").title()
             tags_list = []
             sections: list[str] = []
             for cslug, meta, body in entries:
@@ -735,29 +922,8 @@ def main() -> None:
             )
             save_state(state_file, state)
 
-    # 3. Timeline & Historical Events
+    # 3. Timelines & Historical Events (separated by calendar system: Harptos / Greyhawk CY / Barovia Days)
     if not args.skip_timeline:
-        tl_rec = state["timelines"].get("main")
-        if not tl_rec:
-            tl = client.request(
-                "PUT",
-                "timeline",
-                {
-                    "title": "History of the Interconnected Realms",
-                    "world": {"id": args.world_id},
-                    "state": "public",
-                    "type": "traditional",
-                    "displayRenderType": "chronological",
-                    "displayCenterYear": 1492,
-                    "description": "Shared Faerun Harptos timeline across Tyranny of Dragons, Storm Giants, Out of the Abyss, and Phandalin.",
-                },
-            )
-            tl_rec = {"id": tl["id"], "title": tl.get("title"), "url": tl.get("url")}
-            state["timelines"]["main"] = tl_rec
-            save_state(state_file, state)
-            print(f"\n[timeline] created -> {tl_rec['url']}")
-
-        tl_id = tl_rec["id"]
         all_events: list[dict[str, Any]] = []
         for cslug in camp_slugs:
             ccfg = camp_cfgs.get(cslug, {})
@@ -769,15 +935,49 @@ def main() -> None:
         if args.limit_events is not None:
             all_events = all_events[: args.limit_events]
 
-        # Index existing histories by camp:ev:idx prefix so date fixes PATCH in-place without duplicating
+        needed_timelines = list(dict.fromkeys(ev.get("timeline", "main") for ev in all_events))
+        tl_ids: dict[str, str] = {}
+        for tl_key in needed_timelines:
+            tl_rec = state["timelines"].get(tl_key)
+            if not tl_rec:
+                tdef = TIMELINE_DEFS.get(
+                    tl_key,
+                    {
+                        "title": f"Timeline ({tl_key})",
+                        "center_year": 1492,
+                        "description": "",
+                    },
+                )
+                tl = client.request(
+                    "PUT",
+                    "timeline",
+                    {
+                        "title": tdef["title"],
+                        "world": {"id": args.world_id},
+                        "state": "public",
+                        "type": "traditional",
+                        "displayRenderType": "chronological",
+                        "displayCenterYear": tdef["center_year"],
+                        "description": tdef["description"],
+                    },
+                )
+                tl_rec = {"id": tl["id"], "title": tl.get("title"), "url": tl.get("url")}
+                state["timelines"][tl_key] = tl_rec
+                save_state(state_file, state)
+                print(f"\n[timeline:{tl_key}] created '{tdef['title']}' -> {tl_rec['url']}")
+            tl_ids[tl_key] = tl_rec["id"]
+
+        # Index existing histories by camp:(ev|beyond):idx prefix so date fixes PATCH in-place without duplicating
         hist_by_prefix: dict[str, tuple[str, dict[str, Any]]] = {}
         for hkey, hrec in list(state["histories"].items()):
-            pm = re.match(r"^([^:]+:ev:\d+):", hkey)
+            pm = re.match(r"^([^:]+:(?:ev|beyond):\d+):", hkey)
             if pm and isinstance(hrec, dict) and hrec.get("id"):
                 hist_by_prefix[pm.group(1)] = (hkey, hrec)
 
-        print(f"\n=== Syncing {len(all_events)} timeline events ===")
+        print(f"\n=== Syncing {len(all_events)} timeline events across {len(needed_timelines)} timeline(s) ===")
         for ev in all_events:
+            tl_key = ev.get("timeline", "main")
+            tl_id = tl_ids[tl_key]
             bb_content = _inline_md_to_bbcode(ev["content"])
             body = {
                 "title": ev["title"],
@@ -794,7 +994,7 @@ def main() -> None:
                 "timelines": [{"id": tl_id}],
             }
             h = content_hash(body)
-            pm = re.match(r"^([^:]+:ev:\d+):", ev["key"])
+            pm = re.match(r"^([^:]+:(?:ev|beyond):\d+):", ev["key"])
             existing_key, existing_rec = hist_by_prefix.get(pm.group(1), (None, None)) if pm else (None, None)
             if existing_rec and existing_rec.get("hash") == h:
                 print(f"  [skip] {ev['title']}")
