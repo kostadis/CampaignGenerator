@@ -149,8 +149,8 @@ def strip_frontmatter_and_comments(md: str) -> tuple[dict[str, Any], str]:
 
 
 def _inline_md_to_bbcode(s: str) -> str:
-    # Links: [text](url) -> [url=url]text[/url]
-    s = re.sub(r"\[([^\]]+)\]\((https?://[^)]+)\)", r"[url=\2]\1[/url]", s)
+    # Links: [text](url) -> [url:url]text[/url] (World Anvil BBCode uses colon)
+    s = re.sub(r"\[([^\]]+)\]\((https?://[^)]+)\)", r"[url:\2]\1[/url]", s)
     # Bold: **text** -> [b]text[/b]
     s = re.sub(r"\*\*([^*]+)\*\*", r"[b]\1[/b]", s)
     # Italic: *text* -> [i]text[/i]
@@ -158,6 +158,34 @@ def _inline_md_to_bbcode(s: str) -> str:
     # Inline code: `text` -> [code]text[/code]
     s = re.sub(r"`([^`]+)`", r"[code]\1[/code]", s)
     return s
+
+
+def link_chapter_refs(
+    bb: str,
+    cslug: str,
+    chapter_by_num: dict[tuple[str, int], dict[str, Any]],
+) -> str:
+    """Turn NPC chapter citations like `[ch 030 / 030.02; ch 053 / 053.01]` into World Anvil @[...](report:UUID) mentions."""
+    def replace_ch_token(m: re.Match[str]) -> str:
+        prefix = m.group(1)
+        num_str = m.group(2)
+        num = int(num_str)
+        rec = chapter_by_num.get((cslug, num))
+        if not rec or not rec.get("id"):
+            return m.group(0)
+        return f"@[{prefix}{num_str}](report:{rec['id']})"
+
+    def replace_bracket_block(m: re.Match[str]) -> str:
+        inner = m.group(1)
+        linked = re.sub(r"\b(ch\.?\s+)(\d{1,3})\b", replace_ch_token, inner, flags=re.IGNORECASE)
+        if linked != inner:
+            # Use parentheses around the citation so @[...](report:...) isn't nested inside [...]
+            return f"({linked})"
+        return m.group(0)
+
+    # Convert citation brackets like [ch 030 / 030.02; ch 053 / 053.01]
+    bb = re.sub(r"\[(ch\.?\s+\d{1,3}[^\]]*)\]", replace_bracket_block, bb, flags=re.IGNORECASE)
+    return bb
 
 
 def md_to_bbcode(md: str, drop_first_h1: bool = False) -> str:
@@ -547,6 +575,13 @@ def main() -> None:
                 if pf.is_file() and pf.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp"):
                     public_portraits[pf.stem.lower().replace("_", "-")] = f"{portrait_base}/{pf.name}"
 
+        # Build (campaign_slug, chapter_num) -> chapter article record for @[...](report:UUID) mentions
+        chapter_by_num: dict[tuple[str, int], dict[str, Any]] = {}
+        for akey, arec in state.get("articles", {}).items():
+            cm = re.match(r"^ch:([^:]+):0*(\d+)-", akey)
+            if cm and isinstance(arec, dict) and arec.get("id"):
+                chapter_by_num[(cm.group(1), int(cm.group(2)))] = arec
+
         print(f"\n=== Syncing {len(merged_npcs)} NPCs ===")
         for slug, entries in sorted(merged_npcs.items()):
             display_name = entries[0][1].get("subject") or slug.replace("-", " ").title()
@@ -557,6 +592,22 @@ def main() -> None:
                 ctag = camp_cfgs.get(cslug, {}).get("tag", ctitle)
                 tags_list.append(ctag)
                 bb = md_to_bbcode(body, drop_first_h1=True)
+                bb = link_chapter_refs(bb, cslug, chapter_by_num)
+                ch_nums = meta.get("chapters")
+                if isinstance(ch_nums, list) and ch_nums:
+                    ch_links = []
+                    for cn in ch_nums:
+                        try:
+                            n = int(cn)
+                        except (TypeError, ValueError):
+                            continue
+                        rec = chapter_by_num.get((cslug, n))
+                        if rec and rec.get("id"):
+                            ch_links.append(f"@[Ch. {n}](report:{rec['id']})")
+                        else:
+                            ch_links.append(f"Ch. {n}")
+                    if ch_links:
+                        bb = f"[b]Chapters:[/b] {', '.join(ch_links)}\n\n{bb}"
                 if len(entries) > 1:
                     sections.append(f"[h1]{ctitle}[/h1]\n{bb}")
                 else:
