@@ -476,8 +476,15 @@ def collect_characters(
     npc_selector: dict[str, list[str]],
     *,
     limit: int | None,
+    synced_campaigns: list[str] | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """Collect and merge Players & NPCs across selected campaigns in config order."""
+    """Collect and merge Players & NPCs across selected campaigns in config order.
+
+    If ``synced_campaigns`` is supplied (campaigns already synced into this Kanka
+    world), any character present in ``selected`` is automatically expanded with
+    its entries from those other already-synced campaigns so a partial-campaign
+    sync never clobbers a recurring character's main entry or skips its posts.
+    """
     disambiguate: dict[str, str] = cfg.get("disambiguate") or {}
     camp_order = list(cfg["campaigns"].keys())
     ordered_selected = sorted(selected, key=lambda c: camp_order.index(c) if c in camp_order else 999)
@@ -498,8 +505,11 @@ def collect_characters(
         blurb: str = "",
         chapters: list[int] | None = None,
         source_rel: str = "",
+        only_if_present: bool = False,
     ) -> None:
         key = canonical_name.lower()
+        if only_if_present and key not in unified:
+            return
         if key not in unified:
             unified[key] = {
                 "key": key,
@@ -511,6 +521,8 @@ def collect_characters(
                 "campaigns": [],  # list of dicts in chronological order
             }
         rec = unified[key]
+        if any(c["campaign"] == camp for c in rec["campaigns"]):
+            return
         # Player Character takes precedence if a PC appears as an NPC reference elsewhere.
         if char_type == "Player Character":
             rec["type"] = "Player Character"
@@ -531,7 +543,7 @@ def collect_characters(
             "source_rel": source_rel,
         })
 
-    for camp in ordered_selected:
+    def scan_campaign(camp: str, *, only_if_present: bool, apply_filters: bool) -> None:
         ccfg = cfg["campaigns"][camp]
         player_npc_slugs = set(ccfg.get("player_npc_slugs") or [])
 
@@ -553,18 +565,19 @@ def collect_characters(
                 title=p.get("title"),
                 blurb=entry_md.splitlines()[0] if entry_md else "",
                 source_rel=f"{camp}:player:{slug}",
+                only_if_present=only_if_present,
             )
 
         # 2. NPC dossiers (and player_npc_slugs) from <campaign>/npcs/*.md
         npcs_dir = REPO / camp / "npcs"
         if not npcs_dir.is_dir():
-            continue
+            return
 
-        if camp in npc_selector:
+        if apply_filters and camp in npc_selector:
             files = [npcs_dir / f"{s}.md" for s in npc_selector[camp] if (npcs_dir / f"{s}.md").is_file()]
         else:
             files = sorted(npcs_dir.glob("*.md"))
-            if limit is not None:
+            if apply_filters and limit is not None:
                 files = files[:limit]
 
         for path in files:
@@ -583,7 +596,23 @@ def collect_characters(
                 blurb=parsed["blurb"],
                 chapters=parsed["chapters"],
                 source_rel=path.relative_to(REPO).as_posix(),
+                only_if_present=only_if_present,
             )
+
+    for camp in ordered_selected:
+        scan_campaign(camp, only_if_present=False, apply_filters=True)
+
+    # Expand recurring characters with entries from other already-synced campaigns.
+    if synced_campaigns:
+        extra_camps = [c for c in synced_campaigns if c in cfg["campaigns"] and c not in selected]
+        extra_camps.sort(key=lambda c: camp_order.index(c) if c in camp_order else 999)
+        for camp in extra_camps:
+            scan_campaign(camp, only_if_present=True, apply_filters=False)
+        for rec in unified.values():
+            if len(rec["campaigns"]) > 1:
+                rec["campaigns"].sort(
+                    key=lambda c: camp_order.index(c["campaign"]) if c["campaign"] in camp_order else 999
+                )
 
     return unified
 
@@ -627,12 +656,12 @@ def sync_characters(
     # Pass 1: create/update Characters + portraits so we have every entity_id.
     for key, spec in unified.items():
         rec = c_state.get(key) or {}
-        known_multi = len(rec.get("posts") or {}) > 1
-        is_multi = len(spec["campaigns"]) > 1 or known_multi
         char_tag_ids = sorted({tag_ids[c["campaign"]] for c in spec["campaigns"] if c["campaign"] in tag_ids})
         # Merge with any previously synced campaign tags for this character in state.
         prev_tags = set(rec.get("tag_ids") or [])
         all_tag_ids = sorted(prev_tags | set(char_tag_ids))
+        known_multi = len(rec.get("posts") or {}) > 1 or len(all_tag_ids) > 1
+        is_multi = len(spec["campaigns"]) > 1 or known_multi
 
         img_path = find_image(spec["slugs"], images_dirs)
         img_md5 = md5_bytes(img_path.read_bytes()) if img_path else None
@@ -755,11 +784,19 @@ def sync_characters(
         rec = c_state.get(key) or {}
         eid = rec.get("entity_id")
         posts_state = rec.setdefault("posts", {})
-        for c in spec["campaigns"]:
+        existing_posts_by_name: dict[str, Any] | None = None
+        for pos, c in enumerate(spec["campaigns"], start=1):
             post_name = c["campaign_title"]
             post_html = link_mentions(c["html"], mention_map, skip_entity_id=eid) if link_mentions_flag else c["html"]
-            post_sig = f"{c['md5']}:{mention_sig}"
+            post_sig = f"{c['md5']}:{mention_sig}:pos{pos}"
             p_rec = posts_state.get(c["campaign"]) or {}
+            if not p_rec.get("id") and not dry_run and client and eid:
+                if existing_posts_by_name is None:
+                    pacer.wait()
+                    existing_posts_by_name = {p.name: p for p in client.characters.list_posts(eid)}
+                if post_name in existing_posts_by_name:
+                    p_rec = {"id": existing_posts_by_name[post_name].id}
+                    posts_state[c["campaign"]] = p_rec
             if p_rec.get("md5") == post_sig and p_rec.get("id"):
                 continue
             counts["posts"] += 1
@@ -767,14 +804,18 @@ def sync_characters(
                 print(f"  update  post     {spec['name']} / {post_name}")
                 if not dry_run and client and eid:
                     pacer.wait()
-                    client.characters.update_post(eid, p_rec["id"], name=post_name, entry=post_html, visibility_id=1)
+                    client.characters.update_post(
+                        eid, p_rec["id"], name=post_name, entry=post_html, visibility_id=1, position=pos
+                    )
                     posts_state[c["campaign"]] = {"id": p_rec["id"], "md5": post_sig}
                     save_state(state_path, state)
             else:
                 print(f"  create  post     {spec['name']} / {post_name}")
                 if not dry_run and client and eid:
                     pacer.wait()
-                    post = client.characters.create_post(eid, name=post_name, entry=post_html, visibility_id=1)
+                    post = client.characters.create_post(
+                        eid, name=post_name, entry=post_html, visibility_id=1, position=pos
+                    )
                     posts_state[c["campaign"]] = {"id": post.id, "md5": post_sig}
                     save_state(state_path, state)
 
@@ -1113,9 +1154,15 @@ def main() -> None:
     npc_selector = parse_selector(args.npcs)
     summary_selector = parse_selector(args.summaries)
 
-    unified = collect_characters(selected, cfg, npc_selector, limit=args.limit)
+    synced_campaigns = list(state.get("tags", {}).keys())
+    all_tag_ids = {c: v["id"] for c, v in state.get("tags", {}).items() if isinstance(v, dict) and v.get("id")}
+    all_tag_ids.update(tag_ids)
+
+    unified = collect_characters(
+        selected, cfg, npc_selector, limit=args.limit, synced_campaigns=synced_campaigns
+    )
     c_counts, mention_map = sync_characters(
-        unified, tag_ids, client, state, state_path,
+        unified, all_tag_ids, client, state, state_path,
         dry_run=args.dry_run, images_dirs=images_dirs,
         link_mentions_flag=args.link_mentions, pacer=pacer,
     )
@@ -1126,10 +1173,13 @@ def main() -> None:
         dry_run=args.dry_run, scenes_as_post=args.scenes_as_post,
         limit=args.limit, pacer=pacer,
     )
-    h_counts = sync_campaign_hubs(
-        selected, cfg, args.campaign_id, tag_ids, parent_journals, unified,
-        client, state, state_path, dry_run=args.dry_run, pacer=pacer,
-    )
+    if npc_selector or args.limit is not None:
+        h_counts = {"created": 0, "updated": 0, "unchanged": 0}
+    else:
+        h_counts = sync_campaign_hubs(
+            selected, cfg, args.campaign_id, tag_ids, parent_journals, unified,
+            client, state, state_path, dry_run=args.dry_run, pacer=pacer,
+        )
 
     print(
         f"\n{prefix}Characters: {c_counts['created']} created, {c_counts['updated']} updated, "

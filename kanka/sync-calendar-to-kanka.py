@@ -112,6 +112,8 @@ def load_token() -> str:
 
 
 def month_length(system: str, year: int, month: int) -> int:
+    if system == "days":
+        return 365
     units = CALENDAR_SYSTEMS[system]["units"]
     _, base_len, _ = units[month - 1]
     if system == "harptos" and month == 10 and year % 4 == 0:
@@ -120,8 +122,13 @@ def month_length(system: str, year: int, month: int) -> int:
 
 
 def parse_calendar_date(system: str, text: str) -> tuple[int, int, int]:
-    """Parse '29 Alturiak 1492', '15 Planting 579', 'Highharvestide 1492', 'Shieldmeet 1492' -> (year, month, day)."""
+    """Parse '29 Alturiak 1492', '15 Planting 579', 'Highharvestide 1492', 'Day 12' -> (year, month, day)."""
     s = text.strip()
+    if system == "days":
+        m = re.match(r"^Day\s+(\d+)$", s, flags=re.IGNORECASE)
+        if not m:
+            raise ValueError(f"Cannot parse days date: {text!r}")
+        return 1, 1, int(m.group(1))
     idx_map = CALENDAR_SYSTEMS[system]["index"]
     m = re.match(r"^(\d+)\s+(.+?)\s+(\d{3,4})$", s)
     if m:
@@ -147,6 +154,8 @@ def parse_calendar_date(system: str, text: str) -> tuple[int, int, int]:
 
 def calendar_ordinal(system: str, year: int, month: int, day: int) -> int:
     """Convert (year, month, day) to a monotonic day number for exact span length."""
+    if system == "days":
+        return day
     y_prev = year - 1
     if system == "harptos":
         days = y_prev * 365 + (y_prev // 4)
@@ -221,19 +230,34 @@ def find_synced_chapter_links(chapters_str: str, campaign: str, world_state: dic
 
 
 def ensure_kanka_calendar(
-    client: KankaClient,
+    client: KankaClient | None,
     system: str,
     cal_data: dict[str, Any],
     dry_run: bool,
+    *,
+    calendar_name: str | None = None,
+    days_meta: dict[str, Any] | None = None,
 ) -> int:
-    """Find an existing Kanka calendar matching the system title, or create one."""
-    spec = CALENDAR_SYSTEMS[system]
-    target_name = spec["title"]
+    """Find an existing Kanka calendar matching the target title, or create one."""
+    if system == "days":
+        meta = days_meta or {}
+        target_name = calendar_name or meta.get("title") or cal_data.get("title") or "Day Count Calendar"
+        month_title = meta.get("unit_name") or cal_data.get("count_gloss") or "Days"
+        max_day = max(int(meta.get("to_day") or cal_data.get("to_day") or 30), 1)
+        units = [(month_title, max_day, False)]
+        weekdays = [f"Day {i}" for i in range(1, 8)]
+        suffix = meta.get("suffix") or ""
+    else:
+        spec = CALENDAR_SYSTEMS[system]
+        target_name = calendar_name or spec["title"]
+        units = spec["units"]
+        weekdays = spec["weekdays"]
+        suffix = spec["suffix"]
     if not dry_run:
+        assert client is not None
         for c in client.calendars.list():
             if (c.name or "").strip().lower() == target_name.lower():
                 return int(c.id)
-    units = spec["units"]
     date_str = ""
     raw_today = (cal_data.get("today_day") or "").strip()
     if raw_today:
@@ -244,13 +268,13 @@ def ensure_kanka_calendar(
             date_str = ""
     payload = {
         "name": target_name,
-        "type": "World Calendar",
-        "suffix": spec["suffix"],
+        "type": "World Calendar" if system != "days" else "Realm Day Count",
+        "suffix": suffix,
         "date": date_str or None,
         "month_name": [name for name, _, _ in units],
         "month_length": [length for _, length, _ in units],
         "month_type": ["intercalary" if is_fest else "standard" for _, _, is_fest in units],
-        "weekday": spec["weekdays"],
+        "weekday": weekdays,
         "has_leap_year": system == "harptos",
         "leap_year_amount": 1 if system == "harptos" else None,
         "leap_year_month": 10 if system == "harptos" else None,
@@ -259,8 +283,9 @@ def ensure_kanka_calendar(
         "is_private": False,
     }
     if dry_run:
-        print(f"  [dry] create calendar {target_name!r} ({len(units)} months/festivals, suffix={spec['suffix']})")
+        print(f"  [dry] create calendar {target_name!r} ({len(units)} months/festivals, suffix={suffix!r})")
         return 0
+    assert client is not None
     created = client.calendars.create(**{k: v for k, v in payload.items() if v is not None})
     print(f"Created Kanka calendar {target_name!r} (id={created.id})")
     return int(created.id)
@@ -280,8 +305,15 @@ def sync_player_calendar(
     state_path: Path,
     dry_run: bool,
     pacer: Pacer,
+    key_prefix: str = "",
+    date_suffix_override: str | None = None,
 ) -> dict[str, int]:
-    suffix = CALENDAR_SYSTEMS[system]["suffix"]
+    if date_suffix_override is not None:
+        suffix = date_suffix_override
+    elif system == "days":
+        suffix = ""
+    else:
+        suffix = CALENDAR_SYSTEMS[system]["suffix"]
     groups = {g["id"]: (idx, g["name"]) for idx, g in enumerate(cal_data.get("groups") or [])}
     events_state = state.setdefault("events", {})
     counts = {"created": 0, "updated": 0, "unchanged": 0}
@@ -294,12 +326,13 @@ def sync_player_calendar(
         colour = GROUP_COLOURS[g_idx % len(GROUP_COLOURS)]
 
         date_str = ev["from"] if ev["from"] == ev["to"] else f"{ev['from']} – {ev['to']}"
+        display_date = f"{date_str} {suffix}".strip()
         chapters = ev.get("chapters") or ""
         title = ev["what"]
         desc = ev.get("desc") or ""
 
         ch_links = find_synced_chapter_links(chapters, campaign, world_state)
-        parts = [f"<p><strong>{html.escape(date_str)} {suffix}</strong>"]
+        parts = [f"<p><strong>{html.escape(display_date)}</strong>"]
         if chapters:
             parts[0] += f" · <em>{html.escape(chapters)}</em>"
         if g_name:
@@ -311,11 +344,11 @@ def sync_player_calendar(
             parts.append("<p><strong>Linked Summaries:</strong> " + " · ".join(ch_links) + "</p>")
         entry_html = "\n".join(parts)
 
-        key = f"{campaign}:{idx:02d}:{title.lower()}"
+        key = f"{campaign}:{key_prefix}{idx:02d}:{title.lower()}"
         event_payload: dict[str, Any] = {
             "name": title,
             "type": f"{campaign_title} Arc" if not g_name else g_name,
-            "date": f"{date_str} {suffix}",
+            "date": display_date,
             "entry": entry_html,
             "is_private": False,
         }
@@ -380,8 +413,10 @@ def main() -> None:
     ap.add_argument("--campaign-id", type=int, required=True, help="Kanka campaign ID (e.g. 443045)")
     ap.add_argument("--calendar-id", type=int, help="Kanka Calendar ID (or pass --ensure-calendar to create/reuse)")
     ap.add_argument("--ensure-calendar", action="store_true",
-                    help="find or create the Kanka Calendar matching the JSON's calendar system (harptos/greyhawk)")
-    ap.add_argument("--system", choices=sorted(CALENDAR_SYSTEMS.keys()),
+                    help="find or create the Kanka Calendar matching the JSON's calendar system (harptos/greyhawk/days/realms)")
+    ap.add_argument("--calendar-name", help="override Kanka Calendar title when using --ensure-calendar")
+    ap.add_argument("--realm", help="for system='realms', sync only this realm id onto its own calendar")
+    ap.add_argument("--system", choices=sorted([*CALENDAR_SYSTEMS.keys(), "days", "realms"]),
                     help="override calendar system (default: auto-detected from JSON 'system' field, fallback 'harptos')")
     ap.add_argument("--campaign", required=True, help="campaign dir key (e.g. stormgiants or toee)")
     ap.add_argument("--campaign-title", required=True, help="display title (e.g. 'Storm Giants')")
@@ -396,9 +431,9 @@ def main() -> None:
 
     cal_data = json.loads(args.calendar_json.read_text(encoding="utf-8"))
     raw_sys = (args.system or cal_data.get("system") or "harptos").strip().lower()
-    if raw_sys not in CALENDAR_SYSTEMS:
-        sys.exit(f"Unsupported calendar system={raw_sys!r} (supported: {', '.join(sorted(CALENDAR_SYSTEMS))})")
-    system = raw_sys
+    supported = (*CALENDAR_SYSTEMS.keys(), "days", "realms")
+    if raw_sys not in supported:
+        sys.exit(f"Unsupported calendar system={raw_sys!r} (supported: {', '.join(sorted(supported))})")
 
     world_state = load_json(args.state_dir / f"kanka-world-{args.campaign_id}.json", {})
     tag_id = args.tag_id or (world_state.get("tags", {}).get(args.campaign) or {}).get("id")
@@ -407,14 +442,75 @@ def main() -> None:
     state = load_json(state_path, {"events": {}})
     client = None if args.dry_run else KankaClient(load_token(), args.campaign_id, enable_rate_limit_retry=True)
     pacer = Pacer(args.pacing)
+    prefix = "[dry run] " if args.dry_run else ""
 
+    if raw_sys == "realms":
+        realms = cal_data.get("realms") or []
+        if args.realm:
+            realms = [r for r in realms if r.get("id") == args.realm]
+            if not realms:
+                sys.exit(f"Realm {args.realm!r} not found in {args.calendar_json}")
+        total = {"created": 0, "updated": 0, "unchanged": 0}
+        for r in realms:
+            rid = r["id"]
+            rname = r.get("name") or rid
+            cal_title = args.calendar_name or f"{rname} ({args.campaign_title})"
+            r_events = [e for e in (cal_data.get("events") or []) if e.get("realm") == rid]
+            r_data = {**cal_data, "events": r_events, "today_day": ""}
+            cal_id = ensure_kanka_calendar(
+                client, "days", r_data, dry_run=args.dry_run,
+                calendar_name=cal_title,
+                days_meta={
+                    "title": cal_title,
+                    "unit_name": f"Days in {rname}",
+                    "to_day": r.get("to_day") or 30,
+                    "suffix": f"({rname})",
+                },
+            )
+            print(f"{prefix}Syncing realm {rid!r} ({len(r_events)} events) -> Kanka calendar {cal_id} ({cal_title!r})")
+            counts = sync_player_calendar(
+                client=client,
+                calendar_id=cal_id,
+                system="days",
+                campaign=args.campaign,
+                campaign_title=args.campaign_title,
+                tag_id=tag_id,
+                cal_data=r_data,
+                world_state=world_state,
+                state=state,
+                state_path=state_path,
+                dry_run=args.dry_run,
+                pacer=pacer,
+                key_prefix=f"{rid}:",
+                date_suffix_override=f"({rname})",
+            )
+            for k in total:
+                total[k] += counts[k]
+        print(f"\n{prefix}Calendar Events (realms): {total['created']} created, {total['updated']} updated, {total['unchanged']} unchanged")
+        if not args.dry_run:
+            print(f"State saved: {state_path}")
+        return
+
+    system = raw_sys
     calendar_id = args.calendar_id
     if not calendar_id:
         if not args.ensure_calendar:
             ap.error("Provide --calendar-id or pass --ensure-calendar")
-        calendar_id = ensure_kanka_calendar(client, system, cal_data, dry_run=args.dry_run)
+        days_meta = None
+        if system == "days":
+            cal_title = args.calendar_name or f"{args.campaign_title} — {cal_data.get('count_gloss') or 'Days'}"
+            days_meta = {
+                "title": cal_title,
+                "unit_name": cal_data.get("count_gloss") or "Days",
+                "to_day": cal_data.get("to_day") or 30,
+                "suffix": "(Barovia)" if args.campaign == "curse-of-strahd" else "",
+            }
+        calendar_id = ensure_kanka_calendar(
+            client, system, cal_data, dry_run=args.dry_run,
+            calendar_name=args.calendar_name,
+            days_meta=days_meta,
+        )
 
-    prefix = "[dry run] " if args.dry_run else ""
     print(f"{prefix}Syncing {args.calendar_json.name} ({args.campaign}, {system}) -> Kanka calendar {calendar_id}")
     counts = sync_player_calendar(
         client=client,
