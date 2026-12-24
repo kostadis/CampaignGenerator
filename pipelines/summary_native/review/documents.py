@@ -8,16 +8,143 @@ from pipelines.summary_native import pointers, schema, state_sections
 from pipelines.summary_native.outline import check_outline, load_outline
 from pipelines.summary_native.authority import AuthorityLedger, ReviewArtifactRef, ReviewDecisionRecord, ledger_bytes, ledger_path, load_ledger, sha256_bytes
 from pipelines.summary_native.authority_apply import TransactionTarget, _prepare_transaction_locked, authority_dir, authority_lock, ledger_tip_path, recover_transaction, require_no_pending_transaction, validate_ledger_tip, _json_bytes, _tip_bytes
-from pipelines.summary_native.review.models import DocumentPromotionProposal, DocumentPromotionReceipt, ReviewItem, ReviewManifest, SourceCustodyGeneration, canonical_bytes, model_from_json
+from pipelines.summary_native.promotion.errors import PromotionError
+from pipelines.summary_native.review.models import DocumentPromotionProposal, DocumentPromotionReceipt, ReviewItem, ReviewManifest, SourceCustodyGeneration, canonical_bytes, canonical_digest, model_from_json
 from pipelines.summary_native.review.store import ReviewStoreError, _events, _reject_symlinks, _review_dir, append_review_items, create_review, history, load_campaign_identity, read_review_state, read_snapshot, save_decisions
-from pipelines.summary_native.claims.review import validate_signoff_context
 
 class DocumentReviewError(ReviewStoreError): pass
 
 WHOLE_BUNDLE_INSTRUCTION = (
     "PROMOTION_WHOLE_BUNDLE_REQUIRED: use `summary_native promote --since N --until N "
-    "--review REVIEW --check-report REPORT --dry-run`"
+    "--review REVIEW --dry-run`"
 )
+
+
+def build_signoff_context(
+    *,
+    support_digest: str,
+    authority_digest: str,
+    authority_record_ids: list[str] | tuple[str, ...],
+    audience_digest: str,
+    rule_digest: str,
+) -> dict:
+    """Build the closed v2 document sign-off context without retired claims digests."""
+    return validate_signoff_context({
+        "support_digest": support_digest,
+        "authority_digest": authority_digest,
+        "authority_record_ids": list(authority_record_ids),
+        "audience_digest": audience_digest,
+        "rule_digest": rule_digest,
+    })
+
+
+def create_bundle_signoff_review(
+    campaign_dir: Path,
+    review_id: str,
+    *,
+    since: int,
+    until: int,
+    out_root: str | None = None,
+    config_path: str | None = None,
+    created_by: str = "local-cli",
+) -> dict:
+    """Create or refresh a promotable v2 grounding-bundle sign-off review without claims (#813)."""
+    from campaignlib.grounding_config import promotion_config_from_summary_native
+    from pipelines.summary_native.promotion.manifest import build_bundle_selection
+    from pipelines.summary_native.promotion.settings import load_settings, resolve_out_root
+
+    root = Path(campaign_dir).resolve()
+    cfg = config_path or str(root / "config/config.yaml")
+    settings = load_settings(cfg)
+    promotion_settings = promotion_config_from_summary_native(settings.summary_native)
+    identity = load_campaign_identity(root)
+    bundle = build_bundle_selection(
+        root,
+        out_root=resolve_out_root(settings, out_root),
+        since=since,
+        until=until,
+        campaign_id=str(identity.campaign_id),
+        review_id=review_id,
+        rule_versions=promotion_settings.rule_versions,
+        config_path=settings.grounding_path,
+    )
+    support_digest = canonical_digest([
+        item.model_dump(mode="json")
+        for item in sorted(
+            (bundle.timeline, *bundle.references, *bundle.retained_records, *bundle.dependencies),
+            key=lambda value: value.path,
+        )
+    ])
+    context = build_signoff_context(
+        support_digest=support_digest,
+        authority_digest=canonical_digest([]),
+        authority_record_ids=[],
+        audience_digest=canonical_digest({"audience": bundle.audience}),
+        rule_digest=canonical_digest({"rule_versions": sorted(bundle.rule_versions)}),
+    )
+    selection_payload = {
+        "documents": [
+            {"id": member.document_id.value, "path": member.path}
+            for member in bundle.documents
+        ]
+    }
+    with tempfile.NamedTemporaryFile("w", suffix=".json", encoding="utf-8", delete=False) as handle:
+        json.dump(selection_payload, handle, sort_keys=True)
+        temp_path = Path(handle.name)
+    try:
+        return create_document_review(
+            root, review_id, temp_path, created_by=created_by,
+            signoff_rule_version=2, signoff_context=context,
+        )
+    finally:
+        temp_path.unlink(missing_ok=True)
+
+
+def validate_signoff_context(value: dict) -> dict:
+    """Validate the closed, acyclic context used by v2 document sign-off.
+
+    Active producers emit the claims-free shape (``support_digest``,
+    ``authority_digest``, ``authority_record_ids``, ``audience_digest``,
+    ``rule_digest``). Historical signed records that carry pre-retirement
+    claims digests remain readable/validatable read-only (#813).
+    """
+    claims_free = {"support_digest", "authority_digest", "authority_record_ids", "audience_digest", "rule_digest"}
+    transitional = {"analysis_digest", "resolution_digest", "support_digest", "authority_digest", "audience_digest", "rules_digest"}
+    if frozenset(value) in {frozenset(claims_free), frozenset(transitional)}:
+        digest_keys = set(value) - {"authority_record_ids"}
+        if any(not isinstance(value[key], str) or len(value[key]) != 64 for key in digest_keys):
+            raise PromotionError("v2 sign-off digest is invalid", code="CLAIMS_SIGNOFF_CONTEXT")
+        if "authority_record_ids" in value and not isinstance(value["authority_record_ids"], list):
+            raise PromotionError("v2 sign-off authority identities are invalid", code="CLAIMS_SIGNOFF_CONTEXT")
+        return dict(value)
+    required = {
+        "analysis_digest", "resolution_digest", "support_digest", "audience",
+        "rule_versions", "resolution_complete", "source_corrections_applied",
+        "signoff_context_digest",
+    }
+    if set(value) - {"coverage_limitations"} != required:
+        raise PromotionError("v2 sign-off context is incomplete", code="CLAIMS_SIGNOFF_CONTEXT")
+    payload = {key: value[key] for key in set(value) - {"signoff_context_digest"}}
+    if "coverage_limitations" in value:
+        limitations = value["coverage_limitations"]
+        if (not isinstance(limitations, (list, tuple)) or not limitations
+                or any(not isinstance(item, str) or not item for item in limitations)):
+            raise PromotionError("v2 sign-off coverage limitations are invalid", code="CLAIMS_SIGNOFF_CONTEXT")
+        payload["coverage_limitations"] = tuple(limitations)
+    if not value["resolution_complete"] or not value["source_corrections_applied"]:
+        raise PromotionError("required claim resolution is not current", code="CLAIMS_RESOLUTION_REQUIRED")
+    for key in ("analysis_digest", "resolution_digest", "support_digest"):
+        if not isinstance(value[key], str) or len(value[key]) != 64:
+            raise PromotionError("v2 sign-off digest is invalid", code="CLAIMS_SIGNOFF_CONTEXT")
+    if not isinstance(value["audience"], str) or not value["audience"]:
+        raise PromotionError("v2 sign-off audience is invalid", code="CLAIMS_SIGNOFF_CONTEXT")
+    try:
+        payload["rule_versions"] = tuple(sorted((str(a), str(b)) for a, b in value["rule_versions"]))
+    except (TypeError, ValueError) as exc:
+        raise PromotionError("v2 sign-off rules are invalid", code="CLAIMS_SIGNOFF_CONTEXT") from exc
+    if value["signoff_context_digest"] != canonical_digest(payload):
+        raise PromotionError("v2 sign-off context digest differs", code="CLAIMS_SIGNOFF_CONTEXT")
+    return {**payload, "signoff_context_digest": value["signoff_context_digest"]}
 
 def _safe(root:Path,value:str)->Path:
     candidate=_reject_symlinks(root,root/value)

@@ -92,19 +92,15 @@ def test_document_signoff_disposition_refused_on_non_signoff_action():
 def test_every_produced_action_literal_has_a_row():
     """Any action the code produces must have a row, or take the sign-off branch."""
     base = Path(__file__).resolve().parents[1] / "pipelines" / "summary_native"
-    files = [base / "review" / "verification.py", base / "review" / "cli.py", base / "review" / "documents.py",
-             base / "claims" / "review.py", base / "claims" / "cli.py"]
+    files = [base / "review" / "verification.py", base / "review" / "cli.py", base / "review" / "documents.py"]
     # ``action = "x"`` (spaced assignment) only: argparse's ``action="store_true"`` is not an action.
     pattern = re.compile(r"""["']action["']\s*:\s*["']([a-z_]+)["']|\baction = ["']([a-z_]+)["']""")
     produced: set[str] = set()
     for path in files:
         for match in pattern.finditer(path.read_text(encoding="utf-8")):
             produced.add(match.group(1) or match.group(2))
-    # claims/review.py maps alternatives to actions through a dict of string values.
-    text = (base / "claims" / "review.py").read_text(encoding="utf-8")
-    produced.update(re.findall(r'"(?:dismiss|accept_uncertainty|source_correction)":\s*"([a-z_]+)"', text))
     assert {"review_claim_against_evidence", "review_classified_noise", "adjudicate_identity",
-            "acknowledge_claim_coverage", "signoff_npc_draft", "signoff_document"} <= produced
+            "signoff_npc_draft", "signoff_document"} <= produced
     missing = produced - set(TABLE)
     assert not missing, f"actions produced with no row in the table: {sorted(missing)}"
 

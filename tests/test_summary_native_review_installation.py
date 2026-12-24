@@ -16,16 +16,15 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ("viewer.html", "viewer.js", "viewer.css")
 
 
-def test_viewer_renders_and_saves_exact_claim_actions() -> None:
+def test_viewer_renders_and_saves_exact_signoff_actions() -> None:
     root = Path(__file__).resolve().parents[1] / "pipelines/summary_native/review/web"
     html = (root / "viewer.html").read_text(encoding="utf-8")
     script = (root / "viewer.js").read_text(encoding="utf-8")
     assert 'id="claim-fields"' in html
-    for field in ("subject_id", "predicate", "normalized_value", "certainty", "audience"):
+    for field in ("document_id", "document_sha256", "support_digest", "authority_digest", "audience_digest", "rule_digest"):
         assert field in script
-    for action in ("confirm_claim_mapping", "dismiss_claim_finding", "accept_claim_uncertainty", "signoff_document"):
-        assert action in script
-    assert "Prepare an exact finding disposition before approval" in script
+    assert "signoff_document" in script
+    assert "Approve signs the exact document and displayed sign-off context." in script
 
 
 def _viewer_functions() -> str:

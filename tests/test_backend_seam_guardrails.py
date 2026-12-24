@@ -113,10 +113,7 @@ EXPECTED_REGISTRAR_FILES = frozenset(
         "pipelines/grounding/grounding_sections.py",
         "pipelines/grounding/thread_registry.py",
         "pipelines/summary_native/cli.py",
-        # `summary_native claims` parses its own argv (dispatched from summary_native/cli.py), so its
-        # extract subcommand is a second parser file of the summary_native command, not a 32nd command.
-        "pipelines/summary_native/claims/cli.py",
-        # `summary_native delta` is likewise a subcommand parser of summary_native (dispatched from
+        # `summary_native delta` is a subcommand parser of summary_native (dispatched from
         # summary_native/cli.py); it registers --backend/--model through add_backend_args.
         "pipelines/summary_native/delta/cli.py",
         # `npc_agent` (prototype) registers its model flags in agent.py via add_backend_args; its cli.py
@@ -318,7 +315,6 @@ _CANDIDATE_IDS = [str(p.relative_to(REPO_ROOT)) for p in _CANDIDATE_FILES]
 
 # Parser files that belong to another command: a subcommand whose argv the parent CLI hands over whole.
 _SUBCOMMAND_PARSERS: dict[str, str] = {
-    "pipelines/summary_native/claims/cli.py": "summary_native",
     "pipelines/summary_native/delta/cli.py": "summary_native",
     "pipelines/npc_agent/agent.py": "npc_agent",
 }

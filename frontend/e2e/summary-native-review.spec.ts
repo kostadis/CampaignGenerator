@@ -346,9 +346,7 @@ test.describe('packaged summary-native review viewer', () => {
   for (const width of [320, 375]) {
     test(`the full 25-item queue and paired evidence remain usable at ${width}px`, async ({ page, context }) => {
       const backend=new ReviewBackend()
-      backend.items[0].subject_kind='entity'
-      backend.items[0].subject_identity_resolved=true
-      backend.items[0].proposed_action={action:'confirm_claim_mapping',details:{subject_id:'entity-1'}} as any
+      backend.items[0].proposed_action={action:'signoff_document',details:{document_id:'world_state'}} as any
       backend.items[0].evidence.push({source_id:'authority-1',source_path:'docs/authority/a-very-long-ledger-location-that-must-wrap-without-horizontal-scrolling.yaml',anchor:'records.entity-1.effective-value',exact_excerpt:'Paired authority evidence for the exact normalized meaning.',selected_span_sha256:'f'.repeat(64)})
       await context.unroute(`${ORIGIN}/**`)
       await installReview(context,backend)
@@ -361,8 +359,7 @@ test.describe('packaged summary-native review viewer', () => {
       await expect(page.getByText('summaries/001/session-summary.md',{exact:true})).toBeVisible()
       await expect(page.getByText('docs/authority/a-very-long-ledger-location-that-must-wrap-without-horizontal-scrolling.yaml')).toBeVisible()
       await expect(page.getByText('records.entity-1.effective-value')).toBeVisible()
-      await expect(page.getByText('Subject kind')).toBeVisible()
-      await expect(page.getByText('entity', {exact:true})).toBeVisible()
+      await expect(page.getByText('Approve signs the exact document and displayed sign-off context.')).toBeVisible()
       await expect(page.getByText('Subject identity resolved')).toBeVisible()
       await expect(page.getByText('true', {exact:true})).toBeVisible()
       await expect(page.getByText(/Rationale 1:/)).toBeVisible()

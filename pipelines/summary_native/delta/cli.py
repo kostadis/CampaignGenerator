@@ -139,8 +139,7 @@ def _extras(leaf: str, p: argparse.ArgumentParser) -> None:
         _plan_id(p)
         p.add_argument("--review", default=None, metavar="ID",
                        help="the document-review id whose four sign-offs authorise the publication")
-        p.add_argument("--claims-report", default=None, metavar="REF",
-                       help="the persisted claims report the promotion gate needs")
+        p.add_argument("--claims-report", default=None, help=argparse.SUPPRESS)
         p.add_argument("--request-id", default=None, metavar="ID")
     elif leaf == "grounding apply":
         _plan_id(p)

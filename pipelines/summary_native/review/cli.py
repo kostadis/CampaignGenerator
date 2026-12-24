@@ -157,7 +157,7 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
     cards_decide.add_argument("--write",action="store_true",help="record the planned decisions (default: dry run)"); cards_decide.add_argument("--plan-sha256",default=None,metavar="HEX",help="--write: the planSha256 of the dry run you confirmed"); _scope_args(cards_decide)
     document=commands.add_parser("document",help="create, sign, prepare, or promote grounding documents")
     document_commands=document.add_subparsers(dest="document_command",required=True)
-    document_create=document_commands.add_parser("create"); document_create.add_argument("review"); document_create.add_argument("--selection",required=True); _scope_args(document_create)
+    document_create=document_commands.add_parser("create"); document_create.add_argument("review"); document_create.add_argument("--selection",default=None); document_create.add_argument("--since",type=int,default=None); document_create.add_argument("--until",type=int,default=None); document_create.add_argument("--out-root",default=None); _scope_args(document_create)
     document_sign=document_commands.add_parser("sign"); document_sign.add_argument("review"); document_sign.add_argument("--item",required=True); document_sign.add_argument("--document-sha256",required=True); document_sign.add_argument("--expected-decision-revision",type=int,required=True); document_sign.add_argument("--reviewer",required=True); _scope_args(document_sign)
     document_prepare=document_commands.add_parser("prepare"); document_prepare.add_argument("review"); document_prepare.add_argument("--documents",required=True); _scope_args(document_prepare)
     document_promote=document_commands.add_parser("promote"); document_promote.add_argument("review"); document_promote.add_argument("--proposals",required=True); _scope_args(document_promote)
@@ -981,8 +981,18 @@ def run(args: argparse.Namespace) -> int:
             result=_sign_npc_draft(root,args.review,item_id=args.item,draft_sha256=args.draft_sha256,expected_decision_revision=args.expected_decision_revision,reviewer=args.reviewer)
             return _emit(args,ok=True,code="REVIEW_NPC_SIGNED",message="Exact mechanically verified NPC draft signed.",data=result)
         if args.review_command == "document":
-            from pipelines.summary_native.review.documents import WHOLE_BUNDLE_INSTRUCTION, create_document_review,sign_document
-            if args.document_command=="create": result=create_document_review(root,args.review,Path(args.selection),created_by="local-cli")
+            from pipelines.summary_native.review.documents import WHOLE_BUNDLE_INSTRUCTION, create_bundle_signoff_review, create_document_review, sign_document
+            if args.document_command=="create":
+                if args.since is not None or args.until is not None:
+                    if args.since is None or args.until is None:
+                        raise ReviewStoreError("REVIEW_INVALID_SELECTION: --since and --until must be provided together")
+                    if args.selection is not None:
+                        raise ReviewStoreError("REVIEW_INVALID_SELECTION: provide either --since/--until or --selection, not both")
+                    result=create_bundle_signoff_review(root,args.review,since=args.since,until=args.until,out_root=args.out_root,config_path=args.config,created_by="local-cli")
+                elif args.selection is not None:
+                    result=create_document_review(root,args.review,Path(args.selection),created_by="local-cli")
+                else:
+                    raise ReviewStoreError("REVIEW_INVALID_SELECTION: provide --since/--until for a v2 bundle sign-off review or --selection for a document list")
             elif args.document_command=="sign": result=sign_document(root,args.review,document_item_id=args.item,item_sha256=args.document_sha256,expected_decision_revision=args.expected_decision_revision,reviewer=args.reviewer)
             else:
                 raise ReviewStoreError(WHOLE_BUNDLE_INSTRUCTION, "PROMOTION_WHOLE_BUNDLE_REQUIRED")

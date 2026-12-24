@@ -1,4 +1,4 @@
-"""Installed wheel smoke for promotion, migration, and claims entry points."""
+"""Installed wheel smoke for promotion and migration entry points."""
 
 from __future__ import annotations
 
@@ -22,8 +22,8 @@ def installed_distribution(tmp_path_factory: pytest.TempPathFactory) -> Installe
 @pytest.mark.parametrize(
     ("script", "arguments", "marker"),
     (
-        ("summary_native", ("promote", "--help"), "--check-report"),
-        ("summary_native", ("claims", "selection", "save", "--help"), "--reviewer"),
+        ("summary_native", ("promote", "--help"), "--review"),
+        ("summary_native", ("review", "document", "create", "--help"), "--since"),
         ("migrate", ("grounding_bundle", "--help"), "--recover"),
     ),
 )
@@ -45,10 +45,8 @@ def test_wheel_packages_claims_modules_and_private_review_assets(
 ) -> None:
     members = installed_distribution.members()
     required = {
-        "pipelines/summary_native/claims/cli.py",
-        "pipelines/summary_native/claims/extract.py",
-        "pipelines/summary_native/claims/imports.py",
-        "pipelines/summary_native/claims/report.py",
+        "pipelines/summary_native/promotion/cli.py",
+        "pipelines/summary_native/promotion/publish.py",
         "pipelines/summary_native/review/web/viewer.html",
         "pipelines/summary_native/review/web/viewer.js",
         "pipelines/summary_native/review/web/viewer.css",
@@ -58,10 +56,10 @@ def test_wheel_packages_claims_modules_and_private_review_assets(
         str(installed_distribution.python), "-c",
         (
             "from importlib.resources import files; "
-            "import pipelines.summary_native.claims.cli as claims; "
+            "import pipelines.summary_native.promotion.cli as promotion; "
             "root=files('pipelines.summary_native.review.web'); "
             "assert all(root.joinpath(name).read_bytes() for name in ('viewer.html','viewer.js','viewer.css')); "
-            "print(claims.__file__)"
+            "print(promotion.__file__)"
         ),
     )
     installed_path = Path(probe.stdout.strip()).resolve()

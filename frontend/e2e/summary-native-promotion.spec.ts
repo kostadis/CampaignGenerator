@@ -31,8 +31,6 @@ const documentGates = ['world_state', 'campaign_state', 'party', 'planning'].map
 }))
 const signoffsRequired = { gate: 'document-signoffs', state: 'blocked', code: 'PROMOTION_SIGNOFF_REQUIRED',
   message: 'four current grounding-bundle-signoff/2 decisions are required', relevant_digest: null }
-const claimsUnavailable = { gate: 'claims', state: 'not_available', code: 'CLAIMS_INCOMPLETE',
-  message: 'no current cross-document check report was supplied', relevant_digest: null }
 const liveDestination = (edited: boolean) => ({ edited_since_publication: edited, generation_id: 'legacy-fixture', live_digest: '2'.repeat(64) })
 const previewIdentity = (edited: boolean) => ({
   live_digest: '2'.repeat(64), expected_generation_id: 'legacy-fixture', expected_activation_id: 'baseline-fixture',
@@ -44,7 +42,7 @@ test('promotion preview unpacks the CLI envelope and renders every result class'
   await installSummaryNativeMocks(page)
   await page.route('**/api/grounding/summary-native/promotion/preview', async route => {
     expect(route.request().postDataJSON()).toEqual({
-      since: 1, until: 3, review: 'promotion-check', check_report: 'report-1',
+      since: 1, until: 3, review: 'promotion-check',
     })
     await route.fulfill({ json: {
       ok: false, code: 'PROMOTION_BLOCKED', message: 'promotion preview is blocked', artifacts: [],
@@ -60,8 +58,8 @@ test('promotion preview unpacks the CLI envelope and renders every result class'
         preview: {
           ...previewIdentity(true),
           eligible: false, preview_sha256: 'f'.repeat(64), bundle_digest: '0'.repeat(64),
-          gates: [...documentGates, signoffsRequired, claimsUnavailable],
-          refusal_codes: ['CLAIMS_INCOMPLETE', 'PROMOTION_SIGNOFF_REQUIRED'],
+          gates: [...documentGates, signoffsRequired],
+          refusal_codes: ['PROMOTION_SIGNOFF_REQUIRED'],
           changes: [{ path: 'reference/removed.md', kind: 'remove', before_sha256: '1'.repeat(64), after_sha256: null,
             before_type: 'file', after_type: null, binary: false, unified_diff: '-old generated member' }],
         },
@@ -73,11 +71,9 @@ test('promotion preview unpacks the CLI envelope and renders every result class'
   await page.goto('/grounding/promotion')
   const panel = page.locator('[data-test="grounding-promotion-preview"]')
   await panel.locator('[data-test="promotion-review"]').fill('promotion-check')
-  await panel.locator('[data-test="promotion-report"]').fill('report-1')
   await panel.getByRole('button', { name: 'Preview complete bundle' }).click()
 
   await expect(panel.getByText('promotion preview is blocked', { exact: true })).toBeVisible()
-  await expect(panel.getByText('Claims gate: not_available')).toBeVisible()
   await expect(panel.getByText('Source approval freshness: Missing')).toBeVisible()
   await expect(panel.getByText('Draft custody: Current')).toBeVisible()
   await expect(panel.getByText('Destination preview freshness: Current')).toBeVisible()
@@ -109,12 +105,10 @@ test('freshness is unknown when the CLI refuses before computing a preview', asy
   await panel.locator('[data-test="promotion-since"]').fill('1')
   await panel.locator('[data-test="promotion-until"]').fill('3')
   await panel.locator('[data-test="promotion-review"]').fill('promotion-check')
-  await panel.locator('[data-test="promotion-report"]').fill('report-1')
   await panel.getByRole('button', { name: 'Preview complete bundle' }).click()
   await expect(panel.getByText('Source approval freshness: Unknown')).toBeVisible()
   await expect(panel.getByText('Live destination: Unknown')).toBeVisible()
   await expect(panel.locator('[data-test="promotion-live-edited"]')).toHaveCount(0)
-  await expect(panel.getByText('Claims gate: not_available')).toBeVisible()
 })
 
 test('out root reaches preview and commit, and any input change withdraws the preview', async ({ page }) => {
@@ -138,12 +132,11 @@ test('out root reaches preview and commit, and any input change withdraws the pr
   const panel = page.locator('[data-test="grounding-promotion-preview"]')
   await expect(panel.locator('[data-test="promotion-out-root"]')).toHaveAttribute('placeholder', 'docs/configured_root')
   await panel.locator('[data-test="promotion-review"]').fill('review-1')
-  await panel.locator('[data-test="promotion-report"]').fill('report-1')
   await panel.locator('[data-test="promotion-out-root"]').fill('docs/other_root')
   await panel.getByRole('button', { name: 'Preview complete bundle' }).click()
   await expect(panel.getByText('Live destination: Matches last publication')).toBeVisible()
   await panel.locator('[data-test="promotion-request-id"]').fill('request-1')
-  await panel.locator('[data-test="promotion-report"]').fill('report-2')
+  await panel.locator('[data-test="promotion-review"]').fill('review-2')
   await expect(panel.locator('[data-test="promotion-commit"]')).toHaveCount(0)
   await expect(panel).toContainText('Inputs changed after the preview')
   await panel.getByRole('button', { name: 'Preview complete bundle' }).click()
@@ -152,8 +145,8 @@ test('out root reaches preview and commit, and any input change withdraws the pr
   await expect(panel.locator('[data-test="promotion-commit"]')).toBeDisabled()
   // Route handlers record the request asynchronously; wait for it (#651).
   await expect.poll(() => bodies.length).toBe(3)
-  expect(bodies[0]).toEqual({ since: 1, until: 3, review: 'review-1', check_report: 'report-1', out_root: 'docs/other_root' })
-  expect(bodies[2]).toEqual({ since: 1, until: 3, review: 'review-1', check_report: 'report-2', out_root: 'docs/other_root',
+  expect(bodies[0]).toEqual({ since: 1, until: 3, review: 'review-1', out_root: 'docs/other_root' })
+  expect(bodies[2]).toEqual({ since: 1, until: 3, review: 'review-2', out_root: 'docs/other_root',
     preview_sha256: 'a'.repeat(64), request_id: 'request-1' })
 })
 
@@ -174,7 +167,6 @@ test('a stale-preview refusal from publication marks the preview stale', async (
   await page.goto('/grounding/promotion')
   const panel = page.locator('[data-test="grounding-promotion-preview"]')
   await panel.locator('[data-test="promotion-review"]').fill('review-1')
-  await panel.locator('[data-test="promotion-report"]').fill('report-1')
   await panel.getByRole('button', { name: 'Preview complete bundle' }).click()
   await expect(panel.getByText('Destination preview freshness: Current')).toBeVisible()
   await panel.locator('[data-test="promotion-request-id"]').fill('request-1')
@@ -193,7 +185,7 @@ test('publication stays bound to the displayed digest and exposes receipt and re
   } }))
   await page.route('**/api/grounding/summary-native/promotion/commit', async route => {
     expect(route.request().postDataJSON()).toEqual({
-      since: 1, until: 3, review: 'review-1', check_report: 'report-1',
+      since: 1, until: 3, review: 'review-1',
       preview_sha256: 'a'.repeat(64), request_id: 'request-1',
     })
     await route.fulfill({ json: { ok: true, code: 'OK', message: 'committed', data: {
@@ -210,7 +202,6 @@ test('publication stays bound to the displayed digest and exposes receipt and re
   await page.goto('/grounding/promotion')
   const panel = page.locator('[data-test="grounding-promotion-preview"]')
   await panel.locator('[data-test="promotion-review"]').fill('review-1')
-  await panel.locator('[data-test="promotion-report"]').fill('report-1')
   await panel.getByRole('button', { name: 'Preview complete bundle' }).click()
   await panel.locator('[data-test="promotion-request-id"]').fill('request-1')
   await panel.locator('[data-test="promotion-commit"]').click()
@@ -232,7 +223,7 @@ test('unknown commit is recovered by operation id without repeating publication'
   await page.route('**/api/grounding/summary-native/promotion/recover', async route => {expect(route.request().postDataJSON()).toEqual({operation:'op-unknown'});await route.fulfill({json:{ok:true,code:'OK',message:'recovered',data:{state:'committed',prior_identity:'old-generation',new_identity:'new-generation'}}})})
   await page.goto('/grounding/promotion')
   const panel=page.locator('[data-test="grounding-promotion-preview"]')
-  await panel.locator('[data-test="promotion-review"]').fill('review-1');await panel.locator('[data-test="promotion-report"]').fill('report-1')
+  await panel.locator('[data-test="promotion-review"]').fill('review-1')
   await panel.getByRole('button',{name:'Preview complete bundle'}).click();await panel.locator('[data-test="promotion-request-id"]').fill('request-stable');await panel.locator('[data-test="promotion-commit"]').click()
   await expect(panel.locator('[data-test="promotion-outcome"]')).toContainText('unknown')
   await expect(panel).toContainText('Refresh status')
@@ -251,7 +242,7 @@ for (const width of [320,375]) test(`long manifest and diff stay contained at ${
   await page.setViewportSize({width,height:760});await installSummaryNativeMocks(page)
   const long='nested/'.repeat(18)+'reference-with-a-long-name.md'
   await page.route('**/api/grounding/summary-native/promotion/preview',route=>route.fulfill({json:{ok:false,code:'PROMOTION_BLOCKED',message:'promotion preview is blocked',data:{selection:{references:[{path:long,sha256:'f'.repeat(64)}]},destination:liveDestination(true),preview:{...previewIdentity(true),eligible:false,gates:[{gate:'bundle-custody',state:'blocked',code:'PROMOTION_DEPENDENCY_STALE',message:`${long}: bytes changed after enumeration `.repeat(4)}],changes:[{path:long,kind:'modify',before_sha256:'a'.repeat(64),after_sha256:'b'.repeat(64),unified_diff:('-long evidence line '.repeat(80))}]}}}}))
-  await page.goto('/grounding/promotion');const panel=page.locator('[data-test="grounding-promotion-preview"]');await panel.locator('[data-test="promotion-review"]').fill('r');await panel.locator('[data-test="promotion-report"]').fill('p');await panel.getByRole('button',{name:'Preview complete bundle'}).click()
+  await page.goto('/grounding/promotion');const panel=page.locator('[data-test="grounding-promotion-preview"]');await panel.locator('[data-test="promotion-review"]').fill('r');await panel.getByRole('button',{name:'Preview complete bundle'}).click()
   await expect(panel.getByText(long,{exact:true}).first()).toBeVisible()
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
 })

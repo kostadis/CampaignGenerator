@@ -12,6 +12,7 @@ from pipelines.summary_native.promotion.manifest import build_bundle_selection
 from pipelines.summary_native.promotion.review_bindings import load_signoff_bindings
 from pipelines.summary_native.review.documents import (
     DocumentReviewError,
+    build_signoff_context,
     create_document_review,
     prepare_document_promotion,
     promote_document_bundle,
@@ -22,7 +23,6 @@ from pipelines.summary_native.review.store import (
     CampaignReviewIdentity, export_review, import_review_bundle, load_campaign_identity,
     read_snapshot, retract_decision,
 )
-from pipelines.summary_native.claims.review import build_signoff_context
 
 
 FACTORY_PATH = Path(__file__).parent / "fixtures/summary_native/promotion/create_campaign.py"
@@ -112,8 +112,8 @@ def test_legacy_v1_document_approvals_cannot_authorize_bundle(tmp_path: Path) ->
         load_signoff_bindings(root, bundle)
 
 
-@pytest.mark.parametrize("changed", ["analysis", "resolution"])
-def test_new_claim_analysis_or_finding_resolution_invalidates_signoff(tmp_path: Path, changed: str) -> None:
+def test_historical_claims_bound_signoff_context_remains_readable_without_claims_report(tmp_path: Path) -> None:
+    """US2 (#813): pre-retirement claims-bound v2 sign-off contexts still validate read-only."""
     root = FACTORY.create_campaign(tmp_path / "campaign", baseline="legacy")
     bundle = build_bundle_selection(
         root, out_root="docs/summary_native", since=1, until=3,
@@ -124,24 +124,27 @@ def test_new_claim_analysis_or_finding_resolution_invalidates_signoff(tmp_path: 
         (bundle.timeline, *bundle.references, *bundle.retained_records, *bundle.dependencies),
         key=lambda value: value.path,
     )])
-    context = build_signoff_context(
-        analysis_digest="a" * 64, resolution_digest="b" * 64, support_digest=support,
-        audience=bundle.audience,
-        rule_versions=tuple(tuple(value.rsplit("/", 1)) for value in bundle.rule_versions),
-    )
+    historical_payload = {
+        "analysis_digest": "a" * 64,
+        "resolution_digest": "b" * 64,
+        "support_digest": support,
+        "audience": bundle.audience,
+        "rule_versions": tuple(sorted(tuple(value.rsplit("/", 1)) for value in bundle.rule_versions)),
+        "resolution_complete": True,
+        "source_corrections_applied": True,
+    }
+    historical_context = {
+        **historical_payload,
+        "signoff_context_digest": canonical_digest(historical_payload),
+    }
     create_document_review(root, "promotion-v2", root / "selections/promotion-documents.json",
-                           created_by="fixture-test", signoff_rule_version=2, signoff_context=context)
+                           created_by="fixture-test", signoff_rule_version=2, signoff_context=historical_context)
     _manifest, _custody, items = read_snapshot(root, "promotion-v2")
     for item in items:
         sign_document(root, "promotion-v2", document_item_id=item.item_id,
                       item_sha256=item.proposed_action.details["document_sha256"],
                       expected_decision_revision=0, reviewer="fixture-gm")
-    assert len(load_signoff_bindings(root, bundle, analysis_digest="a" * 64,
-                                     resolution_digest="b" * 64).bindings) == 4
-    kwargs = {"analysis_digest": "a" * 64, "resolution_digest": "b" * 64}
-    kwargs[f"{changed}_digest"] = "f" * 64
-    with pytest.raises(PromotionError, match="changed"):
-        load_signoff_bindings(root, bundle, **kwargs)
+    assert len(load_signoff_bindings(root, bundle).bindings) == 4
 
 
 def test_exact_imported_four_item_v2_bundle_is_accepted_by_production_loader(tmp_path: Path) -> None:
@@ -242,17 +245,77 @@ def test_cli_preview_uses_persisted_current_v2_context(
 ) -> None:
     root, _bundle, _events = _signed(tmp_path)
     FACTORY.initialize_managed(root)
+    # Leftover historical claims artifacts remain untouched during promotion preview (US2).
+    leftover = root / "docs/summary_native/ch001-003/state/promotion/claims/historical.json"
+    leftover.parent.mkdir(parents=True, exist_ok=True)
+    leftover.write_text('{"historical": true}\n', encoding="utf-8")
     argv = [
         "promote", "--config", str(root / "config/config.yaml"),
         "--since", "1", "--until", "3", "--review", "promotion-v2",
-        "--check-report", "claims-unavailable", "--dry-run", "--json",
+        "--dry-run", "--json",
     ]
-    assert summary_native_cli.main(argv) == 5
+    assert summary_native_cli.main(argv) == 0
     payload = __import__("json").loads(capsys.readouterr().out)
     gates = payload["data"]["preview"]["gates"]
     assert any(gate["gate"] == "document-signoffs" and gate["state"] == "passed" for gate in gates)
+    assert not any(gate["gate"] == "claims" for gate in gates)
+    assert leftover.read_text(encoding="utf-8") == '{"historical": true}\n'
+    # Passing retired --check-report (including empty string) fails cleanly with PROMOTION_CLAIMS_RETIRED (FR-007).
+    for bad_val in ("report-1", ""):
+        assert summary_native_cli.main([*argv, "--check-report", bad_val]) == 2
+        retired = __import__("json").loads(capsys.readouterr().out)
+        assert retired["data"]["refusal"]["code"] == "PROMOTION_CLAIMS_RETIRED"
     reference = root / "docs/summary_native/ch001-003/state/drafts/reference/factions.md"
     reference.write_text(reference.read_text() + "\nchanged after signoff\n", encoding="utf-8")
     assert summary_native_cli.main(argv) == 5
     changed = __import__("json").loads(capsys.readouterr().out)
     assert "PROMOTION_SIGNOFF_STALE" in changed["data"]["preview"]["refusal_codes"]
+
+
+def test_cli_end_to_end_bundle_signoff_create_sign_preview_and_promote(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Critical #1 regression: production CLI creates v2 bundle sign-offs, signs all four, and promotes."""
+    import json
+
+    root = FACTORY.create_campaign(tmp_path / "campaign", baseline="legacy")
+    FACTORY.initialize_managed(root)
+    config = str(root / "config/config.yaml")
+
+    assert summary_native_cli.main([
+        "review", "document", "create", "cli-bundle-v2",
+        "--since", "1", "--until", "3",
+        "--config", config, "--campaign-dir", str(root), "--json",
+    ]) == 0
+    capsys.readouterr()
+
+    _manifest, _custody, items = read_snapshot(root, "cli-bundle-v2")
+    assert len(items) == 4
+    for item in items:
+        assert summary_native_cli.main([
+            "review", "document", "sign", "cli-bundle-v2",
+            "--item", item.item_id,
+            "--document-sha256", item.proposed_action.details["document_sha256"],
+            "--expected-decision-revision", "0",
+            "--reviewer", "fixture-gm",
+            "--campaign-dir", str(root), "--json",
+        ]) == 0
+        capsys.readouterr()
+
+    assert summary_native_cli.main([
+        "promote", "--config", config,
+        "--since", "1", "--until", "3", "--review", "cli-bundle-v2",
+        "--dry-run", "--json",
+    ]) == 0
+    preview_payload = json.loads(capsys.readouterr().out)
+    assert preview_payload["data"]["preview"]["eligible"] is True
+    preview_sha = preview_payload["data"]["preview"]["preview_sha256"]
+
+    assert summary_native_cli.main([
+        "promote", "--config", config,
+        "--since", "1", "--until", "3", "--review", "cli-bundle-v2",
+        "--preview-sha256", preview_sha, "--request-id", "cli-e2e-1", "--json",
+    ]) == 0
+    committed = json.loads(capsys.readouterr().out)
+    assert committed["ok"] is True
+    assert committed["data"]["activation"]["generation_id"] == "generation-cli-e2e-1"

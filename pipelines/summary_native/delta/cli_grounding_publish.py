@@ -15,11 +15,16 @@ from .errors import EXIT_OK, EXIT_USAGE, DeltaRefusal
 
 @guarded
 def _preview(args: argparse.Namespace) -> int:
+    if getattr(args, "claims_report", None) is not None:
+        raise DeltaRefusal(
+            "PROMOTION_CLAIMS_RETIRED: --claims-report was retired with the pairwise claims checker (#813). "
+            "Omit --claims-report and preview/apply using reviewed exact-document sign-offs.",
+            EXIT_USAGE,
+        )
     campaign = campaign_root(args)
     plan = load_plan_arg(args, campaign)
     gp.load_inputs(campaign, plan.plan_id)  # fail early, with the usage message, before staging
     staged = stage_for_promotion(campaign, plan, review=getattr(args, "review", None),
-                                 claims_report=getattr(args, "claims_report", None),
                                  request_id=getattr(args, "request_id", None))
     candidates, lineage, request = gp.load_inputs(campaign, plan.plan_id)
     require_check_binding(campaign, candidates, lineage)

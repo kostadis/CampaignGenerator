@@ -24,15 +24,13 @@ from pipelines.summary_native.delta import (
 from pipelines.summary_native.delta.plan import load_plan, plans_dir
 from pipelines.summary_native.delta.receipt import RebaseReceipt, load_receipt
 from pipelines.summary_native.delta.run import receipt_path
-from pipelines.summary_native.promotion.errors import PromotionError
 from tests import _rebase_fixture as rf
 from tests.test_delta_grounding_e2e import anchor, run
-from tests.test_rebase_fixture import _select_pending
 
 
 class World:
-    def __init__(self, fx, rebased, cap, mp, blocked) -> None:
-        self.fx, self.rebased, self.cap, self.mp, self.blocked = fx, rebased, cap, mp, blocked
+    def __init__(self, fx, rebased, cap, mp) -> None:
+        self.fx, self.rebased, self.cap, self.mp = fx, rebased, cap, mp
 
     def call(self, *argv, expect=0):
         with self.cap.active():
@@ -46,23 +44,16 @@ def world(tmp_path_factory):
         with cap.active():
             fx = rf.build(tmp_path_factory.mktemp("rebase-e2e"), cap, mp, npc=True)
             inspected = run(cap, fx.root, "rebase", "inspect")
-            try:
-                _select_pending(fx)
-                blocked = None
-            except PromotionError as exc:
-                blocked = (exc.code, str(exc))
             receipts_before = rf.pending_receipts(fx)
             rebased = rf.do_rebase(fx, cap)
         rebased.inspected_before = inspected
         rebased.receipts_before = receipts_before
-        yield World(fx, rebased, cap, mp, blocked)
+        yield World(fx, rebased, cap, mp)
 
 
 # --------------------------------------------------------------------------- before
 
-def test_the_fixture_is_blocked_before_the_rebase(world):
-    assert world.blocked is not None and world.blocked[0] == "CLAIMS_SOURCE_STALE"
-    assert "run: summary_native delta rebase inspect" in world.blocked[1]
+def test_the_fixture_reports_stale_sources_before_the_rebase(world):
     assert [e["chapter"] for e in world.rebased.inspected_before["stale"]] == [2, 3, 4, 5]
     assert len(world.fx.npc_members) == 2 and len(world.rebased.receipts_before) == 2  # real receipts on disk
 
@@ -237,7 +228,7 @@ def test_rebind_resume_and_publish_the_pending_chapter(world):
     rechecked = world.call("grounding", "check", "--plan", pending)
     assert rechecked["passed"] is True and not [f for f in rechecked["findings"] if f["code"] == "CONSISTENCY_MODEL"]
 
-    # stage, real claims, signoffs, the grounding handoff only (the NPC binding is NOT re-made), then resume
+    # stage, v2 signoffs, the grounding handoff only (the NPC binding is NOT re-made), then resume
     with world.cap.active():
         rf.claims_and_signoffs(world.cap, root, pending, since=6, until=6, review_id="pending-review", apply=False)
     resumed = world.call("run", "resume", "--plan", pending, expect=0)
@@ -281,7 +272,7 @@ def test_a_non_contiguous_selection_stages_a_range_that_names_its_gaps(tmp_path,
     manifest = json.loads((root / staged["request"]["out_root"] / "ch002-004/manifest.json").read_text())
     assert manifest["kind"] == "custody_rebase" and manifest["range"] == {"since": 2, "until": 4, "gaps": [3]}
     assert {f["chapter"]: f["sha256"] for f in manifest["files"]} == {2: fx.new_sha[2], 4: fx.new_sha[4]}  # selected only
-    # an unselected stale chapter is still stale, and the claims gate says so rather than being talked round
+    # an unselected stale chapter is still stale, and `rebase inspect` keeps reporting it
     assert [e["chapter"] for e in run(capsys, root, "rebase", "inspect")["stale"]] == [2, 3, 4, 5]
 
 

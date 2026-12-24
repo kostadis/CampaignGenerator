@@ -191,7 +191,7 @@ def require_managed_review_inputs(root: Path, plan, candidates: Mapping[str, byt
 
 
 def stage_for_promotion(campaign_dir: Path | str, plan, *, review: str | None = None,
-                        claims_report: str | None = None, request_id: str | None = None) -> dict:
+                        request_id: str | None = None) -> dict:
     """Install the checked candidates where the real promotion path reads them (FR-016, FR-021).
 
     Layout (the one ``promotion.manifest.build_bundle_selection`` reads), for the delta's OWN selected
@@ -306,10 +306,9 @@ def stage_for_promotion(campaign_dir: Path | str, plan, *, review: str | None = 
     previous = json.loads(request_path.read_text(encoding="utf-8")) if request_path.is_file() else {}
     request = {"config": str(config_path), "out_root": out_root, "since": since, "until": until,
                "request_id": request_id or previous.get("request_id") or f"delta-{plan.plan_id}"}
-    for key, value in (("review", review or previous.get("review")),
-                       ("check_report", claims_report or previous.get("check_report"))):
-        if value:
-            request[key] = value
+    review_id = review or previous.get("review")
+    if review_id:
+        request["review"] = review_id
     _put(request_path, (json.dumps(request, indent=2, sort_keys=True) + "\n").encode())
     return {"range": _range_name(since, until), "drafts": str(drafts.relative_to(root)),
             "record": str((state / f"runs/delta-{plan.plan_id}-<doc>/record.json").relative_to(root)),

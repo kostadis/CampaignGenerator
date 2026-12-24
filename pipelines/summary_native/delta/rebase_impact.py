@@ -23,10 +23,11 @@ from typing import Any, Mapping, NamedTuple, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from pipelines.summary_native.claims.selection import _CITATION
 from pipelines.summary_native.promotion.models import GenerationManifest
 
 from .baseline import TIMELINE_NAME
+
+_CITATION = re.compile(r"\[ch\s+(\d+)\s*/\s*([^\]]+)\]", re.IGNORECASE)
 
 _SCENE_ID = re.compile(r"^(\d{3,}\.\d{2})\b")
 _SECTION_KEYS = {"memorable moments": "moment", "session-end state": "end"}

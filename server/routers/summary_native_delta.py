@@ -30,7 +30,7 @@ _SERVICE_NAME = "summary_native.delta"
 #: Flag emission order. Deterministic argv is part of the contract (Principle XI).
 _FLAG_ORDER: tuple[str, ...] = (
     "campaign_dir", "config", "plan", "product", "stop", "source", "member", "resolve",
-    "decision", "reason", "publication", "preview_sha", "review", "claims_report", "request_id",
+    "decision", "reason", "publication", "preview_sha", "review", "request_id",
     "remote", "branch_ref", "lineage_plan",
     "canonical", "old_bytes", "for_plan", "line", "text", "hold_entry", "source_decision",
     "member_decision", "baseline", "reviewer", "backend", "model", "allow_historical_parse", "json", "force",
@@ -324,12 +324,34 @@ async def grounding_check(request: Request, plan_id: str, body: _Body | None = N
 @router.post("/plans/{plan_id}/grounding/preview")
 async def grounding_preview(request: Request, plan_id: str, body: _Body | None = None):
     b = body or _Body()
+    if b.claims_report is not None:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "PROMOTION_CLAIMS_RETIRED",
+                "message": (
+                    "claims_report was retired with the pairwise claims checker (#813). "
+                    "Omit claims_report and preview/apply using reviewed exact-document sign-offs."
+                ),
+            },
+        )
     return await _json(request, ["grounding", "preview"], plan=plan_id, review=b.review,
-                       claims_report=b.claims_report, request_id=b.request_id)
+                       request_id=b.request_id)
 
 
 @router.post("/plans/{plan_id}/grounding/apply")
 async def grounding_apply(request: Request, plan_id: str, body: _Body | None = None):
+    if body is not None and body.claims_report is not None:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "PROMOTION_CLAIMS_RETIRED",
+                "message": (
+                    "claims_report was retired with the pairwise claims checker (#813). "
+                    "Omit claims_report and preview/apply using reviewed exact-document sign-offs."
+                ),
+            },
+        )
     return _sse(request, ["grounding", "apply"], plan=plan_id, preview_sha=body.preview_sha if body else None)
 
 

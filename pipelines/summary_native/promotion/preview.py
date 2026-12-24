@@ -11,7 +11,6 @@ from pipelines.summary_native.promotion.diff import diff_members, proposed_bytes
 from pipelines.summary_native.promotion.errors import PromotionMigrationRequired
 from pipelines.summary_native.promotion.gates import (
     check_bundle_structure,
-    claims_gate,
     finalize_promotion_gates,
 )
 from pipelines.summary_native.promotion.history import current_activation
@@ -29,22 +28,11 @@ def preview_bundle(
     bundle: BundleSelection,
     *,
     signoffs: SignoffSet | None = None,
-    analysis_digest: str | None = None,
-    resolution_digest: str | None = None,
-    claims_complete: bool = False,
-    claims_blocking: bool = False,
     signoff_failure: GateOutcome | None = None,
 ) -> PromotionPreview:
     outcomes = list(check_bundle_structure(campaign_dir, bundle))
     signoff_outcome = signoff_failure or validate_signoff_bindings(bundle, signoffs)
     outcomes.append(signoff_outcome)
-    outcomes.append(
-        claims_gate(
-            analysis_digest=analysis_digest,
-            complete=claims_complete,
-            blocking=claims_blocking,
-        )
-    )
     generation_id = None
     activation_id = None
     live_digest = None
@@ -103,8 +91,8 @@ def preview_bundle(
     return PromotionPreview.with_digest(
         campaign_id=bundle.campaign_id,
         bundle_digest=bundle.digest,
-        report_analysis_digest=analysis_digest,
-        report_resolution_digest=resolution_digest,
+        report_analysis_digest=None,
+        report_resolution_digest=None,
         signoff_context_digest=signoffs.digest if signoffs is not None else None,
         expected_generation_id=generation_id,
         expected_activation_id=activation_id,

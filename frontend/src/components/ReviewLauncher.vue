@@ -85,7 +85,7 @@ async function recordDecision(){
 }
 function openCapability(){if(capabilityUrl.value) window.open(capabilityUrl.value,'_blank','noopener,noreferrer')}
 const router=useRouter()
-// The promotion panel lives on the Claims & promotion page, not beside this launcher.
+// The promotion panel lives on the Grounding promotion page, not beside this launcher.
 async function openWholeBundlePromotion(){await router.push('/grounding/promotion');await nextTick();setTimeout(()=>document.querySelector('[data-test="grounding-promotion-preview"]')?.scrollIntoView({behavior:'smooth',block:'start'}),100)}
 </script>
 <template>

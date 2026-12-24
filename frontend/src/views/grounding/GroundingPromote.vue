@@ -3,10 +3,9 @@ import { ref, computed, watch, onMounted, type Ref } from 'vue'
 import { apiFetch } from '../../api/client'
 import { useConfigStore } from '../../stores/config'
 import { useGroundingRun } from '../../composables/useGroundingRun'
-import GroundingClaims from '../../components/GroundingClaims.vue'
 import GroundingPromotion from '../../components/GroundingPromotion.vue'
 
-// Claims & promotion (spec 037): checks the drafted bundle and publishes it, off the Summary-native build
+// Grounding promotion: previews the reviewed bundle and publishes it, off the Summary-native build
 // flow. The chapter range is the same stored one (grounding.yaml summary_native.range_since/until), so
 // changing it here changes it on Summary-native too.
 type Num = number | '' | null
@@ -54,25 +53,19 @@ function selectAll() {
 const since = computed(() => (typeof rangeSince.value === 'number' ? rangeSince.value : null))
 const until = computed(() => (typeof rangeUntil.value === 'number' ? rangeUntil.value : null))
 
-// Named by the GM in either panel; there is no default review id (#548 review, X/XII).
-const sharedClaimsReview = ref('')
-const sharedClaimsSelection = ref('')
-const sharedClaimsReport = ref('')
-function claimsSelectionSaved(path: string) { sharedClaimsSelection.value = path; if (!path) sharedClaimsReport.value = '' }
+// Named by the GM; there is no default review id (#548 review, X/XII).
+const sharedReview = ref('')
 </script>
 
 <template>
   <div class="page">
     <div class="page-header">
-      <h2>Claims &amp; promotion</h2>
+      <h2>Grounding promotion</h2>
       <p class="subtitle">
-        Check the drafted bundle for cross-document conflicts, then publish the four documents, timeline and
-        references together. Drafts are built on <RouterLink to="/grounding/summary-native">Summary-native</RouterLink>;
+        Preview and publish the four reviewed grounding documents, timeline and references together.
+        Drafts are built on <RouterLink to="/grounding/summary-native">Summary-native</RouterLink>;
         sign-offs are recorded on <RouterLink to="/grounding/review">Shared review</RouterLink>;
         published NPC renames and retirements live on <RouterLink to="/grounding/npc-lineage">NPC lineage</RouterLink>.
-      </p>
-      <p v-if="sharedClaimsSelection" class="subtitle selection-line" data-test="shared-claims-selection">
-        Current server-saved claims selection: <code>{{ sharedClaimsSelection }}</code>
       </p>
     </div>
 
@@ -96,14 +89,10 @@ function claimsSelectionSaved(path: string) { sharedClaimsSelection.value = path
       <span v-if="chaptersError" class="field-error">{{ chaptersError }}</span>
     </div>
 
-    <GroundingClaims
-      :since="since" :until="until"
-      :review-id="sharedClaimsReview" @review-changed="sharedClaimsReview=$event"
-      @selection-saved="claimsSelectionSaved" @report-ready="sharedClaimsReport=$event" />
     <GroundingPromotion
       :since="since" :until="until"
-      :review-id="sharedClaimsReview" :check-report-path="sharedClaimsReport"
-      @review-changed="sharedClaimsReview=$event" />
+      :review-id="sharedReview"
+      @review-changed="sharedReview=$event" />
   </div>
 </template>
 
