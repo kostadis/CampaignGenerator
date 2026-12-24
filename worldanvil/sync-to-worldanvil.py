@@ -42,24 +42,25 @@ DEFAULT_STATE_DIR = pathlib.Path("/home/antigravity/.local/state/campaigns-publi
 
 HARPTOS_MONTHS = {
     "hammer": 1,
-    "midwinter": 2,
-    "alturiak": 3,
-    "ches": 4,
-    "tarsakh": 5,
-    "greengrass": 6,
-    "mirtul": 7,
-    "kythorn": 8,
-    "flamerule": 9,
-    "midsummer": 10,
-    "shieldmeet": 11,
-    "eleasis": 12,
-    "eleint": 13,
-    "highharvestide": 14,
-    "marpenoth": 15,
-    "uktar": 16,
-    "feast of the moon": 17,
-    "nightal": 18,
+    "midwinter": 1,
+    "alturiak": 2,
+    "ches": 3,
+    "tarsakh": 4,
+    "greengrass": 4,
+    "mirtul": 5,
+    "kythorn": 6,
+    "flamerule": 7,
+    "midsummer": 7,
+    "shieldmeet": 7,
+    "eleasis": 8,
+    "eleint": 9,
+    "highharvestide": 9,
+    "marpenoth": 10,
+    "uktar": 11,
+    "feast of the moon": 11,
+    "nightal": 12,
 }
+HARPTOS_FESTIVALS = {"midwinter", "greengrass", "midsummer", "shieldmeet", "highharvestide", "feast of the moon"}
 
 
 class WorldAnvilClient:
@@ -356,8 +357,8 @@ def _parse_harptos_date(date_str: str, fallback_year: int | None = None) -> tupl
     )
     if not dm:
         return None
-    day = int(dm.group(1)) if dm.group(1) else 1
     month_name = dm.group(2).strip().lower()
+    day = int(dm.group(1)) if dm.group(1) else (31 if month_name in HARPTOS_FESTIVALS else 1)
     year = int(dm.group(3)) if dm.group(3) else fallback_year
     if year is None or month_name not in HARPTOS_MONTHS:
         return None
@@ -647,6 +648,9 @@ def main() -> None:
                     "title": "History of the Interconnected Realms",
                     "world": {"id": args.world_id},
                     "state": "public",
+                    "type": "traditional",
+                    "displayRenderType": "chronological",
+                    "displayCenterYear": 1492,
                     "description": "Shared Faerun Harptos timeline across Tyranny of Dragons, Storm Giants, Out of the Abyss, and Phandalin.",
                 },
             )
@@ -667,11 +671,16 @@ def main() -> None:
         if args.limit_events is not None:
             all_events = all_events[: args.limit_events]
 
+        # Index existing histories by camp:ev:idx prefix so date fixes PATCH in-place without duplicating
+        hist_by_prefix: dict[str, tuple[str, dict[str, Any]]] = {}
+        for hkey, hrec in list(state["histories"].items()):
+            pm = re.match(r"^([^:]+:ev:\d+):", hkey)
+            if pm and isinstance(hrec, dict) and hrec.get("id"):
+                hist_by_prefix[pm.group(1)] = (hkey, hrec)
+
         print(f"\n=== Syncing {len(all_events)} timeline events ===")
         for ev in all_events:
-            if ev["key"] in state["histories"]:
-                print(f"  [skip] {ev['title']}")
-                continue
+            bb_content = _inline_md_to_bbcode(ev["content"])
             body = {
                 "title": ev["title"],
                 "world": {"id": args.world_id},
@@ -680,12 +689,34 @@ def main() -> None:
                 "month": ev["month"],
                 "day": ev["day"],
                 "displayDateName": ev["display_date"],
-                "fullcontent": _inline_md_to_bbcode(ev["content"]),
+                "content": bb_content,
+                "fullcontent": bb_content,
                 "significance": 2,
                 "timelines": [{"id": tl_id}],
             }
+            h = content_hash(body)
+            pm = re.match(r"^([^:]+:ev:\d+):", ev["key"])
+            existing_key, existing_rec = hist_by_prefix.get(pm.group(1), (None, None)) if pm else (None, None)
+            if existing_rec and existing_rec.get("hash") == h:
+                print(f"  [skip] {ev['title']}")
+                continue
+            if existing_rec and existing_rec.get("id"):
+                patch_body = {k: v for k, v in body.items() if k != "world"}
+                res = client.request("PATCH", f"history?id={existing_rec['id']}", patch_body)
+                if existing_key and existing_key != ev["key"]:
+                    state["histories"].pop(existing_key, None)
+                state["histories"][ev["key"]] = {
+                    "id": existing_rec["id"],
+                    "title": ev["title"],
+                    "url": res.get("url", existing_rec.get("url")),
+                    "hash": h,
+                }
+                save_state(state_file, state)
+                print(f"  [updated event] {ev['display_date']} — {ev['title']}")
+                continue
+
             res = client.request("PUT", "history", body)
-            state["histories"][ev["key"]] = {"id": res["id"], "title": ev["title"], "url": res.get("url")}
+            state["histories"][ev["key"]] = {"id": res["id"], "title": ev["title"], "url": res.get("url"), "hash": h}
             save_state(state_file, state)
             print(f"  [event] {ev['display_date']} — {ev['title']} -> {res.get('url')}")
 
