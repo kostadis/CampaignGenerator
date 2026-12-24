@@ -1,0 +1,625 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11"
+# dependencies = [
+#   "PyYAML>=6.0",
+# ]
+# ///
+"""
+Sync published campaign summaries, Player Characters, NPCs, portraits (from World Anvil
+image gallery), and Harptos timeline events to a World Anvil world via the Boromir v2 API.
+
+Usage (smoke test):
+  /home/antigravity/kostadis/CampaignGenerator/worldanvil/sync-to-worldanvil.py \
+    --world-id 028f1709-b199-4d8b-a1c9-fd8a8b295d76 \
+    --campaigns todq \
+    --config /home/antigravity/kostadis/campaigns/kanka/kanka-world.yaml \
+    --limit-chapters 3 \
+    --only-npcs leosin-erlanthar,ontharr-frume,rezmir \
+    --limit-events 3
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import pathlib
+import re
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any
+
+import yaml
+
+API_BASE = "https://www.worldanvil.com/api/external/boromir/"
+DEFAULT_PUBLIC_REPO = pathlib.Path("/home/antigravity/campaigns-public")
+DEFAULT_CAMPAIGNS_REPO = pathlib.Path("/home/antigravity/kostadis/campaigns")
+DEFAULT_STATE_DIR = pathlib.Path("/home/antigravity/.local/state/campaigns-public")
+
+HARPTOS_MONTHS = {
+    "hammer": 1,
+    "midwinter": 2,
+    "alturiak": 3,
+    "ches": 4,
+    "tarsakh": 5,
+    "greengrass": 6,
+    "mirtul": 7,
+    "kythorn": 8,
+    "flamerule": 9,
+    "midsummer": 10,
+    "shieldmeet": 11,
+    "eleasis": 12,
+    "eleint": 13,
+    "highharvestide": 14,
+    "marpenoth": 15,
+    "uktar": 16,
+    "feast of the moon": 17,
+    "nightal": 18,
+}
+
+
+class WorldAnvilClient:
+    def __init__(self, app_key: str, auth_token: str, pacing: float = 0.5) -> None:
+        self.app_key = app_key.strip()
+        self.auth_token = auth_token.strip()
+        self.pacing = pacing
+        self._last_call = 0.0
+
+    def _sleep_if_needed(self) -> None:
+        if self.pacing > 0:
+            elapsed = time.monotonic() - self._last_call
+            if elapsed < self.pacing:
+                time.sleep(self.pacing - elapsed)
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        body: dict[str, Any] | None = None,
+        retries: int = 3,
+    ) -> dict[str, Any]:
+        url = API_BASE + path.lstrip("/")
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        headers = {
+            "x-application-key": self.app_key,
+            "x-auth-token": self.auth_token,
+            "Accept": "application/json",
+            "User-Agent": "CampaignGenerator (https://github.com/kostadis/CampaignGenerator, 1.0)",
+        }
+        if data is not None:
+            headers["Content-Type"] = "application/json"
+
+        for attempt in range(1, retries + 1):
+            self._sleep_if_needed()
+            self._last_call = time.monotonic()
+            req = urllib.request.Request(url, data=data, headers=headers, method=method)
+            try:
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    raw = resp.read().decode("utf-8", "replace")
+                    return json.loads(raw) if raw.strip() else {"success": True}
+            except urllib.error.HTTPError as e:
+                err_txt = e.read().decode("utf-8", "replace")
+                if e.code in (429, 500, 502, 503, 504) and attempt < retries:
+                    wait = 2.0 * attempt
+                    print(f"  [retry {attempt}/{retries}] {method} {path} -> HTTP {e.code}, sleeping {wait}s")
+                    time.sleep(wait)
+                    continue
+                raise RuntimeError(f"HTTP {e.code} on {method} {path}: {err_txt[:600]}") from e
+
+        raise RuntimeError(f"Failed {method} {path} after {retries} retries")
+
+    def list_paginated(self, endpoint: str, world_id: str) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        offset = 0
+        limit = 50
+        while True:
+            res = self.request("POST", f"{endpoint}?id={world_id}", {"limit": limit, "offset": offset})
+            ents = res.get("entities", [])
+            out.extend(ents)
+            if len(ents) < limit:
+                break
+            offset += limit
+        return out
+
+
+def strip_frontmatter_and_comments(md: str) -> tuple[dict[str, Any], str]:
+    text = md.lstrip("\ufeff")
+    # Strip leading HTML comments (e.g. <!-- published by ... -->)
+    while text.lstrip().startswith("<!--"):
+        end = text.find("-->")
+        if end == -1:
+            break
+        text = text[end + 3 :].lstrip("\r\n")
+    meta: dict[str, Any] = {}
+    if text.startswith("---\n") or text.startswith("---\r\n"):
+        m = re.match(r"^---\r?\n(.*?)\r?\n---\r?\n?", text, flags=re.DOTALL)
+        if m:
+            try:
+                loaded = yaml.safe_load(m.group(1))
+                if isinstance(loaded, dict):
+                    meta = loaded
+            except Exception:
+                meta = {}
+            text = text[m.end() :]
+    return meta, text.strip()
+
+
+def _inline_md_to_bbcode(s: str) -> str:
+    # Links: [text](url) -> [url=url]text[/url]
+    s = re.sub(r"\[([^\]]+)\]\((https?://[^)]+)\)", r"[url=\2]\1[/url]", s)
+    # Bold: **text** -> [b]text[/b]
+    s = re.sub(r"\*\*([^*]+)\*\*", r"[b]\1[/b]", s)
+    # Italic: *text* -> [i]text[/i]
+    s = re.sub(r"(?<!\*)\*([^*\n]+)\*(?!\*)", r"[i]\1[/i]", s)
+    # Inline code: `text` -> [code]text[/code]
+    s = re.sub(r"`([^`]+)`", r"[code]\1[/code]", s)
+    return s
+
+
+def md_to_bbcode(md: str, drop_first_h1: bool = False) -> str:
+    lines = md.splitlines()
+    out: list[str] = []
+    in_list = False
+    dropped_h1 = False
+
+    def close_list() -> None:
+        nonlocal in_list
+        if in_list:
+            out.append("[/ul]")
+            in_list = False
+
+    for raw in lines:
+        line = raw.rstrip()
+        if not line.strip():
+            close_list()
+            out.append("")
+            continue
+
+        # Headings
+        hm = re.match(r"^(#{1,4})\s+(.*)$", line)
+        if hm:
+            close_list()
+            lvl = len(hm.group(1))
+            txt = _inline_md_to_bbcode(hm.group(2).strip())
+            if lvl == 1 and drop_first_h1 and not dropped_h1:
+                dropped_h1 = True
+                continue
+            tag = f"h{min(lvl, 4)}"
+            out.append(f"[{tag}]{txt}[/{tag}]")
+            continue
+
+        # Blockquote
+        if line.lstrip().startswith("> "):
+            close_list()
+            q = _inline_md_to_bbcode(line.lstrip()[2:].strip())
+            out.append(f"[quote]{q}[/quote]")
+            continue
+
+        # Bullet list
+        lm = re.match(r"^\s*[-*]\s+(.*)$", line)
+        if lm:
+            if not in_list:
+                out.append("[ul]")
+                in_list = True
+            out.append(f"[li]{_inline_md_to_bbcode(lm.group(1).strip())}[/li]")
+            continue
+
+        close_list()
+        out.append(_inline_md_to_bbcode(line))
+
+    close_list()
+    # Collapse excessive blank lines
+    res = "\n".join(out)
+    res = re.sub(r"\n{3,}", "\n\n", res).strip()
+    return res
+
+
+def content_hash(payload: dict[str, Any]) -> str:
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+
+
+def load_state(path: pathlib.Path) -> dict[str, Any]:
+    if path.exists():
+        return json.loads(path.read_text(encoding="utf-8"))
+    return {"categories": {}, "articles": {}, "timelines": {}, "histories": {}}
+
+
+def save_state(path: pathlib.Path, state: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(state, indent=2, sort_keys=True), encoding="utf-8")
+
+
+def ensure_category(
+    client: WorldAnvilClient,
+    world_id: str,
+    state: dict[str, Any],
+    key: str,
+    title: str,
+    parent_id: str | None = None,
+    position: int = 100,
+) -> str:
+    existing = state["categories"].get(key)
+    if existing and existing.get("id"):
+        return existing["id"]
+
+    body: dict[str, Any] = {
+        "title": title,
+        "world": {"id": world_id},
+        "state": "public",
+        "position": position,
+    }
+    if parent_id:
+        body["parent"] = {"id": parent_id}
+
+    res = client.request("PUT", "category", body)
+    cid = res["id"]
+    state["categories"][key] = {"id": cid, "title": title, "url": res.get("url")}
+    print(f"  [category] created '{title}' -> {cid}")
+    return cid
+
+
+def upsert_article(
+    client: WorldAnvilClient,
+    world_id: str,
+    state: dict[str, Any],
+    key: str,
+    title: str,
+    template_type: str,
+    content_bb: str,
+    category_id: str | None = None,
+    tags: str = "",
+    subheading: str = "",
+    portrait_id: int | None = None,
+    extra_fields: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "title": title,
+        "templateType": template_type,
+        "world": {"id": world_id},
+        "state": "public",
+        "isDraft": False,
+        "isWip": False,
+        "content": content_bb,
+    }
+    if category_id:
+        payload["category"] = {"id": category_id}
+    if tags:
+        payload["tags"] = tags
+    if subheading:
+        payload["subheading"] = subheading
+    if portrait_id is not None:
+        payload["portrait"] = {"id": portrait_id}
+    if extra_fields:
+        payload.update(extra_fields)
+
+    h = content_hash(payload)
+    rec = state["articles"].get(key)
+    if rec and rec.get("id") and rec.get("hash") == h:
+        print(f"  [skip] {key} (unchanged)")
+        return rec
+
+    if rec and rec.get("id"):
+        patch_body = {k: v for k, v in payload.items() if k not in ("world", "templateType")}
+        res = client.request("PATCH", f"article?id={rec['id']}", patch_body)
+        rec = {"id": rec["id"], "title": title, "url": res.get("url", rec.get("url")), "hash": h}
+        state["articles"][key] = rec
+        print(f"  [updated] {key} -> {rec['url']}")
+        return rec
+
+    res = client.request("PUT", "article", payload)
+    rec = {"id": res["id"], "title": title, "url": res.get("url"), "hash": h}
+    state["articles"][key] = rec
+    print(f"  [created] {key} -> {rec['url']}")
+    return rec
+
+
+def _parse_harptos_date(date_str: str, fallback_year: int | None = None) -> tuple[int, int, int] | None:
+    """Parse a Harptos date like '7 Alturiak 1490', 'Midwinter 1494', or '12 Eleasis'."""
+    cleaned = re.sub(r"[*_`]", "", date_str).strip()
+    cleaned = re.sub(r"^(?:about|on or before|circa|~)\s+", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r",.*$", "", cleaned).strip()
+    dm = re.search(
+        r"^(?:(\d{1,2})\s+)?([A-Za-z][A-Za-z ]+?)(?:\s+(\d{3,4})(?:\s*(?:DR|CY))?)?$",
+        cleaned,
+    )
+    if not dm:
+        return None
+    day = int(dm.group(1)) if dm.group(1) else 1
+    month_name = dm.group(2).strip().lower()
+    year = int(dm.group(3)) if dm.group(3) else fallback_year
+    if year is None or month_name not in HARPTOS_MONTHS:
+        return None
+    return (year, HARPTOS_MONTHS[month_name], day)
+
+
+def parse_campaign_calendar(
+    cal_path: pathlib.Path, camp_slug: str, camp_tag: str = ""
+) -> list[dict[str, Any]]:
+    """Parse notes/handouts/player_calendar.json (preferred) or docs/arcs/calendar.md."""
+    if not cal_path.exists():
+        return []
+    events: list[dict[str, Any]] = []
+    prefix = f"[{camp_tag}] " if camp_tag else ""
+
+    if cal_path.suffix.lower() == ".json":
+        data = json.loads(cal_path.read_text(encoding="utf-8"))
+        groups = {g["id"]: g.get("name", "") for g in data.get("groups", []) if isinstance(g, dict) and g.get("id")}
+        for idx, ev in enumerate(data.get("events", []), 1):
+            from_str = str(ev.get("from", "")).strip()
+            to_str = str(ev.get("to", "")).strip()
+            parsed = _parse_harptos_date(from_str)
+            if not parsed:
+                continue
+            year, month, day = parsed
+            what = str(ev.get("what", "")).strip()
+            chapters = str(ev.get("chapters", "")).strip()
+            desc = str(ev.get("desc", "")).strip()
+            arc_name = groups.get(ev.get("group", ""), "")
+            display_date = f"{from_str} DR" if (not to_str or to_str == from_str) else f"{from_str} – {to_str} DR"
+            title = f"{prefix}{what}" if what else f"{prefix}{chapters}"
+            parts = []
+            if chapters:
+                parts.append(f"**{chapters}**" + (f" ({arc_name})" if arc_name else ""))
+            if desc:
+                parts.append(desc)
+            events.append(
+                {
+                    "key": f"{camp_slug}:ev:{idx}:{year}-{month}-{day}",
+                    "title": title[:120],
+                    "year": str(year),
+                    "month": month,
+                    "day": day,
+                    "display_date": display_date,
+                    "content": "\n\n".join(parts) or title,
+                }
+            )
+        return events
+
+    # Fallback: Markdown table in docs/arcs/calendar.md or *calendar*.md
+    text = cal_path.read_text(encoding="utf-8")
+    current_year: int | None = None
+    for idx, line in enumerate(text.splitlines(), 1):
+        ym = re.search(r"\b(14\d\d|13\d\d|5\d\d)\s*(?:DR|CY)\b", line)
+        if (line.startswith("#") or line.startswith(">")) and ym:
+            current_year = int(ym.group(1))
+        if line.strip().startswith("|") and "---" not in line:
+            cols = [c.strip() for c in line.strip().strip("|").split("|")]
+            if len(cols) >= 6 and cols[0].lower() not in ("ch.", "chapter", "date", "harptos date"):
+                # | Ch. | Days | Starts | Ends | How dated | Basis | Source |
+                parsed = _parse_harptos_date(cols[2], fallback_year=current_year)
+                if not parsed:
+                    parsed = _parse_harptos_date(cols[3], fallback_year=current_year)
+                if parsed:
+                    year, month, day = parsed
+                    current_year = year
+                    ch_label = f"Ch. {cols[0]}"
+                    basis = re.sub(r"[*_`]", "", cols[5]).strip()
+                    display_date = cols[2] if cols[2] not in ("?", "—", "") else cols[3]
+                    events.append(
+                        {
+                            "key": f"{camp_slug}:ev:{idx}:{year}-{month}-{day}",
+                            "title": f"{prefix}{ch_label}: {basis}"[:120],
+                            "year": str(year),
+                            "month": month,
+                            "day": day,
+                            "display_date": f"{display_date} DR",
+                            "content": f"**{ch_label}** ({cols[2]} – {cols[3]})\n\n{basis}",
+                        }
+                    )
+    return events
+
+
+def find_calendar_file(campaigns_repo: pathlib.Path, camp_slug: str) -> pathlib.Path | None:
+    camp_dir = campaigns_repo / camp_slug
+    preferred = [
+        camp_dir / "notes" / "handouts" / "player_calendar.json",
+        camp_dir / "docs" / "arcs" / "calendar.md",
+    ]
+    for p in preferred:
+        if p.exists():
+            return p
+    for pat in ("*calendar*.md", "notes/*calendar*.md", "notes/**/*calendar*.md"):
+        hits = sorted(camp_dir.glob(pat))
+        if hits:
+            return hits[0]
+    return None
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Sync campaigns-public to World Anvil (Boromir v2 API)")
+    ap.add_argument("--world-id", required=True, help="Target World Anvil world UUID")
+    ap.add_argument("--campaigns", required=True, help="Comma-separated campaign slugs (e.g. todq,stormgiants)")
+    ap.add_argument("--config", required=True, type=pathlib.Path, help="Path to kanka-world.yaml config")
+    ap.add_argument("--public-repo", type=pathlib.Path, default=DEFAULT_PUBLIC_REPO)
+    ap.add_argument("--campaigns-repo", type=pathlib.Path, default=DEFAULT_CAMPAIGNS_REPO)
+    ap.add_argument("--state-file", type=pathlib.Path, default=None)
+    ap.add_argument("--limit-chapters", type=int, default=None)
+    ap.add_argument("--only-npcs", default=None, help="Comma-separated NPC slugs to sync")
+    ap.add_argument("--limit-events", type=int, default=None)
+    ap.add_argument("--skip-chapters", action="store_true")
+    ap.add_argument("--skip-npcs", action="store_true")
+    ap.add_argument("--skip-timeline", action="store_true")
+    ap.add_argument("--pacing", type=float, default=0.5)
+    args = ap.parse_args()
+
+    app_key = os.environ.get("WORLDANVIL_RAW_APP_KEY") or os.environ.get("WORLDANVIL_APP_KEY")
+    auth_tok = os.environ.get("WORLDANVIL_RAW_AUTH_TOKEN") or os.environ.get("WORLDANVIL_AUTH_TOKEN")
+    if not (app_key and auth_tok):
+        sys.exit("Error: WORLDANVIL_RAW_APP_KEY and WORLDANVIL_RAW_AUTH_TOKEN must be set.")
+
+    cfg = yaml.safe_load(args.config.read_text(encoding="utf-8"))
+    camp_cfgs = cfg.get("campaigns", {})
+    camp_slugs = [c.strip() for c in args.campaigns.split(",") if c.strip()]
+    only_npcs = {s.strip() for s in args.only_npcs.split(",") if s.strip()} if args.only_npcs else None
+
+    state_file = args.state_file or (DEFAULT_STATE_DIR / f"worldanvil-world-{args.world_id}.json")
+    state = load_state(state_file)
+    client = WorldAnvilClient(app_key, auth_tok, pacing=args.pacing)
+
+    # Index any existing gallery images in the target World Anvil world by lowercase stem/title
+    gallery_images = client.list_paginated("world/images", args.world_id)
+    img_by_slug: dict[str, int] = {}
+    for im in gallery_images:
+        iid = im.get("id")
+        if not iid:
+            continue
+        for cand in (im.get("title"), im.get("filename")):
+            if cand:
+                stem = pathlib.Path(str(cand)).stem.lower().replace("_", "-")
+                img_by_slug[stem] = int(iid)
+    print(f"Indexed {len(gallery_images)} existing World Anvil gallery images.")
+
+    # Top-level categories
+    cat_campaigns = ensure_category(client, args.world_id, state, "root:campaigns", "Campaigns", position=10)
+    cat_characters = ensure_category(client, args.world_id, state, "root:characters", "Characters", position=20)
+    cat_npcs = ensure_category(client, args.world_id, state, "chars:npcs", "NPCs", parent_id=cat_characters, position=20)
+    save_state(state_file, state)
+
+    # 1. Chapters
+    if not args.skip_chapters:
+        for idx, cslug in enumerate(camp_slugs):
+            ccfg = camp_cfgs.get(cslug, {})
+            ctitle = ccfg.get("title", cslug)
+            ctag = ccfg.get("tag", ctitle)
+            cat_camp = ensure_category(
+                client, args.world_id, state, f"camp:{cslug}", ctitle, parent_id=cat_campaigns, position=10 + idx * 10
+            )
+            cat_ch = ensure_category(
+                client, args.world_id, state, f"camp:{cslug}:chapters", f"{ctitle} — Chapters", parent_id=cat_camp, position=10
+            )
+            sum_dir = args.public_repo / cslug / "summaries"
+            if not sum_dir.exists():
+                print(f"[warn] no summaries dir for {cslug}: {sum_dir}")
+                continue
+            files = sorted(sum_dir.glob("*.md"))
+            if args.limit_chapters is not None:
+                files = files[: args.limit_chapters]
+            print(f"\n=== Syncing {len(files)} chapters for {ctitle} ===")
+            for f in files:
+                meta, body = strip_frontmatter_and_comments(f.read_text(encoding="utf-8"))
+                # Extract H1 title if present
+                h1 = re.search(r"^#\s+(.+)$", body, flags=re.MULTILINE)
+                title = h1.group(1).strip() if h1 else f.stem
+                bb = md_to_bbcode(body, drop_first_h1=True)
+                upsert_article(
+                    client,
+                    args.world_id,
+                    state,
+                    key=f"ch:{cslug}:{f.stem}",
+                    title=title,
+                    template_type="report",
+                    content_bb=bb,
+                    category_id=cat_ch,
+                    tags=f"{ctag}, chapter",
+                    subheading=ctitle,
+                )
+                save_state(state_file, state)
+
+    # 2. NPCs (merged across campaigns by slug)
+    if not args.skip_npcs:
+        merged_npcs: dict[str, list[tuple[str, dict[str, Any], str]]] = {}
+        for cslug in camp_slugs:
+            npc_dir = args.public_repo / cslug / "npcs"
+            if not npc_dir.exists():
+                continue
+            for f in sorted(npc_dir.glob("*.md")):
+                slug = f.stem
+                if only_npcs is not None and slug not in only_npcs:
+                    continue
+                meta, body = strip_frontmatter_and_comments(f.read_text(encoding="utf-8"))
+                merged_npcs.setdefault(slug, []).append((cslug, meta, body))
+
+        print(f"\n=== Syncing {len(merged_npcs)} NPCs ===")
+        for slug, entries in sorted(merged_npcs.items()):
+            display_name = entries[0][1].get("subject") or slug.replace("-", " ").title()
+            tags_list = []
+            sections: list[str] = []
+            for cslug, meta, body in entries:
+                ctitle = camp_cfgs.get(cslug, {}).get("title", cslug)
+                ctag = camp_cfgs.get(cslug, {}).get("tag", ctitle)
+                tags_list.append(ctag)
+                bb = md_to_bbcode(body, drop_first_h1=True)
+                if len(entries) > 1:
+                    sections.append(f"[h1]{ctitle}[/h1]\n{bb}")
+                else:
+                    sections.append(bb)
+
+            full_bb = "\n\n[hr]\n\n".join(sections)
+            portrait_id = img_by_slug.get(slug.lower())
+            upsert_article(
+                client,
+                args.world_id,
+                state,
+                key=f"npc:{slug}",
+                title=display_name,
+                template_type="person",
+                content_bb=full_bb,
+                category_id=cat_npcs,
+                tags=", ".join(dict.fromkeys(tags_list + ["NPC"])),
+                subheading=" / ".join(dict.fromkeys(tags_list)),
+                portrait_id=portrait_id,
+            )
+            save_state(state_file, state)
+
+    # 3. Timeline & Historical Events
+    if not args.skip_timeline:
+        tl_rec = state["timelines"].get("main")
+        if not tl_rec:
+            tl = client.request(
+                "PUT",
+                "timeline",
+                {
+                    "title": "History of the Interconnected Realms",
+                    "world": {"id": args.world_id},
+                    "state": "public",
+                    "description": "Shared Faerun Harptos timeline across Tyranny of Dragons, Storm Giants, Out of the Abyss, and Phandalin.",
+                },
+            )
+            tl_rec = {"id": tl["id"], "title": tl.get("title"), "url": tl.get("url")}
+            state["timelines"]["main"] = tl_rec
+            save_state(state_file, state)
+            print(f"\n[timeline] created -> {tl_rec['url']}")
+
+        tl_id = tl_rec["id"]
+        all_events: list[dict[str, Any]] = []
+        for cslug in camp_slugs:
+            ccfg = camp_cfgs.get(cslug, {})
+            ctag = ccfg.get("tag", ccfg.get("title", cslug))
+            cal_file = find_calendar_file(args.campaigns_repo, cslug)
+            if cal_file:
+                evs = parse_campaign_calendar(cal_file, cslug, camp_tag=ctag)
+                all_events.extend(evs)
+        if args.limit_events is not None:
+            all_events = all_events[: args.limit_events]
+
+        print(f"\n=== Syncing {len(all_events)} timeline events ===")
+        for ev in all_events:
+            if ev["key"] in state["histories"]:
+                print(f"  [skip] {ev['title']}")
+                continue
+            body = {
+                "title": ev["title"],
+                "world": {"id": args.world_id},
+                "state": "public",
+                "year": ev["year"],
+                "month": ev["month"],
+                "day": ev["day"],
+                "displayDateName": ev["display_date"],
+                "fullcontent": _inline_md_to_bbcode(ev["content"]),
+                "significance": 2,
+                "timelines": [{"id": tl_id}],
+            }
+            res = client.request("PUT", "history", body)
+            state["histories"][ev["key"]] = {"id": res["id"], "title": ev["title"], "url": res.get("url")}
+            save_state(state_file, state)
+            print(f"  [event] {ev['display_date']} — {ev['title']} -> {res.get('url')}")
+
+    print("\nDone! State saved to:", state_file)
+
+
+if __name__ == "__main__":
+    main()
