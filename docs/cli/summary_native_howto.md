@@ -1866,7 +1866,7 @@ summary_native compare campaign_state --summaries-dir docs/summaries --live docs
 **8. Promote.** Open the diffs, then publish the reviewed bundle with the managed
 promotion command ([Grounding bundle review and promotion](grounding_bundle_promotion.md)).
 Do not copy a draft over `docs/world_state.md` (and so on) by hand: that bypasses
-the claims gate, the sign-offs and the generation record.
+the sign-offs, pointer/outline checks, and the generation record.
 
 Later, if you edit a summary, `synth` refuses until you `build --force` — that
 refusal is the tool telling you the drafts it would write no longer match the

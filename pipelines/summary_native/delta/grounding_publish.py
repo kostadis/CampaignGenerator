@@ -146,7 +146,7 @@ def default_publisher(campaign_dir: Path, plan: DeltaPlan, request: dict[str, An
     """Delegate to ``promotion.cli.run``: dry-run for its own preview digest, then commit it."""
     from pipelines.summary_native.promotion import cli as promotion_cli
 
-    missing = [k for k in ("since", "until", "review", "check_report") if k not in request]
+    missing = [k for k in ("since", "until", "review") if k not in request]
     if missing:
         raise DeltaRefusal(f"{PUBLISH_REQUEST_FILE} lacks {', '.join(missing)}", EXIT_USAGE)
     from pipelines.summary_native.promotion.errors import PromotionError
@@ -171,7 +171,7 @@ def default_publisher(campaign_dir: Path, plan: DeltaPlan, request: dict[str, An
         raise DeltaRefusal(f"{exc.code}: {exc}", EXIT_RECOVERY if "HISTORY" in exc.code else EXIT_REFUSAL) from exc
     base = dict(config=request.get("config"), since=request["since"], until=request["until"],
                 out_root=request.get("out_root"), review=request["review"],
-                check_report=request["check_report"], json=True)
+                check_report=None, json=True)
 
     def run(**extra: Any) -> tuple[int, dict[str, Any]]:
         buf = io.StringIO()

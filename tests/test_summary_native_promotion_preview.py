@@ -61,7 +61,6 @@ def _argv(root: Path, *extra: str) -> list[str]:
         "--until", "3",
         "--out-root", "docs/summary_native",
         "--review", "promotion-check",
-        "--check-report", "claims-unavailable",
         "--dry-run",
         "--json",
         *extra,
@@ -204,20 +203,18 @@ def test_dry_run_is_byte_for_byte_zero_write_and_never_constructs_a_model_client
     after = _tree(campaign)
     assert after == before
     assert data["preview"]["preview_sha256"]
-    assert any(gate["gate"] == "claims" and gate["state"] == "not_available"
-               for gate in data["preview"]["gates"])
+    assert not any(gate["gate"] == "claims" for gate in data["preview"]["gates"])
     assert not (campaign / "docs/summary_native/ch001-003/state/promotion").exists()
 
 
-def test_missing_named_check_report_returns_available_structured_preview(
+def test_retired_check_report_flag_refuses_cleanly(
     campaign: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     before = _tree(campaign)
     rc, data = _preview(campaign, capsys, "--check-report", "missing-report")
-    assert rc == 5
+    assert rc == 2
     assert data["preview"]["eligible"] is False
-    assert "CLAIMS_INCOMPLETE" in data["preview"]["refusal_codes"]
-    assert data["preview"]["changes"]
+    assert "PROMOTION_CLAIMS_RETIRED" in data["preview"]["refusal_codes"]
     assert _tree(campaign) == before
 
 

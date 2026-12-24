@@ -176,9 +176,9 @@ Nothing new to learn here. Use the [`delta_howto.md`](delta_howto.md) step 6–7
 
 ```bash
 summary_native delta grounding check   --plan RID        # also enforces REBASE_UNRULED_IMPACT
-summary_native delta grounding preview --plan RID --review REVIEW_ID --claims-report REF
-summary_native claims select ...                           # the real claims gate, not bypassed
-summary_native claims check  ...
+summary_native delta grounding preview --plan RID --review REVIEW_ID
+summary_native review document create REVIEW_ID --since S --until U --out-root STAGED_OUT_ROOT
+# sign all four v2 documents, then:
 summary_native delta review handoff    --plan RID        # exact document signoffs
 summary_native delta grounding apply   --plan RID --preview-sha SHA
 ```
@@ -188,8 +188,8 @@ The staged range lists only the rebased chapters at their new digests, with the 
 declared gaps. A rebase stages under its own plan-scoped root, `docs/summaries/delta/staged/RID/chSSS-UUU`,
 never the shared `summary_native.out_root`: its chapters were published long ago, so a full build normally
 already owns `docs/summary_native/chSSS-UUU`, and that directory is left byte-identical. `preview` prints
-the root as `staged.request.out_root`; pass it to `claims select --out-root` so the claims gate reads the
-staged range. Apply activates a new generation whose lineage parent is the old one; the old
+the root as `staged.request.out_root`; pass it to `review document create --out-root` so v2 sign-offs bind
+the staged range. Apply activates a new generation whose lineage parent is the old one; the old
 generation's files are untouched.
 
 ### 8. Rebind the pending delta plan
@@ -291,8 +291,8 @@ summary_native delta rebase decide --plan REBASE_PLAN --reviewer GM \
   --member-decision canon_events_timeline.md=attested-unaffected --reason "timeline cites none of the changed scenes"
 
 summary_native delta grounding check   --plan REBASE_PLAN
-summary_native delta grounding preview --plan REBASE_PLAN --review REVIEW_ID --claims-report REF
-# claims select/check, delta review handoff, then:
+summary_native delta grounding preview --plan REBASE_PLAN --review REVIEW_ID
+# v2 document sign-offs, delta review handoff, then:
 summary_native delta grounding apply   --plan REBASE_PLAN --preview-sha SHA
 
 summary_native delta rebind --plan plan-0a0f7aa90623202d --baseline NEW_GENERATION_ID

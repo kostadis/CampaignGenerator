@@ -1,4 +1,4 @@
-"""CLI to HTTP adapter parity for the complete promotion and claims surface."""
+"""CLI to HTTP adapter parity for the complete promotion surface."""
 
 from __future__ import annotations
 
@@ -45,41 +45,12 @@ def _normalize(root: Path, command: list[str]) -> list[str]:
     ]
 
 
-def test_claims_routes_preserve_every_cli_option_stdin_and_envelope(campaign: Path, monkeypatch) -> None:
-    calls = []
-    envelope = {"ok": True, "code": "OK", "message": "done", "artifacts": [], "data": {"typed": True}}
-
-    async def run(command, **kwargs):
-        calls.append((_normalize(campaign, command), kwargs)); return envelope
-
-    monkeypatch.setattr(routes, "run_bounded_json", run)
-    request = _request(campaign)
-    object_selection = {"schema_version": 1, "selection_digest": "a" * 64}
-    operations = [
-        routes.claims_selection_save(request, routes.ClaimsSelectionSaveRequest(selection="selection.json")),
-        routes.claims_selection_save(request, routes.ClaimsSelectionSaveRequest(selection=object_selection, reviewer="GM")),
-        routes.claims_extract(request, routes.ClaimsExtractRequest(selection="selection.json", backend="local", model="model-x", max_tokens=123, chunk_chars=456, force=True)),
-        routes.claims_import(request, routes.ClaimsImportRequest(selection="selection.json", candidates="candidates.json")),
-        routes.claims_disposition(request, routes.ClaimsDispositionRequest(review="review-1", item="finding-1", expected_decision_revision=7, disposition="accept_uncertainty", rationale="Exact rationale")),
-    ]
-    assert [asyncio.run(value) for value in operations] == [envelope] * len(operations)
-    assert [value[0] for value in calls] == [
-        ["summary_native", "claims", "selection", "save", "--input", str(campaign / "selection.json"), "--config", "CONFIG", "--json"],
-        ["summary_native", "claims", "selection", "save", "--input", "-", "--reviewer", "GM", "--config", "CONFIG", "--json"],
-        ["summary_native", "claims", "extract", "--selection", str(campaign / "selection.json"), "--backend", "local", "--model", "model-x", "--max-tokens", "123", "--chunk-chars", "456", "--force", "--config", "CONFIG", "--json"],
-        ["summary_native", "claims", "import", "--selection", str(campaign / "selection.json"), "--candidates", str(campaign / "candidates.json"), "--config", "CONFIG", "--json"],
-        ["summary_native", "claims", "prepare-disposition", "--review", "review-1", "--item", "finding-1", "--expected-decision-revision", "7", "--disposition", "accept_uncertainty", "--rationale", "Exact rationale", "--config", "CONFIG", "--json"],
-    ]
-    assert calls[1][1]["stdin_bytes"] == json.dumps(object_selection, sort_keys=True, separators=(",", ":")).encode()
-    assert all(kwargs["cwd"] == str(campaign) and kwargs["save_run_log"] is False for _cmd, kwargs in calls)
-
-
 def test_promotion_and_every_migration_mode_have_exact_cli_argv(campaign: Path) -> None:
-    preview = routes.PromotionPreviewRequest(since=1, until=3, review="review-1", check_report="report-1", out_root="docs/summary_native")
+    preview = routes.PromotionPreviewRequest(since=1, until=3, review="review-1", out_root="docs/summary_native")
     commit = routes.PromotionCommitRequest(**preview.model_dump(), preview_sha256="a" * 64, request_id="request-1")
     assert _normalize(campaign, routes._promotion_preview_command(campaign, preview)) == [
         "summary_native", "promote", "--config", "CONFIG", "--since", "1", "--until", "3",
-        "--review", "review-1", "--check-report", "report-1", "--dry-run", "--json", "--out-root", "docs/summary_native",
+        "--review", "review-1", "--dry-run", "--json", "--out-root", "docs/summary_native",
     ]
     committed = _normalize(campaign, routes._promotion_commit_command(campaign, commit))
     assert "--dry-run" not in committed and committed[-4:] == ["--preview-sha256", "a" * 64, "--request-id", "request-1"]

@@ -25,10 +25,7 @@ def test_complete_publication_preserves_old_live_edits_and_sources(tmp_path: Pat
     summaries_before = _hash_tree(root / "docs/summaries")
     edited = root / "docs/grounding/current/world_state.md"
     edited.write_text(edited.read_text(encoding="utf-8") + "\nGM live edit.\n", encoding="utf-8")
-    preview = preview_bundle(
-        root, bundle, signoffs=signoffs, analysis_digest="a" * 64,
-        resolution_digest="b" * 64, claims_complete=True,
-    )
+    preview = preview_bundle(root, bundle, signoffs=signoffs)
     expected = proposed_bytes(root, bundle)
     result = _publish(root, bundle, signoffs, preview)
     generation = root / "docs/grounding/generations/generation-one"

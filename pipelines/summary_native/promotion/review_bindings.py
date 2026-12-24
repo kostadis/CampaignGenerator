@@ -17,6 +17,7 @@ from pipelines.summary_native.promotion.models import (
     SignoffSet,
 )
 from pipelines.summary_native.promotion.gates import check_signoffs
+from pipelines.summary_native.review.documents import validate_signoff_context
 from pipelines.summary_native.review.models import DecisionEvent, canonical_bytes, canonical_digest
 from pipelines.summary_native.review.store import read_snapshot, history
 
@@ -42,7 +43,6 @@ def _item_v2(item: object) -> bool:
 
 def load_signoff_bindings(
     campaign_dir: Path, bundle: BundleSelection, *,
-    analysis_digest: str | None = None, resolution_digest: str | None = None,
     _already_locked: bool = False,
 ) -> SignoffSet:
     """Load four current v2 sign-offs and verify their accepted audit records."""
@@ -97,26 +97,38 @@ def load_signoff_bindings(
             raise PromotionError(f"stale document sign-off item: {document.value}", code="PROMOTION_SIGNOFF_STALE")
         raw_context = details.get("signoff_context")
         new_context = None
+        transitional_context = None
         try:
-            from pipelines.summary_native.claims.review import validate_signoff_context
             candidate_context = validate_signoff_context(dict(raw_context))
             if "signoff_context_digest" in candidate_context:
                 new_context = candidate_context
+            elif "rules_digest" in candidate_context:
+                transitional_context = candidate_context
         except (TypeError, ValueError, PromotionError):
             new_context = None
         if new_context is not None:
-            if analysis_digest is None or resolution_digest is None:
-                raise PromotionError("claims report context is required for sign-off", code="PROMOTION_SIGNOFF_STALE")
+            # Pre-retirement historical sign-off context: validate non-claim
+            # bindings (support, audience, rules) read-only without requiring
+            # a retired claims report (#813).
             signed_rules = tuple(f"{rule}/{version}" for rule, version in new_context["rule_versions"])
             if (
-                new_context["analysis_digest"] != analysis_digest
-                or new_context["resolution_digest"] != resolution_digest
-                or new_context["support_digest"] != support_digest
+                new_context["support_digest"] != support_digest
                 or new_context["audience"] != bundle.audience
                 or tuple(sorted(signed_rules)) != tuple(sorted(bundle.rule_versions))
             ):
                 raise PromotionError(
-                    f"signed claims, support, audience, or rules changed: {document.value}",
+                    f"signed support, audience, or rules changed: {document.value}",
+                    code="PROMOTION_SIGNOFF_STALE",
+                )
+            context = None
+        elif transitional_context is not None:
+            if (
+                transitional_context["support_digest"] != support_digest
+                or transitional_context["audience_digest"] != audience_digest
+                or transitional_context["rules_digest"] != rule_digest
+            ):
+                raise PromotionError(
+                    f"signed support, audience, or rules changed: {document.value}",
                     code="PROMOTION_SIGNOFF_STALE",
                 )
             context = None
@@ -174,13 +186,25 @@ def load_signoff_bindings(
                 decision_event_id=event.event_id,
                 decision_revision=event.decision_revision,
                 accepted_audit_record_id=record.id,
-                support_digest=(context.support_digest if context is not None else new_context["support_digest"]),
-                authority_digest=(context.authority_digest if context is not None else canonical_digest([])),
+                support_digest=(
+                    context.support_digest if context is not None
+                    else (new_context["support_digest"] if new_context is not None else transitional_context["support_digest"])
+                ),
+                authority_digest=(
+                    context.authority_digest if context is not None
+                    else (transitional_context["authority_digest"] if transitional_context is not None else canonical_digest([]))
+                ),
                 authority_record_ids=tuple(context.authority_record_ids) if context is not None else (),
                 audience_digest=(context.audience_digest if context is not None else audience_digest),
                 rule_digest=(context.rule_digest if context is not None else rule_digest),
-                analysis_digest=new_context["analysis_digest"] if new_context is not None else None,
-                resolution_digest=new_context["resolution_digest"] if new_context is not None else None,
+                analysis_digest=(
+                    new_context["analysis_digest"] if new_context is not None
+                    else (transitional_context["analysis_digest"] if transitional_context is not None else None)
+                ),
+                resolution_digest=(
+                    new_context["resolution_digest"] if new_context is not None
+                    else (transitional_context["resolution_digest"] if transitional_context is not None else None)
+                ),
                 signoff_context_digest=new_context["signoff_context_digest"] if new_context is not None else None,
             )
         )

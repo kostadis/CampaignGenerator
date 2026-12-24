@@ -37,7 +37,8 @@ MAX_REQUEST_ID = 96
 _EXIT_INVALID = frozenset({
     "PROMOTION_PATH_CONFLICT", "PROMOTION_REQUEST_INVALID", "PROMOTION_OPERATION_CONFLICT",
     "PROMOTION_MIGRATION_REQUIRED", "PROMOTION_MIXED_RANGE", "PROMOTION_CONFIG_INVALID",
-    "PROMOTION_WHOLE_BUNDLE_REQUIRED", "AUTH_LOCK_MISSING", "AUTH_UNSAFE_PATH",
+    "PROMOTION_WHOLE_BUNDLE_REQUIRED", "PROMOTION_CLAIMS_RETIRED",
+    "AUTH_LOCK_MISSING", "AUTH_UNSAFE_PATH",
     "AUTH_MIGRATION_REQUIRED", "AUTH_VALIDATION", "AUTH_TARGET_NOT_ALLOWED",
 })
 _EXIT_RECOVERY = frozenset({"AUTH_PENDING_TRANSACTION", "AUTH_RECOVERY"})
@@ -77,27 +78,6 @@ def _campaign_id(root: Path) -> str:
     return str(load_campaign_identity(root).campaign_id)
 
 
-def _load_check_report(root: Path, value: str, bundle) -> tuple[str | None, str | None, bool, bool]:
-    if value == "claims-unavailable":
-        return None, None, False, False
-    from pipelines.summary_native.claims.report import load_current_report
-
-    report = load_current_report(root, value, bundle)
-    return (
-        report.analysis_digest,
-        report.resolution_digest,
-        report.outcome == "complete",
-        report.outcome == "blocked" or any(
-            finding.required_disposition and all(
-                resolution.finding_id != finding.finding_id
-                or resolution.disposition not in {"dismiss", "accept_uncertainty"}
-                for resolution in report.resolutions
-            )
-            for finding in report.findings
-        ),
-    )
-
-
 def _refusal(args: Any, code: str, message: str, data: dict[str, Any] | None = None) -> int:
     """Print one refusal envelope. A dry-run keeps its preview shape, without inventing a gate."""
     if args is not None and getattr(args, "dry_run", False) and data is None:
@@ -114,6 +94,12 @@ def _refusal(args: Any, code: str, message: str, data: dict[str, Any] | None = N
 
 
 def _validate_request(args: Any) -> None:
+    if getattr(args, "check_report", None) is not None:
+        raise PromotionError(
+            "--check-report was retired with the pairwise claims checker (#813). "
+            "Omit --check-report and promote using reviewed exact-document sign-offs.",
+            code="PROMOTION_CLAIMS_RETIRED",
+        )
     if args.dry_run and (args.preview_sha256 or args.request_id):
         raise PromotionError(
             "--dry-run cannot be combined with --preview-sha256 or --request-id; "
@@ -172,24 +158,10 @@ def run(args: Any) -> int:
             rule_versions=promotion_settings.rule_versions,
             config_path=settings.grounding_path,
         )
-        try:
-            analysis, resolution, claims_complete, claims_blocking = _load_check_report(
-                root, args.check_report, bundle
-            )
-        except PromotionError as exc:
-            # A named report that has not been produced yet is an ordinary
-            # blocking gate. Preserve the complete read-only manifest/diff so
-            # the operator can still review what would be published.
-            if exc.code != "CLAIMS_INCOMPLETE":
-                raise
-            analysis = resolution = None
-            claims_complete = claims_blocking = False
         signoffs = None
         signoff_failure = None
         try:
-            signoffs = load_signoff_bindings(
-                root, bundle, analysis_digest=analysis, resolution_digest=resolution,
-            )
+            signoffs = load_signoff_bindings(root, bundle)
         except PromotionError as exc:
             signoff_failure = GateOutcome(
                 gate="document-signoffs", state="blocked", code=exc.code, message=str(exc)
@@ -210,10 +182,6 @@ def run(args: Any) -> int:
             root,
             bundle,
             signoffs=signoffs,
-            analysis_digest=analysis,
-            resolution_digest=resolution,
-            claims_complete=claims_complete,
-            claims_blocking=claims_blocking,
             signoff_failure=signoff_failure,
         )
         destination = {
@@ -237,10 +205,8 @@ def run(args: Any) -> int:
                 return _preview_exit(preview.refusal_codes)
             result = publish_bundle(
                 root, bundle, preview, signoffs=signoffs,
-                analysis_digest=analysis or "", resolution_digest=resolution or "",
                 request_id=args.request_id, operation_id=f"operation-{args.request_id}",
                 generation_id=f"generation-{args.request_id}", actor="summary-native-cli",
-                claims_blocking=claims_blocking, check_report=args.check_report,
             )
             _print(_envelope(ok=True, code="OK", message="promotion committed", data=result))
             return 0

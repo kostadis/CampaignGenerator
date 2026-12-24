@@ -108,7 +108,7 @@ const PATHS = [
     description: 'Parses reviewed session summaries directly — no extraction pass.',
     // The follow-on pages moved off the build flow (#555, #562) sit under it.
     // Feature 039 added the incremental-update page (/grounding/delta) to this path.
-    items: ['Summary-native', 'Claims & promotion', 'Shared review', 'Rulings', 'Incremental update', 'NPC lineage'],
+    items: ['Summary-native', 'Grounding promotion', 'Shared review', 'Rulings', 'Incremental update', 'NPC lineage'],
   },
 ]
 

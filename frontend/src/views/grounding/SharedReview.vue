@@ -25,7 +25,7 @@ const selected = computed(() => {
       <p v-else class="subtitle">
         The review queue for grounding documents: decisions, corrections, identity rulings, exact sign-offs and
         private reviewer links. Drafts are built on <RouterLink to="/grounding/summary-native">Summary-native</RouterLink>;
-        claims review and whole-bundle promotion are on <RouterLink to="/grounding/promotion">Claims &amp; promotion</RouterLink>.
+        whole-bundle promotion is on <RouterLink to="/grounding/promotion">Grounding promotion</RouterLink>.
       </p>
     </div>
     <ReviewLauncher :key="context" :context="context" :selected="selected" />

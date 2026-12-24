@@ -281,7 +281,7 @@ const navGroups: NavGroup[] = [
         matchPrefixes: ['/grounding/summary-native', '/grounding/promotion', '/grounding/review', '/grounding/authority', '/grounding/delta', '/grounding/npc-lineage'],
         items: [
           { label: 'Summary-native', path: '/grounding/summary-native' },
-          { label: 'Claims & promotion', path: '/grounding/promotion' },
+          { label: 'Grounding promotion', path: '/grounding/promotion' },
           { label: 'Shared review', path: '/grounding/review' },
           { label: 'Rulings', path: '/grounding/authority' },
           { label: 'Incremental update', path: '/grounding/delta' },

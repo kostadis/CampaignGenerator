@@ -84,10 +84,10 @@ class PromotionPreviewRequest(BaseModel):
     since: int = Field(ge=0)
     until: int = Field(ge=0)
     review: str
-    check_report: str
+    check_report: str | None = None
     out_root: str | None = None
 
-    @field_validator("review", "check_report")
+    @field_validator("review")
     @classmethod
     def nonempty_selection(cls, value: str) -> str:
         value = value.strip()
@@ -125,72 +125,6 @@ class PromotionOperationRequest(BaseModel):
 class MigrationApplyRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     plan_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-
-
-class ClaimsSelectRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-    since: int = Field(ge=0); until: int = Field(ge=0)
-    out_root: str | None = None; sources: str | None = None
-
-    @model_validator(mode="after")
-    def ordered(self):
-        if self.until < self.since: raise ValueError("until must follow since")
-        return self
-
-
-class ClaimsSelectionRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-    selection: str = Field(min_length=1)
-
-
-class ClaimsSelectionSaveRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-    selection: str | dict[str, Any]
-    reviewer: str | None = Field(default=None, min_length=1, max_length=128)
-
-    @model_validator(mode="after")
-    def object_requires_reviewer(self):
-        if isinstance(self.selection, dict) and self.reviewer is None:
-            raise ValueError("selection object requires reviewer")
-        return self
-
-
-class ClaimsChunkSelectionRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-    selection: dict[str, Any]
-    source_ids: list[str]
-
-
-class ClaimsImportRequest(ClaimsSelectionRequest):
-    candidates: str = Field(min_length=1)
-
-
-class ClaimsExtractRequest(ClaimsSelectionRequest):
-    backend: str | None = Field(default=None, min_length=1); model: str | None = Field(default=None, min_length=1)
-    agy_effort: str | None = Field(default=None, min_length=1)
-    max_tokens: int | None = Field(default=None, gt=0); chunk_chars: int | None = Field(default=None, gt=0)
-    force: bool = False
-
-
-class ClaimsReviewRequest(ClaimsSelectionRequest):
-    review: str = Field(min_length=1); candidates: str | None = None
-
-
-class ClaimsCheckRequest(ClaimsSelectionRequest):
-    review: str = Field(min_length=1)
-
-
-class ClaimsShowRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-    report: str = Field(min_length=1)
-
-
-class ClaimsDispositionRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-    review: str = Field(min_length=1); item: str = Field(min_length=1)
-    expected_decision_revision: int = Field(ge=0)
-    disposition: str = Field(pattern=r"^(dismiss|accept_uncertainty)$")
-    rationale: str = Field(min_length=1)
 
 
 # ── Resolution helpers ──────────────────────────────────────────────────────
@@ -357,31 +291,26 @@ def _authority_stream(request: Request, *args: str):
 # ── Whole-bundle promotion preview (typed CLI adapter) ─────────────────────
 
 def _campaign_config(root: Path) -> str:
-    """``--config`` for ``promote``, ``promotion <action>`` and every ``claims`` subcommand.
+    """``--config`` for ``promote`` and ``promotion <action>``.
 
     It names ``<campaign>/config/config.yaml``, as on every ``summary_native``
-    command; the CLI reads ``grounding.yaml`` from beside it. Passing
-    ``grounding.yaml`` itself is the #548 review defect the CLI now refuses.
+    command; the CLI reads ``grounding.yaml`` from beside it.
     """
     return str(config_path(root, TRACKED_CONFIG_NAME))
 
 
-def _check_report_arg(root: Path, value: str) -> str:
-    """``--check-report``: a report id (one path part) unchanged, a path contained.
-
-    The CLI resolves a bare id inside the selected range's checks store; anything
-    with a directory part is a path, and it gets the same campaign containment
-    as every other path the claims routes forward (#548 review: the promotion
-    routes forwarded it unvalidated).
-    """
-    if value in {".", ".."}:
-        raise HTTPException(status_code=400, detail="check_report must name a report id or a report path")
-    if len(Path(value).parts) == 1 and not Path(value).is_absolute():
-        return value
-    return _authority_path(root, value, "check_report")
-
-
 def _promotion_preview_command(root: Path, payload: PromotionPreviewRequest) -> list[str]:
+    if payload.check_report is not None:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "PROMOTION_CLAIMS_RETIRED",
+                "message": (
+                    "check_report was retired with the pairwise claims checker (#813). "
+                    "Omit check_report and promote using reviewed exact-document sign-offs."
+                ),
+            },
+        )
     command = [
         console_script("summary_native"),
         "promote",
@@ -389,7 +318,6 @@ def _promotion_preview_command(root: Path, payload: PromotionPreviewRequest) -> 
         "--since", str(payload.since),
         "--until", str(payload.until),
         "--review", payload.review,
-        "--check-report", _check_report_arg(root, payload.check_report),
         "--dry-run",
         "--json",
     ]
@@ -534,128 +462,6 @@ async def migration_verify(request: Request):
 async def migration_recover(request: Request, payload: PromotionOperationRequest):
     root = _authority_campaign_dir(request)
     return await _promotion_command_json(request, _migration_command(root, "recover", payload.operation), mutation=True, operation=payload.operation)
-
-
-# ── Private claims workflow (installed CLI adapters) ──────────────────────
-
-def _claims_command(root: Path, *args: str) -> list[str]:
-    return [console_script("summary_native"), "claims", *args,
-            "--config", _campaign_config(root), "--json"]
-
-
-async def _claims_json(request: Request, command: list[str], *, mutation: bool = False, stdin_bytes: bytes | None = None):
-    root = _authority_campaign_dir(request)
-    try:
-        return await run_bounded_json(
-            command, cwd=str(root), timeout_seconds=PROMOTION_COMMAND_TIMEOUT_SECONDS,
-            max_output_bytes=DEFAULT_MAX_REPORT_BYTES, save_run_log=False, stdin_bytes=stdin_bytes,
-        )
-    except BoundedJSONError as exc:
-        if isinstance(exc.payload, dict):
-            return JSONResponse(exc.payload, status_code=200)
-        if mutation:
-            return JSONResponse({
-                "ok": False, "code": "CLAIMS_COMMAND_UNKNOWN",
-                "message": "The command response was lost. Inspect current claims state before retrying.",
-                "artifacts": [], "data": {},
-            }, status_code=504 if exc.category in {"timeout", "output_limit"} else 503)
-        return JSONResponse({"ok": False, "code": "CLAIMS_COMMAND_FAILED",
-                             "message": "Claims command failed safely.", "artifacts": [], "data": {}}, status_code=503)
-
-
-@router.post("/claims/select")
-async def claims_select(request: Request, payload: ClaimsSelectRequest):
-    root = _authority_campaign_dir(request); args = ["select", "--since", str(payload.since), "--until", str(payload.until)]
-    if payload.out_root: args += ["--out-root", payload.out_root]
-    if payload.sources: args += ["--sources", _authority_path(root, payload.sources, "sources")]
-    return await _claims_json(request, _claims_command(root, *args))
-
-
-@router.post("/claims/selection/save")
-async def claims_selection_save(request: Request, payload: ClaimsSelectionSaveRequest):
-    root = _authority_campaign_dir(request)
-    if isinstance(payload.selection, str):
-        return await _claims_json(request, _claims_command(root, "selection", "save", "--input", _authority_path(root, payload.selection, "selection")), mutation=True)
-    raw = json.dumps(payload.selection, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return await _claims_json(request, _claims_command(root, "selection", "save", "--input", "-", "--reviewer", payload.reviewer), mutation=True, stdin_bytes=raw)
-
-
-@router.post("/claims/selection/chunks")
-async def claims_selection_chunks(request: Request, payload: ClaimsChunkSelectionRequest):
-    root = _authority_campaign_dir(request)
-    args = ["selection", "chunks", "--input", "-"]
-    for source_id in payload.source_ids: args += ["--source", source_id]
-    raw = json.dumps(payload.selection, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return await _claims_json(request, _claims_command(root, *args), stdin_bytes=raw)
-
-
-@router.post("/claims/extract")
-async def claims_extract(request: Request, payload: ClaimsExtractRequest):
-    root = _authority_campaign_dir(request); args = ["extract", "--selection", _authority_path(root, payload.selection, "selection")]
-    if payload.backend is not None: args += ["--backend", payload.backend]
-    if payload.model is not None: args += ["--model", payload.model]
-    if payload.agy_effort is not None: args += ["--agy-effort", payload.agy_effort]
-    if payload.max_tokens is not None: args += ["--max-tokens", str(payload.max_tokens)]
-    if payload.chunk_chars is not None: args += ["--chunk-chars", str(payload.chunk_chars)]
-    if payload.force: args.append("--force")
-    return await _claims_json(request, _claims_command(root, *args), mutation=True)
-
-
-@router.post("/claims/import")
-async def claims_import(request: Request, payload: ClaimsImportRequest):
-    root = _authority_campaign_dir(request)
-    return await _claims_json(request, _claims_command(root, "import", "--selection", _authority_path(root, payload.selection, "selection"), "--candidates", _authority_path(root, payload.candidates, "candidates")), mutation=True)
-
-
-@router.post("/claims/review")
-async def claims_review(request: Request, payload: ClaimsReviewRequest):
-    root = _authority_campaign_dir(request); args = ["review", "--selection", _authority_path(root, payload.selection, "selection"), "--review", payload.review]
-    if payload.candidates: args += ["--candidates", _authority_path(root, payload.candidates, "candidates")]
-    return await _claims_json(request, _claims_command(root, *args), mutation=True)
-
-
-@router.post("/claims/check")
-async def claims_check(request: Request, payload: ClaimsCheckRequest):
-    root = _authority_campaign_dir(request)
-    return await _claims_json(request, _claims_command(root, "check", "--selection", _authority_path(root, payload.selection, "selection"), "--review", payload.review), mutation=True)
-
-
-@router.post("/claims/show")
-async def claims_show(request: Request, payload: ClaimsShowRequest):
-    root = _authority_campaign_dir(request)
-    return await _claims_json(request, _claims_command(root, "show", "--report", _authority_path(root, payload.report, "report")))
-
-
-@router.post("/claims/disposition")
-async def claims_disposition(request: Request, payload: ClaimsDispositionRequest):
-    root = _authority_campaign_dir(request)
-    return await _claims_json(request, _claims_command(
-        root, "prepare-disposition", "--review", payload.review, "--item", payload.item,
-        "--expected-decision-revision", str(payload.expected_decision_revision),
-        "--disposition", payload.disposition, "--rationale", payload.rationale,
-    ), mutation=True)
-
-
-# ── Claims scope resolution ────────────────────────────────────────────────
-
-class ClaimsScopeResolutionRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-    selection: dict[str, Any]
-    entry: str = Field(min_length=1)
-    choice: Literal["applicable", "not_applicable"]
-    rationale: str = Field(min_length=1)
-    reviewer: str = Field(min_length=1, max_length=128)
-
-
-@router.post("/claims/selection/resolve-scope")
-async def claims_selection_resolve_scope(request: Request, payload: ClaimsScopeResolutionRequest):
-    """Record the GM's ruling on one unresolved scope entry (the CLI writes the record)."""
-    root = _authority_campaign_dir(request)
-    raw = json.dumps(payload.selection, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return await _claims_json(request, _claims_command(
-        root, "selection", "resolve-scope", "--input", "-", "--entry", payload.entry,
-        "--choice", payload.choice, "--rationale", payload.rationale, "--reviewer", payload.reviewer,
-    ), mutation=True, stdin_bytes=raw)
 
 
 # ── Authority ledger (CLI-backed JSON / SSE) ───────────────────────────────

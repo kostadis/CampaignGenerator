@@ -66,7 +66,6 @@ def _body() -> dict[str, object]:
         "since": 1,
         "until": 3,
         "review": "promotion-check",
-        "check_report": "claims-unavailable",
         "out_root": "docs/summary_native",
     }
 
@@ -78,7 +77,6 @@ def _cli_argv(root: Path) -> list[str]:
         "--since", "1",
         "--until", "3",
         "--review", "promotion-check",
-        "--check-report", "claims-unavailable",
         "--dry-run",
         "--json",
         "--out-root", "docs/summary_native",
@@ -89,11 +87,10 @@ def _cli_argv(root: Path) -> list[str]:
     "payload",
     [
         {},
-        {"until": 3, "review": "r", "check_report": "claims-unavailable"},
-        {"since": 1, "review": "r", "check_report": "claims-unavailable"},
-        {"since": 1, "until": 3, "check_report": "claims-unavailable"},
-        {"since": 1, "until": 3, "review": "r"},
-        {"since": 4, "until": 3, "review": "r", "check_report": "claims-unavailable"},
+        {"until": 3, "review": "r"},
+        {"since": 1, "review": "r"},
+        {"since": 1, "until": 3},
+        {"since": 4, "until": 3, "review": "r"},
     ],
 )
 def test_preview_requires_an_explicit_complete_selection(campaign: Path, payload: dict) -> None:
@@ -261,92 +258,13 @@ def test_all_promotion_adapters_are_mounted_under_the_actual_grounding_prefix() 
         "/api/grounding/summary-native/promotion/migration/recover",
     }
     assert expected <= paths
+    assert not any("/claims/" in path for path in paths)
 
 
-@pytest.mark.parametrize(("call", "expected"), [
-    (lambda req, root: summary_native_routes.claims_select(req, summary_native_routes.ClaimsSelectRequest(since=1, until=3, out_root="docs/summary_native")),
-     ["claims", "select", "--since", "1", "--until", "3", "--out-root", "docs/summary_native"]),
-    (lambda req, root: summary_native_routes.claims_selection_save(req, summary_native_routes.ClaimsSelectionRequest(selection="selection.json")),
-     ["claims", "selection", "save", "--input", "SELECTION"]),
-    (lambda req, root: summary_native_routes.claims_extract(req, summary_native_routes.ClaimsExtractRequest(selection="selection.json", backend="offline", model="none", max_tokens=99, chunk_chars=1000, force=True)),
-     ["claims", "extract", "--selection", "SELECTION", "--backend", "offline", "--model", "none", "--max-tokens", "99", "--chunk-chars", "1000", "--force"]),
-    (lambda req, root: summary_native_routes.claims_import(req, summary_native_routes.ClaimsImportRequest(selection="selection.json", candidates="candidates.json")),
-     ["claims", "import", "--selection", "SELECTION", "--candidates", "CANDIDATES"]),
-    (lambda req, root: summary_native_routes.claims_review(req, summary_native_routes.ClaimsReviewRequest(selection="selection.json", candidates="candidates.json", review="MY-ID")),
-     ["claims", "review", "--selection", "SELECTION", "--review", "MY-ID", "--candidates", "CANDIDATES"]),
-    (lambda req, root: summary_native_routes.claims_check(req, summary_native_routes.ClaimsCheckRequest(selection="selection.json", review="MY-ID")),
-     ["claims", "check", "--selection", "SELECTION", "--review", "MY-ID"]),
-    (lambda req, root: summary_native_routes.claims_show(req, summary_native_routes.ClaimsShowRequest(report="report.json")),
-     ["claims", "show", "--report", "REPORT"]),
-    (lambda req, root: summary_native_routes.claims_disposition(req, summary_native_routes.ClaimsDispositionRequest(
-        review="MY-ID", item="finding-1", expected_decision_revision=2,
-        disposition="dismiss", rationale="Exact evidence supports dismissal.")),
-     ["claims", "prepare-disposition", "--review", "MY-ID", "--item", "finding-1",
-      "--expected-decision-revision", "2", "--disposition", "dismiss", "--rationale", "Exact evidence supports dismissal."]),
-])
-def test_claims_routes_are_exact_installed_cli_adapters(campaign, monkeypatch, call, expected):
-    captured = {}
-    async def fake_run(command, **kwargs):
-        captured.update(command=command, kwargs=kwargs)
-        return {"ok": True, "code": "OK", "message": "done", "data": {}}
-    monkeypatch.setattr(summary_native_routes, "run_bounded_json", fake_run)
-    asyncio.run(call(_request(campaign), campaign))
-    replacements = {
-        str(campaign / "selection.json"): "SELECTION",
-        str(campaign / "candidates.json"): "CANDIDATES",
-        str(campaign / "report.json"): "REPORT",
-        str(campaign / "config/config.yaml"): "CONFIG",
-    }
-    normalized = [Path(value).name if value == console_script("summary_native") else replacements.get(value, value)
-                  for value in captured["command"]]
-    assert normalized == ["summary_native", *expected, "--config", "CONFIG", "--json"]
-    assert captured["kwargs"]["cwd"] == str(campaign) and captured["kwargs"]["save_run_log"] is False
-
-
-def test_claims_mutation_transport_loss_has_stable_unknown_ack(campaign, monkeypatch):
-    from server.subprocess_runner import BoundedJSONError
-    async def lost(*_args, **_kwargs):
-        raise BoundedJSONError("lost", category="timeout")
-    monkeypatch.setattr(summary_native_routes, "run_bounded_json", lost)
-    response = asyncio.run(summary_native_routes.claims_import(
-        _request(campaign), summary_native_routes.ClaimsImportRequest(
-            selection="selection.json", candidates="candidates.json")))
-    status, body = _json_response(response)
-    assert status == 504 and body["code"] == "CLAIMS_COMMAND_UNKNOWN"
-
-
-def test_claims_selection_object_uses_bounded_stdin_and_explicit_reviewer(campaign, monkeypatch):
-    captured = {}
-    async def fake_run(command, **kwargs):
-        captured.update(command=command, kwargs=kwargs)
-        return {"ok": True, "code": "OK", "message": "saved", "data": {}}
-    monkeypatch.setattr(summary_native_routes, "run_bounded_json", fake_run)
-    selection = {"schema_version": 1, "sources": [{"source_id": "required"}], "chunks": []}
-    payload = summary_native_routes.ClaimsSelectionSaveRequest(selection=selection, reviewer="GM")
-    asyncio.run(summary_native_routes.claims_selection_save(_request(campaign), payload))
-    assert captured["command"][1:7] == ["claims", "selection", "save", "--input", "-", "--reviewer"]
-    assert captured["command"][7] == "GM"
-    assert json.loads(captured["kwargs"]["stdin_bytes"]) == selection
-
-
-def test_claims_chunk_materialization_uses_cli_and_bounded_stdin(campaign, monkeypatch):
-    captured = {}
-    async def fake_run(command, **kwargs):
-        captured.update(command=command, kwargs=kwargs)
-        return {"ok": True, "code": "OK", "message": "chunks", "data": {}}
-    monkeypatch.setattr(summary_native_routes, "run_bounded_json", fake_run)
-    selection = {"schema_version": 1, "sources": [], "chunks": []}
-    payload = summary_native_routes.ClaimsChunkSelectionRequest(selection=selection, source_ids=["source-a", "source-b"])
-    asyncio.run(summary_native_routes.claims_selection_chunks(_request(campaign), payload))
-    command = captured["command"]
-    assert command[1:11] == ["claims", "selection", "chunks", "--input", "-", "--source", "source-a", "--source", "source-b", "--config"]
-    assert json.loads(captured["kwargs"]["stdin_bytes"]) == selection
-
-
-def test_claims_routes_mount_only_under_grounding_summary_native_prefix():
-    from server.main import app
-    paths = set(app.openapi()["paths"])
-    expected = {f"/api/grounding/summary-native/claims/{suffix}" for suffix in (
-        "select", "selection/save", "selection/chunks", "extract", "import", "review", "check", "show", "disposition")}
-    assert expected <= paths
-    assert not any(path.startswith("/api/summary-native/claims/") for path in paths)
+def test_retired_check_report_in_preview_route_returns_400(campaign: Path) -> None:
+    from fastapi import HTTPException
+    payload = summary_native_routes.PromotionPreviewRequest.model_validate({**_body(), "check_report": "report-1"})
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(summary_native_routes.promotion_preview(_request(campaign), payload))
+    assert caught.value.status_code == 400
+    assert caught.value.detail["code"] == "PROMOTION_CLAIMS_RETIRED"

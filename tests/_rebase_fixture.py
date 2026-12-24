@@ -372,24 +372,15 @@ def sha_tree(root: Path, *subdirs: str) -> dict[str, str]:
 
 def claims_and_signoffs(capsys, root: Path, plan_id: str, *, since: int, until: int, review_id: str,
                         apply: bool = True) -> dict:
-    """The real claims chain and four-document signoffs for a plan's staged range, then ``grounding apply`` for real.
-
-    The same sequence ``tests.test_delta_grounding_e2e.publish_delta`` runs after staging (claims select, claims
-    review, claims check, exact signoffs of each document through ``review.documents.sign_document``, the review
-    decisions, ``delta review handoff``, ``grounding apply``), over the span ``since..until``.  Nothing is mocked.
-    Returns the ``grounding apply`` JSON, or (``apply=False``) the preview record after the GROUNDING half of the
-    handoff only, so a caller can finish with ``delta run resume`` and leave the plan's NPC binding as it is.
-    """
-    from datetime import datetime, timezone
-
+    """Create the four-document v2 review and signoffs for a plan's staged range, then ``grounding apply`` for real."""
     from campaignlib.grounding_config import promotion_config_from_summary_native
     from pipelines.summary_native import cli
-    from pipelines.summary_native.claims.selection import (
-        confirm_selection, mandatory_source_closure, save_confirmed_selection)
     from pipelines.summary_native.promotion.manifest import build_bundle_selection
     from pipelines.summary_native.promotion.settings import load_settings
-    from pipelines.summary_native.review.documents import sign_document
-    from pipelines.summary_native.review.models import canonical_bytes
+    from pipelines.summary_native.review.documents import (
+        build_signoff_context, create_document_review, sign_document,
+    )
+    from pipelines.summary_native.review.models import canonical_digest
     from pipelines.summary_native.review.store import load_campaign_identity, read_snapshot
 
     staged = run(capsys, root, "grounding", "preview", "--plan", plan_id)["staged"]
@@ -399,30 +390,37 @@ def claims_and_signoffs(capsys, root: Path, plan_id: str, *, since: int, until: 
     rules = promotion_config_from_summary_native(settings.summary_native).rule_versions
     campaign_id = str(load_campaign_identity(root).campaign_id)
     bundle = build_bundle_selection(root, out_root=staged["request"]["out_root"], since=since, until=until,
-                                    campaign_id=campaign_id, review_id="claims-selection", rule_versions=rules,
+                                    campaign_id=campaign_id, review_id=review_id, rule_versions=rules,
                                     config_path=root / "config/grounding.yaml")
-    selection = mandatory_source_closure(root, bundle, effective_horizon=f"through-chapter-{until}",
-                                         audience="gm", rule_versions=rules)
-    confirmed = confirm_selection(selection, reviewer="gm", confirmed_at=datetime(2026, 11, 6, tzinfo=timezone.utc))
-    save_confirmed_selection(root, confirmed)
-    selection_file = root.parent / f"selection-{plan_id}.json"
-    selection_file.write_bytes(canonical_bytes(confirmed))
-    assert cli.main(["claims", "review", "--config", str(config), "--selection", str(selection_file),
-                     "--review", review_id, "--json"]) == 0
-    capsys.readouterr()
-    code = cli.main(["claims", "check", "--config", str(config), "--selection", str(selection_file),
-                     "--review", review_id, "--json"])
-    checked = json.loads(capsys.readouterr().out)
-    assert code == 0, checked
-    report = checked["data"]["paths"][0]
+    support_digest = canonical_digest([
+        item.model_dump(mode="json")
+        for item in sorted(
+            (bundle.timeline, *bundle.references, *bundle.retained_records, *bundle.dependencies),
+            key=lambda value: value.path,
+        )
+    ])
+    context = build_signoff_context(
+        support_digest=support_digest,
+        authority_digest=canonical_digest([]),
+        authority_record_ids=[],
+        audience_digest=canonical_digest({"audience": bundle.audience}),
+        rule_digest=canonical_digest({"rule_versions": sorted(bundle.rule_versions)}),
+    )
+    selection_file = root.parent / f"doc-selection-{plan_id}.json"
+    selection_file.write_text(json.dumps({
+        "documents": [{"id": m.document_id.value, "path": m.path} for m in bundle.documents]
+    }), encoding="utf-8")
+    create_document_review(
+        root, review_id, selection_file, created_by="fixture-gm",
+        signoff_rule_version=2, signoff_context=context,
+    )
     _m, _c, items = read_snapshot(root, review_id)
     for item in items:
         if item.proposed_action.action == "signoff_document":
             sign_document(root, review_id, document_item_id=item.item_id,
                           item_sha256=item.proposed_action.details["document_sha256"],
                           expected_decision_revision=0, reviewer="fixture-gm")
-    previewed = run(capsys, root, "grounding", "preview", "--plan", plan_id, "--review", review_id,
-                    "--claims-report", report)
+    previewed = run(capsys, root, "grounding", "preview", "--plan", plan_id, "--review", review_id)
     manifest, _c, items = read_snapshot(root, review_id)
     others = [i for i in items if i.proposed_action.action != "signoff_document"]
     if others:

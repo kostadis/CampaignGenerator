@@ -564,7 +564,7 @@ onMounted(async () => {
       <p class="subtitle">
         Build grounding-document drafts directly from reviewed session summaries &mdash; no extraction pass.
         Drafts are written for review. After the drafts:
-        <RouterLink to="/grounding/promotion">Claims &amp; promotion</RouterLink> checks and publishes the bundle,
+        <RouterLink to="/grounding/promotion">Grounding promotion</RouterLink> previews and publishes the bundle,
         <RouterLink to="/grounding/review">Shared review</RouterLink> holds the review queue and sign-offs, and
         <RouterLink to="/grounding/authority">Rulings</RouterLink> manages the reviewed-authority ledger.
         To update from new chapters only, use <RouterLink to="/grounding/delta">Incremental update</RouterLink>.

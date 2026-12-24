@@ -73,13 +73,12 @@ const SIGNOFF_GATE = 'document-signoffs'
 const LAYOUT_GATE = 'managed-layout'
 const CUSTODY_GATE = 'bundle-custody'
 
-const props = defineProps<{ since?: number | null; until?: number | null; reviewId?: string; checkReportPath?: string }>()
+const props = defineProps<{ since?: number | null; until?: number | null; reviewId?: string }>()
 const emit = defineEmits<{ reviewChanged:[value:string] }>()
 const config = useConfigStore()
 const since = ref<Num>(props.since ?? '')
 const until = ref<Num>(props.until ?? '')
 const review = ref(props.reviewId ?? '')
-const checkReport = ref(props.checkReportPath ?? '')
 // Empty = not sent: the CLI resolves grounding.yaml summary_native.out_root (or its declared default).
 const outRoot = ref('')
 const configuredOutRoot = computed(() => {
@@ -104,7 +103,7 @@ const inspectionCode = ref('')
 const consentConsumed = ref(false)
 
 const ready = computed(() => Number.isInteger(since.value) && Number.isInteger(until.value)
-  && Number(since.value) <= Number(until.value) && review.value.trim() !== '' && checkReport.value.trim() !== '')
+  && Number(since.value) <= Number(until.value) && review.value.trim() !== '')
 const requestIdValid = computed(() => REQUEST_ID_PATTERN.test(requestId.value.trim()))
 
 const members = computed<Member[]>(() => {
@@ -172,7 +171,6 @@ const destinationFacts = computed(() => {
   return facts
 })
 const previewFreshness = computed(() => previewStale.value ? 'Stale' : 'Current')
-const claims = computed(() => gates.value.find(item => item.gate === 'claims') ?? null)
 const operationOutcome = computed(() => {
   const data:any = inspection.value ?? {}
   const raw = data.state ?? data.status ?? data.outcome ?? inspectionCode.value
@@ -201,10 +199,9 @@ function clearPreview() {
 watch(() => props.since, value => { if (typeof value === 'number') since.value = value })
 watch(() => props.until, value => { if (typeof value === 'number') until.value = value })
 watch(() => props.reviewId, value => { if (value !== undefined && value !== review.value) review.value = value })
-watch(() => props.checkReportPath, value => { if (value !== undefined) checkReport.value = value })
 // A preview is consent for exactly the inputs it was computed from. Any change drops it, so
-// Publish can never send a digest for a range, review, report or out root nobody previewed.
-watch([since, until, review, checkReport, outRoot], () => {
+// Publish can never send a digest for a range, review, or out root nobody previewed.
+watch([since, until, review, outRoot], () => {
   if (!previewedBody.value && !preview.value) return
   clearPreview()
   error.value = ''
@@ -214,7 +211,7 @@ watch([since, until, review, checkReport, outRoot], () => {
 function requestBody() {
   const body: Record<string, unknown> = {
     since: Number(since.value), until: Number(until.value),
-    review: review.value.trim(), check_report: checkReport.value.trim(),
+    review: review.value.trim(),
   }
   if (outRoot.value.trim()) body.out_root = outRoot.value.trim()
   return body
@@ -315,12 +312,11 @@ function label(member: Member) {
       <label>Since chapter <input v-model.number="since" type="number" min="0" data-test="promotion-since"></label>
       <label>Until chapter <input v-model.number="until" type="number" min="0" data-test="promotion-until"></label>
       <label>Review ID <input v-model="review" autocomplete="off" data-test="promotion-review" @input="emit('reviewChanged',review)"></label>
-      <label>Check report ID or path <input v-model="checkReport" autocomplete="off" data-test="promotion-report"></label>
       <label>Out root <span class="optional">(optional)</span>
         <input v-model="outRoot" autocomplete="off" data-test="promotion-out-root" :placeholder="configuredOutRoot">
         <span class="hint">Empty uses grounding.yaml summary_native.out_root.</span></label>
     </div>
-    <p v-if="!ready" class="hint">Choose an explicit ordered range, review, and check report before previewing.</p>
+    <p v-if="!ready" class="hint">Choose an explicit ordered range and review before previewing.</p>
     <button class="btn-neutral" :disabled="busy || !ready" @click="runPreview">
       {{ busy ? 'Previewing…' : 'Preview complete bundle' }}
     </button>
@@ -333,13 +329,6 @@ function label(member: Member) {
         <span v-if="preview.preview_sha256">preview <code>{{ preview.preview_sha256 }}</code></span>
         <span v-if="preview.bundle_digest">bundle <code>{{ preview.bundle_digest }}</code></span>
         <span v-if="liveDigest">live <code>{{ liveDigest }}</code></span>
-      </div>
-
-      <div class="claims" :class="claims?.state === 'passed' ? 'eligible' : 'blocked'" data-test="promotion-claims">
-        <strong>Claims gate: {{ claims?.state ?? 'not_available' }}</strong>
-        <code v-if="claims?.code">{{ claims.code }}</code>
-        <span>{{ claims?.message || (claims ? '' : 'No claims result was returned. This is not a passing check.') }}</span>
-        <span v-if="preview.report_analysis_digest">report basis <code>{{ preview.report_analysis_digest }}</code></span>
       </div>
 
       <div class="staleness">

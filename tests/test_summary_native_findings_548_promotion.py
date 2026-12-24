@@ -60,10 +60,7 @@ def _bundle(root: Path):
 
 
 def _preview(root: Path, bundle, signoffs):
-    return preview_bundle(
-        root, bundle, signoffs=signoffs, analysis_digest="a" * 64,
-        resolution_digest="b" * 64, claims_complete=True,
-    )
+    return preview_bundle(root, bundle, signoffs=signoffs)
 
 
 def _prepared(tmp_path: Path, *, baseline: str = "legacy"):
@@ -108,8 +105,7 @@ def _prepared(tmp_path: Path, *, baseline: str = "legacy"):
 def _publish(root, bundle, signoffs, preview, *, operation="op-one", generation="generation-one",
              request="request-one", fault=None):
     return publish._publish_bundle_for_recovery_test(
-        root, bundle, preview, signoffs=signoffs, analysis_digest="a" * 64,
-        resolution_digest="b" * 64, request_id=request, operation_id=operation,
+        root, bundle, preview, signoffs=signoffs, request_id=request, operation_id=operation,
         generation_id=generation, actor="fixture-gm", now=lambda: FIXED_NOW, fault=fault,
     )
 
@@ -138,10 +134,10 @@ def _cli(argv: list[str], capsys: pytest.CaptureFixture[str]) -> tuple[int, dict
     return rc, json.loads(capsys.readouterr().out)
 
 
-def _promote(root: Path, *extra: str, check_report: str = "claims-unavailable") -> list[str]:
+def _promote(root: Path, *extra: str) -> list[str]:
     return [
         "promote", "--config", str(root / "config/config.yaml"), "--since", "1", "--until", "3",
-        "--review", "promotion-v2", "--check-report", check_report, "--json", *extra,
+        "--review", "promotion-v2", "--json", *extra,
     ]
 
 
@@ -159,9 +155,9 @@ def test_promote_config_is_optional_config_yaml_and_out_root_is_campaign_relativ
     monkeypatch.chdir(root)
     rc, payload = _cli([
         "promote", "--since", "1", "--until", "3", "--review", "promotion-v2",
-        "--check-report", "claims-unavailable", "--dry-run", "--json",
+        "--dry-run", "--json",
     ], capsys)
-    assert rc == 5, payload
+    assert rc == 0, payload
     selection = payload["data"]["selection"]
     assert selection is not None
     assert selection["selected_range"]["out_root"] == "docs/summary_native"
@@ -375,21 +371,10 @@ def test_receipt_records_range_paths_previous_generation_and_claims_basis(
     accepted-uncertainty resolutions / coverage limits; the generation manifest
     hard-coded ``analysis_digest`` to None."""
     root, bundle, signoffs, preview = _prepared(tmp_path)
-    report = SimpleNamespace(
-        report_id="report-548", outcome="complete",
-        analysis_digest="a" * 64, resolution_digest="b" * 64,
-        resolutions=(SimpleNamespace(
-            finding_id="finding-1", disposition="accept_uncertainty",
-            rationale="The GM accepts the open question.", event_id="event-1", decision_revision=1,
-        ),),
-        coverage_limitations=("prose chunks without extraction were not checked",),
-    )
-    import pipelines.summary_native.claims.report as claims_report
-    monkeypatch.setattr(claims_report, "load_current_report", lambda *_a, **_k: report)
     result = publish.publish_bundle(
-        root, bundle, preview, signoffs=signoffs, analysis_digest="a" * 64,
-        resolution_digest="b" * 64, request_id="request-one", operation_id="op-one",
-        generation_id="generation-one", actor="fixture-gm", check_report="report-548",
+        root, bundle, preview, signoffs=signoffs,
+        request_id="request-one", operation_id="op-one",
+        generation_id="generation-one", actor="fixture-gm",
         now=lambda: FIXED_NOW,
     )
     receipt = joined_receipt(root, result["activation"]["activation_id"])["publication"]
@@ -401,12 +386,12 @@ def test_receipt_records_range_paths_previous_generation_and_claims_basis(
     assert changes["world_state.md"] == "replace"
     assert receipt["previous_generation_id"] == "legacy-fixture"
     assert receipt["previous_activation_id"] == "baseline-fixture"
-    assert receipt["claims_report_id"] == "report-548"
-    assert receipt["analysis_digest"] == "a" * 64 and receipt["resolution_digest"] == "b" * 64
-    assert receipt["finding_resolutions"][0]["disposition"] == "accept_uncertainty"
-    assert receipt["coverage_limitations"] == ["prose chunks without extraction were not checked"]
+    assert receipt["claims_report_id"] is None
+    assert receipt["analysis_digest"] is None and receipt["resolution_digest"] is None
+    assert receipt["finding_resolutions"] == []
+    assert receipt["coverage_limitations"] == []
     manifest = json.loads((root / "docs/grounding/generations/generation-one/manifest.json").read_text())
-    assert manifest["analysis_digest"] == "a" * 64
+    assert manifest.get("analysis_digest") is None
 
 
 def test_version_one_receipts_still_validate_and_cannot_carry_new_fields() -> None:
@@ -564,8 +549,6 @@ def test_authority_refusal_during_commit_relays_its_code_and_exit(
     transaction) was reported as PROMOTION_COMMAND_FAILED / exit 2 instead of
     its own code with the contract's pending-recovery exit."""
     root, *_ = _prepared(tmp_path)
-    monkeypatch.setattr(promotion_cli, "_load_check_report",
-                        lambda *_a, **_k: ("a" * 64, "b" * 64, True, False))
     rc, preview_payload = _cli(_promote(root, "--dry-run"), capsys)
     assert rc == 0, preview_payload
     digest = preview_payload["data"]["preview"]["preview_sha256"]

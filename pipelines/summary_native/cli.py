@@ -47,7 +47,7 @@ def build_parser() -> argparse.ArgumentParser:
     promote.add_argument("--until", type=int, required=True)
     promote.add_argument("--out-root", default=None)
     promote.add_argument("--review", required=True)
-    promote.add_argument("--check-report", required=True)
+    promote.add_argument("--check-report", default=None, help=argparse.SUPPRESS)
     promote.add_argument("--dry-run", action="store_true")
     promote.add_argument("--preview-sha256", default=None)
     promote.add_argument("--request-id", default=None)
@@ -59,8 +59,6 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument("--config", default=None, help="config/config.yaml (default: auto-detected from the working directory)")
         command.add_argument("--operation", required=action != "status")
         command.add_argument("--json", action="store_true")
-    claims = sub.add_parser("claims", help="select, review and check grounded claims")
-    claims.add_argument("claims_args", nargs=argparse.REMAINDER)
     for name in SUBCOMMANDS:
         p = sub.add_parser(name, help=name)
         if name == "check-pointers":
@@ -377,9 +375,6 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "promotion":
         from pipelines.summary_native.promotion.cli import run_inspection
         return run_inspection(args)
-    if args.command == "claims":
-        from pipelines.summary_native.claims.cli import run as run_claims
-        return run_claims(args.claims_args)
     if args.command == "authority":
         from pipelines.summary_native.authority_cli import run as run_authority
         return run_authority(args)

@@ -212,38 +212,6 @@ def check_signoffs(bundle: BundleSelection, signoffs: SignoffSet | None) -> Gate
     )
 
 
-def claims_gate(*, analysis_digest: str | None, complete: bool = False, blocking: bool = False) -> GateOutcome:
-    if analysis_digest is None:
-        return GateOutcome(
-            gate="claims",
-            state="not_available",
-            code="CLAIMS_INCOMPLETE",
-            message="no current cross-document check report was supplied",
-        )
-    if not complete:
-        return GateOutcome(
-            gate="claims",
-            state="incomplete",
-            code="CLAIMS_INCOMPLETE",
-            message="the selected cross-document check did not complete",
-            relevant_digest=analysis_digest,
-        )
-    if blocking:
-        return GateOutcome(
-            gate="claims",
-            state="blocked",
-            code="PROMOTION_BLOCKED",
-            message="the current check has unresolved blocking findings",
-            relevant_digest=analysis_digest,
-        )
-    return GateOutcome(
-        gate="claims",
-        state="passed",
-        message="current deterministic claim evaluation is nonblocking",
-        relevant_digest=analysis_digest,
-    )
-
-
 def eligible(outcomes: tuple[GateOutcome, ...]) -> bool:
     return bool(outcomes) and all(outcome.state == "passed" for outcome in outcomes)
 

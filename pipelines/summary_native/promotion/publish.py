@@ -242,14 +242,11 @@ def _publish_bundle_impl(
     expected_preview: PromotionPreview,
     *,
     signoffs: SignoffSet,
-    analysis_digest: str,
-    resolution_digest: str,
     request_id: str,
     operation_id: str,
     generation_id: str,
     actor: str,
-    claims_blocking: bool = False,
-    check_report: str | None,
+    reverify_signoffs: bool = True,
     now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     fault: FaultHook | None = None,
 ) -> dict:
@@ -284,7 +281,7 @@ def _publish_bundle_impl(
     stage, manifest = stage_generation(
         root, bundle, operation_id=operation_id, generation_id=generation_id,
         parent_activation_id=parent.activation_id if parent else None, created_at=now(),
-        analysis_digest=analysis_digest or None,
+        analysis_digest=None,
     )
     grounding = root / "docs/grounding"
     operation = _operation_dir(root, operation_id)
@@ -298,19 +295,10 @@ def _publish_bundle_impl(
             validate_ledger_tip(root)
             require_no_unresolved(root, request_id=request_id, operation_id=operation_id)
             current_signoffs = signoffs
-            report = None
-            if check_report is not None:
-                from pipelines.summary_native.claims.report import load_current_report
+            if reverify_signoffs:
                 from pipelines.summary_native.promotion.review_bindings import load_signoff_bindings
-                report = load_current_report(
-                    root, check_report, bundle, _already_locked=True,
-                )
-                if (report.outcome != "complete" or report.analysis_digest != analysis_digest
-                        or report.resolution_digest != resolution_digest):
-                    raise PromotionStaleError("claims report changed after preview")
                 current_signoffs = load_signoff_bindings(
-                    root, bundle, analysis_digest=analysis_digest, resolution_digest=resolution_digest,
-                    _already_locked=True,
+                    root, bundle, _already_locked=True,
                 )
                 if current_signoffs.digest != signoffs.digest:
                     raise PromotionStaleError("document sign-offs changed after preview")
@@ -318,10 +306,6 @@ def _publish_bundle_impl(
                 root,
                 bundle,
                 signoffs=current_signoffs,
-                analysis_digest=analysis_digest,
-                resolution_digest=resolution_digest,
-                claims_complete=True,
-                claims_blocking=claims_blocking,
             )
             if current.preview_sha256 != expected_preview.preview_sha256:
                 raise PromotionStaleError("preview is stale; preview again and confirm the new digest")
@@ -403,18 +387,11 @@ def _publish_bundle_impl(
                 ),
                 previous_generation_id=current.expected_generation_id,
                 previous_activation_id=current.expected_activation_id,
-                claims_report_id=report.report_id if report is not None else None,
-                analysis_digest=analysis_digest or None,
-                resolution_digest=resolution_digest or None,
-                finding_resolutions=tuple(
-                    ReceiptResolution(
-                        finding_id=item.finding_id, disposition=item.disposition,
-                        rationale=item.rationale, event_id=item.event_id,
-                        decision_revision=item.decision_revision,
-                    )
-                    for item in (report.resolutions if report is not None else ())
-                ),
-                coverage_limitations=tuple(report.coverage_limitations) if report is not None else (),
+                claims_report_id=None,
+                analysis_digest=None,
+                resolution_digest=None,
+                finding_resolutions=(),
+                coverage_limitations=(),
             )
             receipt_path = final_generation / "publication-receipt.json"
             receipt_bytes = canonical_bytes(receipt)
@@ -429,24 +406,13 @@ def _publish_bundle_impl(
             _sync_tree_directories(operation)
             _sync_tree_directories(final_generation)
             fault("receipt")
-            if check_report is not None:
-                report = load_current_report(
-                    root, check_report, bundle, _already_locked=True,
-                )
-                if (
-                    report.outcome != "complete"
-                    or report.analysis_digest != analysis_digest
-                    or report.resolution_digest != resolution_digest
-                ):
-                    raise PromotionStaleError("claims report changed before activation")
+            if reverify_signoffs:
+                from pipelines.summary_native.promotion.review_bindings import load_signoff_bindings
                 current_signoffs = load_signoff_bindings(
-                    root, bundle, analysis_digest=analysis_digest, resolution_digest=resolution_digest,
-                    _already_locked=True,
+                    root, bundle, _already_locked=True,
                 )
             final_check = preview_bundle(
-                root, bundle, signoffs=current_signoffs, analysis_digest=analysis_digest,
-                resolution_digest=resolution_digest, claims_complete=True,
-                claims_blocking=claims_blocking,
+                root, bundle, signoffs=current_signoffs,
             )
             if final_check.preview_sha256 != current.preview_sha256:
                 raise PromotionStaleError("source, review, or live state changed before activation")
@@ -547,29 +513,18 @@ def publish_bundle(
     expected_preview: PromotionPreview,
     *,
     signoffs: SignoffSet,
-    analysis_digest: str,
-    resolution_digest: str,
     request_id: str,
     operation_id: str,
     generation_id: str,
     actor: str,
-    check_report: str,
-    claims_blocking: bool = False,
     now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     fault: FaultHook | None = None,
 ) -> dict:
-    """Publish only with an exact persisted report that can be recomputed now."""
-    if not check_report or check_report == "claims-unavailable":
-        raise PromotionError(
-            "publication requires an exact current claims report",
-            code="CLAIMS_REPORT_REQUIRED",
-        )
+    """Publish only the exact eligible preview with current exact-bytes sign-offs."""
     return _publish_bundle_impl(
         campaign_dir, bundle, expected_preview, signoffs=signoffs,
-        analysis_digest=analysis_digest, resolution_digest=resolution_digest,
         request_id=request_id, operation_id=operation_id, generation_id=generation_id,
-        actor=actor, claims_blocking=claims_blocking, check_report=check_report,
-        now=now, fault=fault,
+        actor=actor, reverify_signoffs=True, now=now, fault=fault,
     )
 
 
@@ -579,7 +534,7 @@ def _publish_bundle_for_recovery_test(
     expected_preview: PromotionPreview,
     **kwargs,
 ) -> dict:
-    """Exercise publication durability before the claims layer in fault tests only."""
+    """Exercise publication durability in fault tests without live review-store re-read."""
     return _publish_bundle_impl(
-        campaign_dir, bundle, expected_preview, check_report=None, **kwargs,
+        campaign_dir, bundle, expected_preview, reverify_signoffs=False, **kwargs,
     )

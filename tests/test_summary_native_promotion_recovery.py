@@ -80,18 +80,14 @@ def _prepared(tmp_path: Path, *, baseline: str = "legacy"):
         )
     bundle = _bundle(root)
     signoffs = load_signoff_bindings(root, bundle)
-    preview = preview_bundle(
-        root, bundle, signoffs=signoffs, analysis_digest="a" * 64,
-        resolution_digest="b" * 64, claims_complete=True,
-    )
+    preview = preview_bundle(root, bundle, signoffs=signoffs)
     assert preview.eligible
     return root, bundle, signoffs, preview
 
 
 def _publish(root, bundle, signoffs, preview, *, operation="op-one", generation="generation-one", request="request-one", fault=None):
     return publish._publish_bundle_for_recovery_test(
-        root, bundle, preview, signoffs=signoffs, analysis_digest="a" * 64,
-        resolution_digest="b" * 64, request_id=request, operation_id=operation,
+        root, bundle, preview, signoffs=signoffs, request_id=request, operation_id=operation,
         generation_id=generation, actor="fixture-gm", now=lambda: FIXED_NOW, fault=fault,
     )
 
@@ -100,17 +96,15 @@ def _current(root: Path) -> str:
     return os.readlink(root / "docs/grounding/current")
 
 
-def test_public_publish_api_requires_a_current_claims_report(tmp_path: Path) -> None:
+def test_public_publish_api_publishes_with_exact_signoffs(tmp_path: Path) -> None:
     root, bundle, signoffs, preview = _prepared(tmp_path)
-    with pytest.raises(PromotionError) as caught:
-        publish.publish_bundle(
-            root, bundle, preview, signoffs=signoffs,
-            analysis_digest="a" * 64, resolution_digest="b" * 64,
-            request_id="request-no-report", operation_id="operation-no-report",
-            generation_id="generation-no-report", actor="fixture-gm",
-            check_report="claims-unavailable", now=lambda: FIXED_NOW,
-        )
-    assert caught.value.code == "CLAIMS_REPORT_REQUIRED"
+    result = publish.publish_bundle(
+        root, bundle, preview, signoffs=signoffs,
+        request_id="request-public", operation_id="operation-public",
+        generation_id="generation-public", actor="fixture-gm",
+        now=lambda: FIXED_NOW,
+    )
+    assert result["activation"]["generation_id"] == "generation-public"
 
 
 @pytest.mark.parametrize("point", ["intent", "prepared", "generation_renamed", "receipt"])
@@ -235,10 +229,7 @@ def test_replay_of_older_committed_request_after_later_publication_returns_histo
 ) -> None:
     root, bundle, signoffs, preview = _prepared(tmp_path)
     first = _publish(root, bundle, signoffs, preview)
-    later_preview = preview_bundle(
-        root, bundle, signoffs=signoffs, analysis_digest="a" * 64,
-        resolution_digest="b" * 64, claims_complete=True,
-    )
+    later_preview = preview_bundle(root, bundle, signoffs=signoffs)
     _publish(root, bundle, signoffs, later_preview, operation="op-two", generation="generation-two", request="request-two")
     assert _current(root) == "generations/generation-two/live"
 
@@ -294,7 +285,7 @@ def test_status_and_receipt_cli_join_committed_history(
     commit_args = [
         "promote", "--config", config, "--since", "1", "--until", "3",
         "--out-root", "docs/summary_native", "--review", "promotion-v2",
-        "--check-report", "historical-report", "--preview-sha256", preview.preview_sha256,
+        "--preview-sha256", preview.preview_sha256,
         "--request-id", "request-one", "--json",
     ]
     assert summary_cli.main(commit_args) == 0

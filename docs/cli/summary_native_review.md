@@ -431,15 +431,14 @@ to the table.
 
 | Action | Allowed verdict/disposition pairs |
 |---|---|
-| `review_claim_against_evidence`, `review_presentation`, `review_classified_noise`, `rerun_selected_check`, `repair_or_recheck_pointer`, `review_supersession`, `review_audience_and_knowledge`, `acknowledge_claim_coverage`, `confirm_claim_mapping`, `dismiss_claim_finding`, `accept_claim_uncertainty` | approve/accept_no_change, reject/reject_action, discuss/defer |
-| `resolve_claim_finding` | reject/reject_action, discuss/defer |
+| `review_claim_against_evidence`, `review_presentation`, `review_classified_noise`, `rerun_selected_check`, `repair_or_recheck_pointer`, `review_supersession`, `review_audience_and_knowledge` | approve/accept_no_change, reject/reject_action, discuss/defer |
 | `adjudicate_identity` | approve/merge, approve/distinct, reject/reject_action, discuss/defer |
-| `prepare_claim_source_correction` | approve/source_correction, reject/reject_action, discuss/defer |
 | `signoff_npc_draft`, `signoff_document` | approve/document_signoff, reject/reject_action, discuss/defer |
 
-`document_signoff` is accepted only by a sign-off item. `dismiss_claim_finding` and
-`accept_claim_uncertainty` also need bound evidence and rationale digests, and a `mechanical` or
-`gm_confirmed` blocker can never be approved as `accept_no_change`.
+`document_signoff` is accepted only by a sign-off item. Historical review stores from before
+#813 may still contain retired claim-mapping/finding actions (`confirm_claim_mapping`,
+`resolve_claim_finding`, `dismiss_claim_finding`, `accept_claim_uncertainty`,
+`prepare_claim_source_correction`); they remain readable read-only.
 
 ### The page contract
 

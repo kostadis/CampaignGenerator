@@ -273,63 +273,6 @@ def test_custody_rejects_scene_substring_in_prose_and_missing_section_while_acce
     assert notes.chapter_target_exists(prose_with_id, 1, "001.01") is True
 
 
-def test_multipart_inherited_citations_resolve_through_claims_custody_and_reject_bad_part(
-    campaign, capsys, monkeypatch,
-):
-    """#597: semicolon-delimited multi-part inherited citations must pass claims selection when valid and fail when any part is bogus."""
-    from campaignlib.grounding_config import promotion_config_from_summary_native
-    from pipelines.summary_native.claims.selection import mandatory_source_closure
-    from pipelines.summary_native.promotion.errors import PromotionError
-    from pipelines.summary_native.promotion.manifest import build_bundle_selection
-    from pipelines.summary_native.promotion.settings import load_settings
-    from pipelines.summary_native.review.store import load_campaign_identity
-
-    root, source = campaign
-    pid, _ = prepare(
-        capsys, root, source, monkeypatch,
-        "{line}\n" + NEW_LINE + "\nCombined inherited beat. [ch 001 / 001.01; ch 002 / npcs]",
-    )
-    checked = run(capsys, root, "grounding", "check", "--plan", pid)
-    assert checked["passed"] is True
-    staged = run(capsys, root, "grounding", "preview", "--plan", pid)["staged"]
-    rules = promotion_config_from_summary_native(
-        load_settings(str(root / "config/config.yaml")).summary_native
-    ).rule_versions
-    bundle = build_bundle_selection(
-        root, out_root=staged["request"]["out_root"], since=4, until=4,
-        campaign_id=str(load_campaign_identity(root).campaign_id),
-        review_id="mp-check", rule_versions=rules,
-        config_path=root / "config/grounding.yaml",
-    )
-    selection = mandatory_source_closure(
-        root, bundle, effective_horizon="through-chapter-4", audience="gm", rule_versions=rules,
-    )
-    cited_paths = {src.path for src in selection.sources}
-    assert "docs/summaries/001-fixture.md" in cited_paths
-    assert "docs/summaries/002-fixture.md" in cited_paths
-
-    # Corrupt one part of the multi-part citation in the staged draft -> claims selection must reject it.
-    staged_ws = root / staged["request"]["out_root"] / "ch004-004/state/drafts/world_state.draft.md"
-    staged_ws.write_text(
-        staged_ws.read_text(encoding="utf-8").replace(
-            "[ch 001 / 001.01; ch 002 / npcs]",
-            "[ch 001 / 001.01; ch 002 / no-such-target]",
-        ),
-        encoding="utf-8",
-    )
-    bundle_bad = build_bundle_selection(
-        root, out_root=staged["request"]["out_root"], since=4, until=4,
-        campaign_id=str(load_campaign_identity(root).campaign_id),
-        review_id="mp-check-bad", rule_versions=rules,
-        config_path=root / "config/grounding.yaml",
-    )
-    with pytest.raises(PromotionError, match="no-such-target") as err:
-        mandatory_source_closure(
-            root, bundle_bad, effective_horizon="through-chapter-4", audience="gm", rule_versions=rules,
-        )
-    assert err.value.code == "CLAIMS_SOURCE_MISSING"
-
-
 def _record_approval(root, pid):
     """An explicit GM approval recorded against the current hashes (the record `apply` requires)."""
     from pipelines.summary_native.delta import review_binding as rb
@@ -342,16 +285,14 @@ def _record_approval(root, pid):
 
 def publish_delta(capsys, root, source, monkeypatch, chapter, review_id, after_text, support=SUPPORT,
                   *, plan_flags=(), since=None):
-    """Plan, decide, check, stage, run the real claims chain and sign-offs, and apply for real."""
-    from datetime import datetime, timezone
-
+    """Plan, decide, check, stage, record four-document v2 sign-offs, and apply for real."""
     from campaignlib.grounding_config import promotion_config_from_summary_native
-    from pipelines.summary_native.claims.selection import (
-        confirm_selection, mandatory_source_closure, save_confirmed_selection)
     from pipelines.summary_native.promotion.manifest import build_bundle_selection
     from pipelines.summary_native.promotion.settings import load_settings
-    from pipelines.summary_native.review.documents import sign_document
-    from pipelines.summary_native.review.models import canonical_bytes
+    from pipelines.summary_native.review.documents import (
+        build_signoff_context, create_document_review, sign_document,
+    )
+    from pipelines.summary_native.review.models import canonical_digest
     from pipelines.summary_native.review.store import load_campaign_identity, read_snapshot
 
     pid, _ = prepare(capsys, root, source, monkeypatch, after_text, support, plan_flags=plan_flags)
@@ -364,43 +305,37 @@ def publish_delta(capsys, root, source, monkeypatch, chapter, review_id, after_t
     rules = promotion_config_from_summary_native(settings.summary_native).rule_versions
     campaign_id = str(load_campaign_identity(root).campaign_id)
     bundle = build_bundle_selection(root, out_root=staged["request"]["out_root"], since=since, until=chapter,
-                                    campaign_id=campaign_id, review_id="claims-selection", rule_versions=rules,
+                                    campaign_id=campaign_id, review_id=review_id, rule_versions=rules,
                                     config_path=root / "config/grounding.yaml")
-    selection = mandatory_source_closure(root, bundle, effective_horizon=f"through-chapter-{chapter}",
-                                         audience="gm", rule_versions=rules)  # inherited citations: custody
-    confirmed = confirm_selection(selection, reviewer="gm", confirmed_at=datetime(2026, 11, 6, tzinfo=timezone.utc))
-    save_confirmed_selection(root, confirmed)
-    selection_file = root.parent / f"selection-{chapter}.json"
-    selection_file.write_bytes(canonical_bytes(confirmed))
-    assert cli.main(["claims", "review", "--config", str(config), "--selection", str(selection_file),
-                     "--review", review_id, "--json"]) == 0
-    capsys.readouterr()
-    code = cli.main(["claims", "check", "--config", str(config), "--selection", str(selection_file),
-                     "--review", review_id, "--json"])
-    checked = json.loads(capsys.readouterr().out)
-    assert code == 0, checked
-    report = checked["data"]["paths"][0]
+    support_digest = canonical_digest([
+        item.model_dump(mode="json")
+        for item in sorted(
+            (bundle.timeline, *bundle.references, *bundle.retained_records, *bundle.dependencies),
+            key=lambda value: value.path,
+        )
+    ])
+    context = build_signoff_context(
+        support_digest=support_digest,
+        authority_digest=canonical_digest([]),
+        authority_record_ids=[],
+        audience_digest=canonical_digest({"audience": bundle.audience}),
+        rule_digest=canonical_digest({"rule_versions": sorted(bundle.rule_versions)}),
+    )
+    selection_file = root.parent / f"doc-selection-{chapter}.json"
+    selection_file.write_text(json.dumps({
+        "documents": [{"id": m.document_id.value, "path": m.path} for m in bundle.documents]
+    }), encoding="utf-8")
+    create_document_review(
+        root, review_id, selection_file, created_by="fixture-gm",
+        signoff_rule_version=2, signoff_context=context,
+    )
     _m, _c, items = read_snapshot(root, review_id)
     for item in items:
         if item.proposed_action.action == "signoff_document":
             sign_document(root, review_id, document_item_id=item.item_id,
                           item_sha256=item.proposed_action.details["document_sha256"],
                           expected_decision_revision=0, reviewer="fixture-gm")
-    previewed = run(capsys, root, "grounding", "preview", "--plan", pid, "--review", review_id,
-                    "--claims-report", report)
-    # the GM also rules on the review's other items (claims coverage) through the real review decide verb
-    manifest, _c, items = read_snapshot(root, review_id)
-    others = [i for i in items if i.proposed_action.action != "signoff_document"]
-    if others:
-        batch = root.parent / f"decisions-{chapter}.json"
-        batch.write_text(json.dumps({"version": 1, "request_id": f"rq-{chapter}", "review_generation": manifest.generation,
-                                     "reviewer": "fixture-gm", "decisions": [
-            {"item_id": i.item_id, "item_revision": i.revision, "review_digest": i.review_digest,
-             "expected_decision_revision": 0, "verdict": "approve", "disposition": "accept_no_change",
-             "note": "reviewed"} for i in others]}))
-        assert cli.main(["review", "decide", review_id, "--decisions", str(batch),
-                         "--campaign-dir", str(root), "--json"]) == 0, capsys.readouterr()
-        capsys.readouterr()
+    previewed = run(capsys, root, "grounding", "preview", "--plan", pid, "--review", review_id)
     # the real handoff records the review binding apply requires (it reads the sign-offs just made)
     run(capsys, root, "review", "handoff", "--plan", pid)
     applied = run(capsys, root, "grounding", "apply", "--plan", pid, "--preview-sha", previewed["preview_sha256"])
@@ -419,32 +354,6 @@ def test_real_promotion_path_publishes_the_delta(campaign, capsys, monkeypatch):
         published_path(root, "party").read_bytes().split(b"\n", 1)[1]   # inherited: body unchanged
     assert len(list((root / "docs/grounding/generations").iterdir())) == 2
     assert not any("synth" in p.name for p in (root / "docs/grounding").rglob("*"))
-
-
-def test_claims_selection_blocks_removed_inherited_support_with_targeted_message(campaign, capsys, monkeypatch):
-    from campaignlib.grounding_config import promotion_config_from_summary_native
-    from pipelines.summary_native.claims.selection import mandatory_source_closure
-    from pipelines.summary_native.promotion.errors import PromotionError
-    from pipelines.summary_native.promotion.manifest import build_bundle_selection
-    from pipelines.summary_native.promotion.settings import load_settings
-    from pipelines.summary_native.review.store import load_campaign_identity
-
-    root, source = campaign
-    pid, _ = prepare(capsys, root, source, monkeypatch, "{line}\n" + NEW_LINE + "\n" + INHERITED_LINE)
-    run(capsys, root, "grounding", "check", "--plan", pid)
-    staged = run(capsys, root, "grounding", "preview", "--plan", pid)["staged"]
-    manifest_path = root / "docs/summary_native/ch001-003/manifest.json"
-    manifest = json.loads(manifest_path.read_text())
-    manifest["files"] = [f for f in manifest["files"] if f["chapter"] != 1]
-    manifest_path.write_text(json.dumps(manifest))
-    rules = promotion_config_from_summary_native(load_settings(str(root / "config/config.yaml")).summary_native).rule_versions
-    bundle = build_bundle_selection(root, out_root=staged["request"]["out_root"], since=4, until=4,
-                                    campaign_id=str(load_campaign_identity(root).campaign_id),
-                                    review_id="claims-selection", rule_versions=rules,
-                                    config_path=root / "config/grounding.yaml")
-    with pytest.raises(PromotionError) as err:
-        mandatory_source_closure(root, bundle, effective_horizon="through-chapter-4", audience="gm", rule_versions=rules)
-    assert err.value.code == "CLAIMS_SOURCE_MISSING" and "has no baseline custody" in str(err.value)
 
 
 CHAPTER_5 = """# Chapter 5

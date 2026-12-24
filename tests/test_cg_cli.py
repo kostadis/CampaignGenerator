@@ -22,7 +22,6 @@ _CLI_SCAN_DIRS = (
 )
 _NON_CLI_ALLOWLIST = frozenset({
     "server.main",
-    "pipelines.summary_native.claims.cli",
     "pipelines.rlm.mempalace_client",
     "pipelines.integrations.kanka.kanka_client",
 })
