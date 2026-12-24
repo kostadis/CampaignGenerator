@@ -443,6 +443,11 @@ def main() -> None:
     ap.add_argument("--skip-chapters", action="store_true")
     ap.add_argument("--skip-npcs", action="store_true")
     ap.add_argument("--skip-timeline", action="store_true")
+    ap.add_argument(
+        "--portrait-base-url",
+        default="",
+        help="Optional public base URL for externally hosted portraits (e.g. https://raw.githubusercontent.com/kostadis/campaigns-public/main/portraits)",
+    )
     ap.add_argument("--pacing", type=float, default=0.5)
     args = ap.parse_args()
 
@@ -533,6 +538,15 @@ def main() -> None:
                 meta, body = strip_frontmatter_and_comments(f.read_text(encoding="utf-8"))
                 merged_npcs.setdefault(slug, []).append((cslug, meta, body))
 
+        # Index locally staged public portraits (e.g. campaigns-public/portraits/<slug>.jpg)
+        public_portraits: dict[str, str] = {}
+        portrait_base = args.portrait_base_url.rstrip("/")
+        portraits_dir = args.public_repo / "portraits"
+        if portrait_base and portraits_dir.exists():
+            for pf in sorted(portraits_dir.iterdir()):
+                if pf.is_file() and pf.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp"):
+                    public_portraits[pf.stem.lower().replace("_", "-")] = f"{portrait_base}/{pf.name}"
+
         print(f"\n=== Syncing {len(merged_npcs)} NPCs ===")
         for slug, entries in sorted(merged_npcs.items()):
             display_name = entries[0][1].get("subject") or slug.replace("-", " ").title()
@@ -549,7 +563,12 @@ def main() -> None:
                     sections.append(bb)
 
             full_bb = "\n\n[hr]\n\n".join(sections)
-            portrait_id = img_by_slug.get(slug.lower())
+            norm_slug = slug.lower().replace("_", "-")
+            portrait_id = img_by_slug.get(norm_slug)
+            extra: dict[str, Any] = {}
+            if portrait_id is None and norm_slug in public_portraits:
+                extra["displaySidebar"] = True
+                extra["sidepanelcontenttop"] = f"[img:{public_portraits[norm_slug]}|center|320]"
             upsert_article(
                 client,
                 args.world_id,
@@ -562,6 +581,7 @@ def main() -> None:
                 tags=", ".join(dict.fromkeys(tags_list + ["NPC"])),
                 subheading=" / ".join(dict.fromkeys(tags_list)),
                 portrait_id=portrait_id,
+                extra_fields=extra or None,
             )
             save_state(state_file, state)
 
