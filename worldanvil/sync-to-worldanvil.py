@@ -381,10 +381,9 @@ def classify_event_significance(camp_slug: str, group_id: str, what: str) -> int
         "first council of waterdeep",
         "third council",
         "the maelstrom",
-        "sloobludop",
         "the wedding feast",
     )
-    if any(k in w for k in global_keywords):
+    if w == "sloobludop" or any(k in w for k in global_keywords):
         return 3
 
     # Downtime / travel / personal interludes are always local/personal (0)
@@ -502,6 +501,7 @@ def parse_campaign_calendar(
                     "display_date": display_date,
                     "content": "\n\n".join(parts) or title,
                     "significance": classify_event_significance(camp_slug, group_id, what),
+                    "tags": camp_tag,
                 }
             )
         return events
@@ -790,6 +790,7 @@ def main() -> None:
                 "content": bb_content,
                 "fullcontent": bb_content,
                 "significance": ev.get("significance", 1),
+                "tags": ev.get("tags", ""),
                 "timelines": [{"id": tl_id}],
             }
             h = content_hash(body)
