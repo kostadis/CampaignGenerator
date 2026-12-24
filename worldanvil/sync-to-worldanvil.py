@@ -815,9 +815,10 @@ def main() -> None:
                 )
                 save_state(state_file, state)
 
-    # 2. NPCs (merged across campaigns by slug, honoring disambiguate)
+    # 2. NPCs (merged across campaigns by frontmatter subject / merge_into, honoring disambiguate)
     if not args.skip_npcs:
         disambig: dict[str, str] = cfg.get("disambiguate", {}) or {}
+        merge_into: dict[str, str] = cfg.get("merge_into", {}) or {}
         slug_campaigns: dict[str, set[str]] = {}
         for cslug in camp_slugs:
             npc_dir = args.public_repo / cslug / "npcs"
@@ -835,10 +836,13 @@ def main() -> None:
                 continue
             for f in sorted(npc_dir.glob("*.md")):
                 slug = f.stem
-                if only_npcs is not None and slug not in only_npcs:
-                    continue
+                meta, body = strip_frontmatter_and_comments(f.read_text(encoding="utf-8"))
+                subject_slug = re.sub(r"[^a-z0-9]+", "-", str(meta.get("subject") or "").lower()).strip("-")
+                target_merge = merge_into.get(f"{cslug}/{slug}")
                 dname = disambig.get(f"{cslug}/{slug}")
-                if dname:
+                if target_merge:
+                    merge_key = str(target_merge).strip()
+                elif dname:
                     dname = str(dname).strip()
                     if f"npc:{slug}" in state["articles"] and cslug in legacy_campaigns:
                         merge_key = slug
@@ -847,9 +851,12 @@ def main() -> None:
                     else:
                         merge_key = re.sub(r"[^a-z0-9]+", "-", dname.lower()).strip("-")
                         name_overrides[merge_key] = dname
-                else:
+                elif f"npc:{slug}" in state["articles"]:
                     merge_key = slug
-                meta, body = strip_frontmatter_and_comments(f.read_text(encoding="utf-8"))
+                else:
+                    merge_key = subject_slug or slug
+                if only_npcs is not None and slug not in only_npcs and merge_key not in only_npcs:
+                    continue
                 merged_npcs.setdefault(merge_key, []).append((cslug, meta, body))
 
         # Index locally staged public portraits (e.g. campaigns-public/portraits/<slug>.jpg)
@@ -868,9 +875,11 @@ def main() -> None:
             if cm and isinstance(arec, dict) and arec.get("id"):
                 chapter_by_num[(cm.group(1), int(cm.group(2)))] = arec
 
+        merge_targets = set(merge_into.values())
         print(f"\n=== Syncing {len(merged_npcs)} NPCs ===")
         for slug, entries in sorted(merged_npcs.items()):
-            display_name = name_overrides.get(slug) or entries[0][1].get("subject") or slug.replace("-", " ").title()
+            existing_title = state["articles"].get(f"npc:{slug}", {}).get("title") if slug in merge_targets else None
+            display_name = name_overrides.get(slug) or existing_title or entries[0][1].get("subject") or slug.replace("-", " ").title()
             tags_list = []
             sections: list[str] = []
             for cslug, meta, body in entries:
