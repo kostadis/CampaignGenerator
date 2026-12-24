@@ -365,6 +365,102 @@ def _parse_harptos_date(date_str: str, fallback_year: int | None = None) -> tupl
     return (year, HARPTOS_MONTHS[month_name], day)
 
 
+def classify_event_significance(camp_slug: str, group_id: str, what: str) -> int:
+    """Classify event scope for World Anvil timeline significance.
+
+    0 = Trivial/Personal (local party scale)
+    1 = Minor/Regional   (town / regional scale)
+    2 = Important/National (major faction / city-state / realm politics)
+    3 = Major/Global     (realm-wide events affecting everyone across Faerun)
+    """
+    w = what.lower()
+    g = group_id.lower()
+
+    # Global / realm-wide turning points (3)
+    global_keywords = (
+        "first council of waterdeep",
+        "third council",
+        "the maelstrom",
+        "sloobludop",
+        "the wedding feast",
+    )
+    if any(k in w for k in global_keywords):
+        return 3
+
+    # Downtime / travel / personal interludes are always local/personal (0)
+    local_keywords = (
+        "downtime",
+        "long rest",
+        "on foot",
+        "surface road",
+        "road to",
+        "south on the high road",
+        "out along",
+        "overland to",
+        "up the river",
+        "back to",
+        "back, and on to",
+        "errands",
+        "dessert, tea",
+        "stakeout",
+        "interludes",
+        "voyage of captain",
+        "across the darklake",
+        "through the fungus",
+        "the rope, the roper",
+        "camp on the moonsea",
+        "a play is agreed",
+        "opening night",
+        "home as dragon-slayers",
+        "the intervention",
+        "day one",
+        "only viable shipper",
+        "outside leilon",
+        "wayside inn",
+    )
+    if any(k in w for k in local_keywords):
+        return 0
+
+    if camp_slug == "todq":
+        if g == "phlan":
+            # Everything inside Phlan before the Fall of Phlan is local (0)
+            return 0
+        if g in ("camp", "caravan", "naerytar"):
+            # Fall of Phlan, Dragon Hatchery, Caravan North, Castle Naerytar = Regional (1)
+            return 1
+        if g in ("skyreach", "ice", "councils", "thay"):
+            # Skyreach Castle, Waterdeep Councils, Arauthator, Xonthal's Tower, Thay = National (2)
+            return 2
+
+    if camp_slug == "stormgiants":
+        if g == "llorkh":
+            return 0
+        if g == "parnast":
+            return 1 if ("battle for parnast" in w or "unseelie" in w) else 0
+        if g in ("triboar", "mounds"):
+            return 1
+        if g == "north":
+            return 2 if "eye of the all-father" in w else 1
+        if g in ("bob", "sea", "ascore"):
+            return 2
+
+    if camp_slug == "out-of-the-abyss":
+        if g in ("capt", "road", "black"):
+            return 0
+        if g in ("lake", "grove", "mantol"):
+            return 1
+        if g in ("keep", "gaunt"):
+            return 2
+
+    if camp_slug == "Phandalin":
+        if g in ("arrive", "storm", "grove", "wood"):
+            return 0
+        if g in ("axe", "dragon", "thunder", "city"):
+            return 1
+
+    return 1
+
+
 def parse_campaign_calendar(
     cal_path: pathlib.Path, camp_slug: str, camp_tag: str = ""
 ) -> list[dict[str, Any]]:
@@ -387,7 +483,8 @@ def parse_campaign_calendar(
             what = str(ev.get("what", "")).strip()
             chapters = str(ev.get("chapters", "")).strip()
             desc = str(ev.get("desc", "")).strip()
-            arc_name = groups.get(ev.get("group", ""), "")
+            group_id = str(ev.get("group", "")).strip()
+            arc_name = groups.get(group_id, "")
             display_date = f"{from_str} DR" if (not to_str or to_str == from_str) else f"{from_str} – {to_str} DR"
             title = f"{prefix}{what}" if what else f"{prefix}{chapters}"
             parts = []
@@ -404,6 +501,7 @@ def parse_campaign_calendar(
                     "day": day,
                     "display_date": display_date,
                     "content": "\n\n".join(parts) or title,
+                    "significance": classify_event_significance(camp_slug, group_id, what),
                 }
             )
         return events
@@ -691,7 +789,7 @@ def main() -> None:
                 "displayDateName": ev["display_date"],
                 "content": bb_content,
                 "fullcontent": bb_content,
-                "significance": 2,
+                "significance": ev.get("significance", 1),
                 "timelines": [{"id": tl_id}],
             }
             h = content_hash(body)
