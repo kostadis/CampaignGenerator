@@ -880,6 +880,23 @@ def main() -> None:
             if cm and isinstance(arec, dict) and arec.get("id"):
                 chapter_by_num[(cm.group(1), int(cm.group(2)))] = arec
 
+        # Create per-campaign sub-categories under Characters -> NPCs (plus Cross-Campaign for shared NPCs)
+        cat_npc_by_camp: dict[str, str] = {}
+        cat_npc_cross: str | None = None
+        needed_npc_camps = {entries[0][0] for entries in merged_npcs.values() if len(entries) == 1}
+        has_cross = any(len(entries) > 1 for entries in merged_npcs.values())
+        if has_cross:
+            cat_npc_cross = ensure_category(
+                client, args.world_id, state, "chars:npcs:cross-campaign", "Cross-Campaign", parent_id=cat_npcs, position=5
+            )
+        for idx, cslug in enumerate(camp_slugs):
+            if cslug in needed_npc_camps:
+                ctitle = camp_cfgs.get(cslug, {}).get("title", cslug)
+                cat_npc_by_camp[cslug] = ensure_category(
+                    client, args.world_id, state, f"chars:npcs:{cslug}", ctitle, parent_id=cat_npcs, position=10 + idx * 10
+                )
+        save_state(state_file, state)
+
         merge_targets = set(merge_into.values())
         print(f"\n=== Syncing {len(merged_npcs)} NPCs ===")
         for slug, entries in sorted(merged_npcs.items()):
@@ -920,6 +937,7 @@ def main() -> None:
             if portrait_id is None and norm_slug in public_portraits:
                 full_bb = f"[img:{public_portraits[norm_slug]}|right|300]\n\n{full_bb}"
                 extra["sidepanelcontenttop"] = ""
+            npc_cat_id = cat_npc_cross if (len(entries) > 1 and cat_npc_cross) else cat_npc_by_camp.get(entries[0][0], cat_npcs)
             upsert_article(
                 client,
                 args.world_id,
@@ -928,7 +946,7 @@ def main() -> None:
                 title=display_name,
                 template_type="person",
                 content_bb=full_bb,
-                category_id=cat_npcs,
+                category_id=npc_cat_id,
                 tags=", ".join(dict.fromkeys(tags_list + ["NPC"])),
                 subheading=" / ".join(dict.fromkeys(tags_list)),
                 portrait_id=portrait_id,
