@@ -91,13 +91,13 @@ TIMELINE_DEFS = {
     },
     "greyhawk": {
         "title": "History of Oerth (Greyhawk CY)",
-        "center_year": 585,
-        "description": "Shared Greyhawk Common Year (CY) timeline across Original ToEE (576 CY) and Drow Empire (595–596 CY).",
+        "center_year": 588,
+        "description": "Shared Greyhawk Common Year (CY) timeline across Original ToEE (576 CY), Drow Empire (595–596 CY), and Curse of Strahd (598 CY).",
     },
     "barovia": {
         "title": "Days in Barovia (Curse of Strahd)",
-        "center_year": 735,
-        "description": "Day-by-day chronicle of the party's 28 days in Barovia under the shadow of Castle Ravenloft.",
+        "center_year": 598,
+        "description": "Day-by-day chronicle of the party's 28 days in Barovia under the shadow of Castle Ravenloft (anchored 598 CY).",
     },
 }
 
@@ -112,6 +112,10 @@ CAMPAIGN_TIMELINE = {
     "toee": "greyhawk",
     "drow-empire": "greyhawk",
     "curse-of-strahd": "barovia",
+}
+
+CAMPAIGN_EXTRA_TIMELINES = {
+    "curse-of-strahd": ["greyhawk"],
 }
 
 CAMPAIGN_POSITIONS = {
@@ -429,7 +433,7 @@ def _parse_campaign_date(
         dm = re.search(r"day\s+(\d{1,3})", cleaned, flags=re.IGNORECASE)
         if not dm:
             return None
-        return (735, 1, int(dm.group(1)))
+        return (598, 1, int(dm.group(1)))
 
     months = GREYHAWK_MONTHS if calendar_kind == "greyhawk" else HARPTOS_MONTHS
     festivals = GREYHAWK_FESTIVALS if calendar_kind == "greyhawk" else HARPTOS_FESTIVALS
@@ -998,7 +1002,13 @@ def main() -> None:
         if args.limit_events is not None:
             all_events = all_events[: args.limit_events]
 
-        needed_timelines = list(dict.fromkeys(ev.get("timeline", "main") for ev in all_events))
+        needed_timelines = list(
+            dict.fromkeys(
+                t
+                for ev in all_events
+                for t in ([ev.get("timeline", "main")] + CAMPAIGN_EXTRA_TIMELINES.get(ev["key"].split(":")[0], []))
+            )
+        )
         tl_ids: dict[str, str] = {}
         for tl_key in needed_timelines:
             tl_rec = state["timelines"].get(tl_key)
@@ -1039,8 +1049,8 @@ def main() -> None:
 
         print(f"\n=== Syncing {len(all_events)} timeline events across {len(needed_timelines)} timeline(s) ===")
         for ev in all_events:
-            tl_key = ev.get("timeline", "main")
-            tl_id = tl_ids[tl_key]
+            cslug_ev = ev["key"].split(":")[0]
+            ev_tl_keys = list(dict.fromkeys([ev.get("timeline", "main")] + CAMPAIGN_EXTRA_TIMELINES.get(cslug_ev, [])))
             bb_content = _inline_md_to_bbcode(ev["content"])
             body = {
                 "title": ev["title"],
@@ -1054,7 +1064,7 @@ def main() -> None:
                 "fullcontent": bb_content,
                 "significance": ev.get("significance", 1),
                 "tags": ev.get("tags", ""),
-                "timelines": [{"id": tl_id}],
+                "timelines": [{"id": tl_ids[k]} for k in ev_tl_keys],
             }
             h = content_hash(body)
             pm = re.match(r"^([^:]+:(?:ev|beyond):\d+):", ev["key"])
