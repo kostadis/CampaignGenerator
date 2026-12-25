@@ -114,6 +114,19 @@ CAMPAIGN_TIMELINE = {
     "curse-of-strahd": "barovia",
 }
 
+CAMPAIGN_POSITIONS = {
+    "original-group-toee": 10,
+    "toee": 15,
+    "drow-empire": 20,
+    "curse-of-strahd": 30,
+    "Hillsfar": 35,
+    "todq": 40,
+    "stormgiants": 50,
+    "out-of-the-abyss": 60,
+    "Phandalin": 70,
+    "obelisk": 80,
+}
+
 
 class WorldAnvilClient:
     def __init__(self, app_key: str, auth_token: str, pacing: float = 0.5) -> None:
@@ -325,6 +338,10 @@ def ensure_category(
 ) -> str:
     existing = state["categories"].get(key)
     if existing and existing.get("id"):
+        if existing.get("position") != position:
+            client.request("PATCH", f"category?id={existing['id']}", {"position": position})
+            existing["position"] = position
+            print(f"  [category] updated position '{title}' -> {position}")
         return existing["id"]
 
     body: dict[str, Any] = {
@@ -338,7 +355,7 @@ def ensure_category(
 
     res = client.request("PUT", "category", body)
     cid = res["id"]
-    state["categories"][key] = {"id": cid, "title": title, "url": res.get("url")}
+    state["categories"][key] = {"id": cid, "title": title, "url": res.get("url"), "position": position}
     print(f"  [category] created '{title}' -> {cid}")
     return cid
 
@@ -782,7 +799,13 @@ def main() -> None:
             ctitle = ccfg.get("title", cslug)
             ctag = ccfg.get("tag", ctitle)
             cat_camp = ensure_category(
-                client, args.world_id, state, f"camp:{cslug}", ctitle, parent_id=cat_campaigns, position=10 + idx * 10
+                client,
+                args.world_id,
+                state,
+                f"camp:{cslug}",
+                ctitle,
+                parent_id=cat_campaigns,
+                position=CAMPAIGN_POSITIONS.get(cslug, 10 + idx * 10),
             )
             cat_ch = ensure_category(
                 client, args.world_id, state, f"camp:{cslug}:chapters", f"{ctitle} — Chapters", parent_id=cat_camp, position=10
@@ -893,7 +916,13 @@ def main() -> None:
             if cslug in needed_npc_camps:
                 ctitle = camp_cfgs.get(cslug, {}).get("title", cslug)
                 cat_npc_by_camp[cslug] = ensure_category(
-                    client, args.world_id, state, f"chars:npcs:{cslug}", ctitle, parent_id=cat_npcs, position=10 + idx * 10
+                    client,
+                    args.world_id,
+                    state,
+                    f"chars:npcs:{cslug}",
+                    ctitle,
+                    parent_id=cat_npcs,
+                    position=CAMPAIGN_POSITIONS.get(cslug, 10 + idx * 10),
                 )
         save_state(state_file, state)
 
