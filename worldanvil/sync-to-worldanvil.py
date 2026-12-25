@@ -795,11 +795,15 @@ def main() -> None:
             if args.limit_chapters is not None:
                 files = files[: args.limit_chapters]
             print(f"\n=== Syncing {len(files)} chapters for {ctitle} ===")
-            for f in files:
+            for ch_idx, f in enumerate(files, 1):
                 meta, body = strip_frontmatter_and_comments(f.read_text(encoding="utf-8"))
                 # Extract H1 title if present
                 h1 = re.search(r"^#\s+(.+)$", body, flags=re.MULTILINE)
                 title = h1.group(1).strip() if h1 else f.stem
+                # Zero-pad single-digit Chapter numbers (Chapter 1 -> Chapter 01) so alphabetical views also sort in order
+                title = re.sub(r"^(Chapter\s+)(\d)\b", r"\g<1>0\2", title)
+                pm = re.match(r"^0*(\d+)-", f.stem)
+                ch_pos = int(pm.group(1)) if pm else ch_idx
                 bb = md_to_bbcode(body, drop_first_h1=True)
                 upsert_article(
                     client,
@@ -812,6 +816,7 @@ def main() -> None:
                     category_id=cat_ch,
                     tags=f"{ctag}, chapter",
                     subheading=ctitle,
+                    extra_fields={"position": ch_pos},
                 )
                 save_state(state_file, state)
 
