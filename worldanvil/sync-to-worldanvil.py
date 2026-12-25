@@ -449,17 +449,19 @@ def _parse_campaign_date(
 
 
 def classify_event_significance(camp_slug: str, group_id: str, what: str) -> int:
-    """Classify event scope for World Anvil timeline significance.
+    """Classify event scope for World Anvil timeline significance (0..5 scale).
 
-    0 = Trivial/Personal (local party scale)
-    1 = Minor/Regional   (town / regional scale)
-    2 = Important/National (major faction / city-state / realm politics)
-    3 = Major/Global     (realm-wide events affecting everyone)
+    0 = Not significant
+    1 = Trivial/Personal   (local party scale)
+    2 = Minor/Regional     (town / regional scale)
+    3 = Important/National (major faction / city-state / realm politics)
+    4 = Major/Global       (realm-wide events affecting everyone)
+    5 = Milestone/Era changing
     """
     w = what.lower()
     g = group_id.lower()
 
-    # Global / realm-wide turning points (3)
+    # Major / Global turning points (4)
     global_keywords = (
         "first council of waterdeep",
         "third council",
@@ -474,9 +476,9 @@ def classify_event_significance(camp_slug: str, group_id: str, what: str) -> int
         or (camp_slug == "original-group-toee" and g == "zugg")
         or (camp_slug == "drow-empire" and g == "lolth")
     ):
-        return 3
+        return 4
 
-    # Downtime / travel / personal interludes are always local/personal (0)
+    # Downtime / travel / personal interludes are Trivial/Personal (1)
     local_keywords = (
         "downtime",
         "long rest",
@@ -513,72 +515,72 @@ def classify_event_significance(camp_slug: str, group_id: str, what: str) -> int
         "on to fax",
     )
     if any(k in w for k in local_keywords):
-        return 0
+        return 1
 
     if camp_slug == "todq":
         if g == "phlan":
-            # Everything inside Phlan before the Fall of Phlan is local (0)
-            return 0
-        if g in ("camp", "caravan", "naerytar"):
-            # Fall of Phlan, Dragon Hatchery, Caravan North, Castle Naerytar = Regional (1)
+            # Everything inside Phlan before the Fall of Phlan is Trivial/Personal (1)
             return 1
-        if g in ("skyreach", "ice", "councils", "thay"):
-            # Skyreach Castle, Waterdeep Councils, Arauthator, Xonthal's Tower, Thay = National (2)
+        if g in ("camp", "caravan", "naerytar"):
+            # Fall of Phlan, Dragon Hatchery, Caravan North, Castle Naerytar = Minor/Regional (2)
             return 2
+        if g in ("skyreach", "ice", "councils", "thay"):
+            # Skyreach Castle, Waterdeep Councils, Arauthator, Xonthal's Tower, Thay = Important/National (3)
+            return 3
 
     if camp_slug == "stormgiants":
         if g == "llorkh":
-            return 0
-        if g == "parnast":
-            return 1 if ("battle for parnast" in w or "unseelie" in w) else 0
-        if g in ("triboar", "mounds"):
             return 1
-        if g == "north":
-            return 2 if "eye of the all-father" in w else 1
-        if g in ("bob", "sea", "ascore"):
+        if g == "parnast":
+            return 2 if ("battle for parnast" in w or "unseelie" in w) else 1
+        if g in ("triboar", "mounds"):
             return 2
+        if g == "north":
+            return 3 if "eye of the all-father" in w else 2
+        if g in ("bob", "sea", "ascore"):
+            return 3
 
     if camp_slug == "out-of-the-abyss":
         if g in ("capt", "road", "black"):
-            return 0
-        if g in ("lake", "grove", "mantol"):
             return 1
-        if g in ("keep", "gaunt"):
+        if g in ("lake", "grove", "mantol"):
             return 2
+        if g in ("keep", "gaunt"):
+            return 3
 
     if camp_slug == "Phandalin":
         if g in ("arrive", "storm", "grove", "wood"):
-            return 0
-        if g in ("axe", "dragon", "thunder", "city"):
             return 1
+        if g in ("axe", "dragon", "thunder", "city"):
+            return 2
 
     if camp_slug == "original-group-toee":
         if g == "nulb":
-            return 2 if "battle of nulb" in w else 0
+            return 3 if "battle of nulb" in w else 1
         if g == "temple":
-            return 2 if "prince thrommel" in w else 1
+            return 3 if "prince thrommel" in w else 2
         if g in ("greater", "earth", "water", "air", "fire"):
-            return 2
+            return 3
 
     if camp_slug == "drow-empire":
         if g == "farjvad":
-            return 0
-        if g in ("fax", "isle", "forge", "fey", "giants"):
             return 1
+        if g in ("fax", "isle", "forge", "fey", "giants"):
+            return 2
         if g in ("vallaki", "lizard", "rampart", "capital"):
             if "citadel falls" in w or "empress" in w:
-                return 3
-            return 2
+                return 4
+            return 3
 
     if camp_slug == "curse-of-strahd":
         if g in ("death", "village"):
-            return 0
-        if g in ("vallaki", "west", "hunt"):
             return 1
-        if g in ("castle", "argyn", "north"):
+        if g in ("vallaki", "west", "hunt"):
             return 2
+        if g in ("castle", "argyn", "north"):
+            return 3
 
-    return 1
+    return 2
 
 
 def parse_campaign_calendar(
