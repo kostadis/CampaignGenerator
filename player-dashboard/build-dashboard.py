@@ -350,6 +350,97 @@ def collect_campaign(
                 "html": "",
             })
 
+    # 7. Treasure Ledger (docs/treasure/ledger.json + ledger.md, compatible with gm-treasure)
+    treasure: dict[str, Any] = {
+        "hasData": False,
+        "coins": {"cp": 0, "sp": 0, "ep": 0, "gp": 0, "pp": 0},
+        "coinGp": 0.0,
+        "valuablesGp": 0.0,
+        "totalGp": 0.0,
+        "gems": [],
+        "art": [],
+        "magic": [],
+        "other": [],
+        "entries": [],
+        "markdownHtml": "",
+    }
+    coin_rates = {"cp": 0.01, "sp": 0.1, "ep": 0.5, "gp": 1.0, "pp": 10.0}
+    treasure_dir = cd / "docs" / "treasure"
+    ledger_json = treasure_dir / "ledger.json"
+    ledger_md = treasure_dir / "ledger.md"
+
+    if ledger_json.exists():
+        try:
+            raw_entries = json.loads(ledger_json.read_text(encoding="utf-8", errors="replace"))
+            if isinstance(raw_entries, list) and raw_entries:
+                treasure["hasData"] = True
+                coins = {"cp": 0, "sp": 0, "ep": 0, "gp": 0, "pp": 0}
+                buckets: dict[str, dict[tuple[str, float], int]] = {"gem": {}, "art": {}, "magic": {}, "other": {}}
+                parsed_entries = []
+                for entry in raw_entries:
+                    direction = -1 if str(entry.get("direction", "in")).lower() == "out" else 1
+                    entry_gp = 0.0
+                    entry_items = []
+                    for it in entry.get("items", []):
+                        kind = str(it.get("kind", "other")).lower()
+                        qty = int(it.get("qty", 1) or 1)
+                        if kind == "coin":
+                            denom = str(it.get("denom", "gp")).lower()
+                            if denom in coins:
+                                coins[denom] += direction * qty
+                                entry_gp += qty * coin_rates[denom]
+                            entry_items.append(f"{qty:,} {denom}")
+                        else:
+                            name = str(it.get("name", "Unknown item"))
+                            each_gp = float(it.get("each_gp", 0) or 0)
+                            bkey = kind if kind in buckets else "other"
+                            item_key = (name, each_gp)
+                            buckets[bkey][item_key] = buckets[bkey].get(item_key, 0) + direction * qty
+                            if each_gp > 0:
+                                entry_gp += qty * each_gp
+                            val_part = f" ({int(each_gp) if each_gp.is_integer() else each_gp:g} gp each)" if each_gp > 0 else ""
+                            qty_part = f"{qty} × " if qty != 1 else ""
+                            entry_items.append(f"{qty_part}{name}{val_part}")
+                    parsed_entries.append({
+                        "id": entry.get("id", ""),
+                        "chapter": str(entry.get("chapter", "")),
+                        "date": str(entry.get("date", "")),
+                        "source": str(entry.get("source", "")),
+                        "direction": "out" if direction < 0 else "in",
+                        "deltaGp": round(entry_gp, 2),
+                        "items": entry_items,
+                    })
+                parsed_entries.reverse()  # newest first
+                coin_gp = round(sum(coins[d] * coin_rates[d] for d in coins), 2)
+                valuables_gp = 0.0
+                for bkey, out_key in [("gem", "gems"), ("art", "art"), ("magic", "magic"), ("other", "other")]:
+                    items_out = []
+                    for (name, each_gp), qty in sorted(buckets[bkey].items()):
+                        if qty <= 0:
+                            continue
+                        total_val = round(qty * each_gp, 2)
+                        if bkey in ("gem", "art") or each_gp > 0:
+                            valuables_gp += total_val
+                        items_out.append({
+                            "name": name,
+                            "qty": qty,
+                            "eachGp": each_gp,
+                            "totalGp": total_val,
+                        })
+                    treasure[out_key] = items_out
+                treasure["coins"] = coins
+                treasure["coinGp"] = coin_gp
+                treasure["valuablesGp"] = round(valuables_gp, 2)
+                treasure["totalGp"] = round(coin_gp + valuables_gp, 2)
+                treasure["entries"] = parsed_entries
+        except Exception:
+            pass
+
+    if ledger_md.exists():
+        treasure["markdownHtml"] = md_to_html(ledger_md.read_text(encoding="utf-8", errors="replace"))
+        if not treasure["hasData"] and treasure["markdownHtml"].strip():
+            treasure["hasData"] = True
+
     return {
         "slug": slug,
         "title": meta["title"],
@@ -364,6 +455,7 @@ def collect_campaign(
         "comics": comics,
         "maps": maps,
         "sidekicks": sidekicks,
+        "treasure": treasure,
     }
 
 
@@ -500,6 +592,7 @@ def render_html(campaigns_data: list[dict[str, Any]], use_antigravity_tailwind: 
       }}).join("");
 
       // Section tabs
+      const tr = c.treasure || {{ hasData: false, entries: [] }};
       const sections = [
         {{ id: "overview", label: "Weekly Overview" }},
         {{ id: "summary", label: `Summary (${{c.summaries.length}})` }},
@@ -507,6 +600,7 @@ def render_html(campaigns_data: list[dict[str, Any]], use_antigravity_tailwind: 
         {{ id: "comic", label: `Comic Strip (${{c.comics.length}})` }},
         {{ id: "map", label: `Maps (${{c.maps.length}})` }},
         {{ id: "sidekicks", label: `NPC Sidekicks (${{sidekicks.length}})` }},
+        {{ id: "treasure", label: tr.hasData ? `Treasure (${{tr.totalGp ? tr.totalGp.toLocaleString() + " gp" : tr.entries.length}})` : "Treasure" }},
       ];
       document.getElementById("sectionTabs").innerHTML = sections.map(s => {{
         const active = s.id === activeSection;
@@ -529,7 +623,109 @@ def render_html(campaigns_data: list[dict[str, Any]], use_antigravity_tailwind: 
         main.innerHTML = renderMediaGrid(c.maps, "Player Map", "No player maps published for this campaign yet.");
       }} else if (activeSection === "sidekicks") {{
         main.innerHTML = renderSidekicks(c);
+      }} else if (activeSection === "treasure") {{
+        main.innerHTML = renderTreasure(c);
       }}
+    }}
+
+    function fmtGp(val) {{
+      const n = Number(val || 0);
+      return Number.isInteger(n) ? `${{n.toLocaleString()}} gp` : `${{n.toLocaleString(undefined, {{ maximumFractionDigits: 2 }})}} gp`;
+    }}
+
+    function renderTreasure(c) {{
+      const tr = c.treasure || {{ hasData: false }};
+      if (!tr.hasData) {{
+        return `
+          <div class="bg-[var(--card,#171a22)] border border-[var(--border,#2a2f3b)] rounded-xl p-8 text-center space-y-2">
+            <p class="text-sm font-medium">No treasure ledger yet for ${{esc(c.title)}}</p>
+            <p class="text-xs text-[var(--muted-foreground,#9ca3af)]">Add loot via <code class="px-1.5 py-0.5 rounded bg-[var(--background,#0f1117)]">docs/treasure/ledger.json</code> (or <code class="px-1.5 py-0.5 rounded bg-[var(--background,#0f1117)]">ledger.md</code>) and rebuild to publish the party purse here.</p>
+          </div>
+        `;
+      }}
+      if (!tr.entries || !tr.entries.length) {{
+        return `<div class="bg-[var(--card,#171a22)] border border-[var(--border,#2a2f3b)] rounded-xl p-5 prose-body text-sm">${{tr.markdownHtml}}</div>`;
+      }}
+
+      const coins = tr.coins || {{}};
+      const coinPills = ["pp", "gp", "ep", "sp", "cp"].map(d => `
+        <div class="bg-[var(--background,#0f1117)] border border-[var(--border,#2a2f3b)] rounded-lg px-3 py-2 text-center">
+          <div class="text-[11px] uppercase tracking-wider text-[var(--muted-foreground,#9ca3af)]">${{d}}</div>
+          <div class="text-sm font-semibold tabular-nums mt-0.5">${{Number(coins[d] || 0).toLocaleString()}}</div>
+        </div>
+      `).join("");
+
+      const renderBucket = (title, items) => {{
+        if (!items || !items.length) return "";
+        return `
+          <div class="bg-[var(--card,#171a22)] border border-[var(--border,#2a2f3b)] rounded-xl p-4 space-y-2">
+            <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground,#9ca3af)]">${{esc(title)}}</h3>
+            <ul class="space-y-1.5 text-xs">
+              ${{items.map(it => `
+                <li class="flex items-center justify-between gap-2 border-b border-[var(--card-border,#2a2f3b)]/50 pb-1 last:border-0 last:pb-0">
+                  <span>${{it.qty > 1 ? `${{it.qty}} × ` : ""}}${{esc(it.name)}}</span>
+                  <span class="text-[var(--muted-foreground,#9ca3af)] tabular-nums shrink-0">${{it.totalGp > 0 ? fmtGp(it.totalGp) : "—"}}</span>
+                </li>
+              `).join("")}}
+            </ul>
+          </div>
+        `;
+      }};
+
+      const bucketsHtml = [
+        renderBucket("Gems", tr.gems),
+        renderBucket("Art Objects", tr.art),
+        renderBucket("Magic Items", tr.magic),
+        renderBucket("Other Valuables", tr.other),
+      ].filter(Boolean).join("");
+
+      const entriesHtml = tr.entries.map(e => {{
+        const isOut = e.direction === "out";
+        const badgeCls = isOut
+          ? "bg-red-500/15 text-red-400 border-red-500/30"
+          : "bg-emerald-500/15 text-emerald-400 border-emerald-500/30";
+        const sign = isOut ? "−" : "+";
+        return `
+          <article class="bg-[var(--background,#0f1117)] border border-[var(--border,#2a2f3b)] rounded-lg p-3.5 space-y-2">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="text-xs font-semibold">
+                ${{e.chapter ? `Ch. ${{esc(e.chapter)}} · ` : ""}}${{esc(e.source || "Loot entry")}}
+                ${{e.date ? `<span class="font-normal text-[var(--muted-foreground,#9ca3af)] ml-1.5">${{esc(e.date)}}</span>` : ""}}
+              </div>
+              ${{e.deltaGp ? `<span class="px-2 py-0.5 rounded-full text-[11px] font-medium border tabular-nums ${{badgeCls}}">${{sign}}${{fmtGp(e.deltaGp)}}</span>` : ""}}
+            </div>
+            <ul class="text-xs text-[var(--muted-foreground,#9ca3af)] space-y-0.5 list-disc ml-4">
+              ${{(e.items || []).map(line => `<li>${{sign}} ${{esc(line)}}</li>`).join("")}}
+            </ul>
+          </article>
+        `;
+      }}).join("");
+
+      return `
+        <div class="space-y-4">
+          <!-- Party Purse Summary -->
+          <section class="bg-[var(--card,#171a22)] border border-[var(--border,#2a2f3b)] rounded-xl p-4 sm:p-5 space-y-4">
+            <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
+              <div>
+                <span class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground,#9ca3af)]">Party Purse &amp; Wealth</span>
+                <div class="text-2xl font-bold tabular-nums mt-0.5">${{fmtGp(tr.totalGp)}}</div>
+              </div>
+              <div class="text-xs text-[var(--muted-foreground,#9ca3af)] tabular-nums">
+                Coin: <strong class="text-[var(--foreground,#e6e8ef)]">${{fmtGp(tr.coinGp)}}</strong> · Valuables: <strong class="text-[var(--foreground,#e6e8ef)]">${{fmtGp(tr.valuablesGp)}}</strong>
+              </div>
+            </div>
+            <div class="grid grid-cols-5 gap-2">${{coinPills}}</div>
+          </section>
+
+          ${{bucketsHtml ? `<div class="grid grid-cols-1 md:grid-cols-2 gap-4">${{bucketsHtml}}</div>` : ""}}
+
+          <!-- Ledger Entries -->
+          <section class="bg-[var(--card,#171a22)] border border-[var(--border,#2a2f3b)] rounded-xl p-4 sm:p-5 space-y-3">
+            <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground,#9ca3af)]">Treasure Log (${{tr.entries.length}})</h3>
+            <div class="space-y-2.5">${{entriesHtml}}</div>
+          </section>
+        </div>
+      `;
     }}
 
     function renderOverview(c) {{
@@ -538,6 +734,7 @@ def render_html(campaigns_data: list[dict[str, Any]], use_antigravity_tailwind: 
       const latestComic = c.comics[0];
       const latestMap = c.maps[0];
       const sidekicks = c.sidekicks || [];
+      const tr = c.treasure || {{ hasData: false }};
 
       const sidekickStrip = sidekicks.length ? `
         <section class="bg-[var(--card,#171a22)] border border-[var(--border,#2a2f3b)] rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -552,9 +749,21 @@ def render_html(campaigns_data: list[dict[str, Any]], use_antigravity_tailwind: 
         </section>
       ` : "";
 
+      const treasureStrip = tr.hasData ? `
+        <section class="bg-[var(--card,#171a22)] border border-[var(--border,#2a2f3b)] rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div class="flex flex-wrap items-center gap-3 text-xs">
+            <span class="font-semibold uppercase tracking-wider text-[var(--muted-foreground,#9ca3af)]">Party Treasure</span>
+            <span class="font-semibold tabular-nums">${{fmtGp(tr.totalGp)}}</span>
+            <span class="text-[var(--muted-foreground,#9ca3af)] tabular-nums">(Coin ${{fmtGp(tr.coinGp)}} · Valuables ${{fmtGp(tr.valuablesGp)}})</span>
+          </div>
+          <button type="button" data-sec="treasure" class="text-xs text-[var(--link,#60a5fa)] hover:underline cursor-pointer shrink-0">Open treasure ledger →</button>
+        </section>
+      ` : "";
+
       return `
         <div class="space-y-4">
           ${{sidekickStrip}}
+          ${{treasureStrip}}
           <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <!-- Latest Summary Card -->
             <section class="bg-[var(--card,#171a22)] border border-[var(--border,#2a2f3b)] rounded-xl p-4 space-y-3 flex flex-col">
