@@ -163,12 +163,13 @@ def collect_campaign(
             "html": md_to_html(raw),
         })
 
-    # 2. In-character player logs (newest first, skip voice_critique drafts)
+    # 2. In-character player logs (newest first, skip voice_critique drafts and GM notes)
     handouts_dir = cd / "notes" / "handouts"
     log_files = []
     if handouts_dir.exists():
         for f in handouts_dir.glob("*-log*.md"):
-            if "critique" in f.name.lower() or "draft" in f.name.lower():
+            lname = f.name.lower()
+            if "critique" in lname or "draft" in lname or "gm-notes" in lname or "_gm" in lname or "-gm." in lname:
                 continue
             log_files.append(f)
     log_files.sort(key=log_sort_key, reverse=True)
@@ -243,6 +244,112 @@ def collect_campaign(
         shutil.copy2(cal_html, dest_cal)
         cal_url = rel_cal
 
+    # 6. NPC Sidekicks & Companion Sheets (HTML sheets + player-safe Markdown handouts + external links)
+    sidekicks: list[dict[str, Any]] = []
+    seen_sk_keys: set[str] = set()
+
+    def _extract_html_title(path: pathlib.Path, raw_html: str) -> str:
+        m = re.search(r"<title>(.*?)</title>", raw_html, flags=re.IGNORECASE | re.DOTALL)
+        if m and m.group(1).strip():
+            return html.unescape(m.group(1).strip())
+        name = path.parent.name if path.name.lower() == "index.html" else path.stem
+        return name.replace("-", " ").replace("_", " ").title()
+
+    def _add_html_sidekick(src_path: pathlib.Path, dest_name: str) -> None:
+        key = dest_name.lower()
+        if key in seen_sk_keys:
+            return
+        seen_sk_keys.add(key)
+        raw_html = src_path.read_text(encoding="utf-8", errors="replace")
+        title = _extract_html_title(src_path, raw_html)
+        entry: dict[str, Any] = {
+            "id": dest_name,
+            "title": title,
+            "kind": "html",
+            "url": "",
+            "html": "",
+        }
+        if out_dir is not None and not inline_images:
+            rel = f"assets/{slug}/sidekicks/{dest_name}.html"
+            dest = out_dir / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_path, dest)
+            entry["url"] = rel
+        else:
+            entry["srcdoc"] = raw_html
+        sidekicks.append(entry)
+
+    # 6a. notes/companions/*.html (e.g., Phandalin/notes/companions/bimble.html)
+    comp_dir = cd / "notes" / "companions"
+    if comp_dir.exists():
+        for hf in sorted(comp_dir.glob("*.html")):
+            lname = hf.name.lower()
+            if "gm" in lname or "review" in lname:
+                continue
+            _add_html_sidekick(hf, hf.stem)
+
+    # 6b. notes/handouts/<subdir>/index.html (e.g., obelisk/notes/handouts/sidekicks/index.html, lhupo/index.html)
+    if handouts_dir.exists():
+        for sub in sorted(handouts_dir.iterdir()):
+            if sub.is_dir() and (sub / "index.html").exists():
+                lname = sub.name.lower()
+                if "gm" in lname or "review" in lname:
+                    continue
+                _add_html_sidekick(sub / "index.html", sub.name)
+
+    # 6c. Player-safe Markdown sidekick/companion handouts (e.g., glabbagool_shadow_monk_sidekick.md)
+    if handouts_dir.exists():
+        for mf in sorted(handouts_dir.glob("*.md")):
+            lname = mf.name.lower()
+            if "gm" in lname or "critique" in lname or "draft" in lname:
+                continue
+            if "sidekick" not in lname and "companion" not in lname:
+                continue
+            key = mf.stem.lower()
+            if key in seen_sk_keys:
+                continue
+            seen_sk_keys.add(key)
+            raw_md = mf.read_text(encoding="utf-8", errors="replace")
+            title = extract_title(mf, raw_md)
+            body_html = md_to_html(raw_md)
+            url = ""
+            if out_dir is not None and not inline_images:
+                rel = f"assets/{slug}/sidekicks/{mf.stem}.html"
+                dest = out_dir / rel
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                standalone = (
+                    f"<!DOCTYPE html><html lang='en'><head><meta charset='UTF-8'/>"
+                    f"<meta name='viewport' content='width=device-width,initial-scale=1.0'/>"
+                    f"<title>{html.escape(title)}</title>"
+                    f"<style>body{{background:#0f1117;color:#e6e8ef;font-family:system-ui,-apple-system,sans-serif;"
+                    f"max-width:48rem;margin:2rem auto;padding:0 1.25rem;line-height:1.65;}}"
+                    f"h1,h2,h3{{color:#fff;margin-top:1.3em;}}h2{{border-bottom:1px solid #2a2f3b;padding-bottom:.25rem;}}"
+                    f"table{{width:100%;border-collapse:collapse;margin:1rem 0;font-size:.9rem;}}"
+                    f"th,td{{border:1px solid #2a2f3b;padding:.45rem .65rem;text-align:left;}}"
+                    f"blockquote{{border-left:3px solid #6366f1;padding:.4rem .9rem;margin:1rem 0;color:#cbd5e1;}}"
+                    f"a{{color:#60a5fa;}}</style></head><body>{body_html}</body></html>"
+                )
+                dest.write_text(standalone, encoding="utf-8")
+                url = rel
+            sidekicks.append({
+                "id": mf.stem,
+                "title": title,
+                "kind": "markdown",
+                "url": url,
+                "html": body_html,
+            })
+
+    # 6d. Optional manual/external sidekick links from CAMPAIGN_META
+    for ext in meta.get("sidekicks", []):
+        if isinstance(ext, dict) and ext.get("title") and ext.get("url"):
+            sidekicks.append({
+                "id": re.sub(r"[^a-z0-9]+", "-", ext["title"].lower()).strip("-"),
+                "title": ext["title"],
+                "kind": "external",
+                "url": ext["url"],
+                "html": "",
+            })
+
     return {
         "slug": slug,
         "title": meta["title"],
@@ -256,6 +363,7 @@ def collect_campaign(
         "logs": logs,
         "comics": comics,
         "maps": maps,
+        "sidekicks": sidekicks,
     }
 
 
@@ -335,9 +443,10 @@ def render_html(campaigns_data: list[dict[str, Any]], use_antigravity_tailwind: 
   <script>
     const CAMPAIGNS = {data_json};
     let activeCampIdx = 0;
-    let activeSection = "overview"; // overview | summary | log | comic | map
+    let activeSection = "overview"; // overview | summary | log | comic | map | sidekicks
     let selectedSummaryIdx = 0;
     let selectedLogIdx = 0;
+    let selectedSidekickIdx = 0;
 
     function esc(s) {{
       return String(s || "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
@@ -358,10 +467,18 @@ def render_html(campaigns_data: list[dict[str, Any]], use_antigravity_tailwind: 
 
     function render() {{
       const c = CAMPAIGNS[activeCampIdx];
+      const sidekicks = c.sidekicks || [];
       document.getElementById("campSubtitle").textContent = c.subtitle || c.title;
 
-      // External links
+      // External & quick links (including NPC Sidekick links)
       const links = [];
+      sidekicks.forEach((sk, idx) => {{
+        if (sk.url) {{
+          links.push(`<a href="${{esc(sk.url)}}" target="_blank" rel="noopener" class="px-2.5 py-1 rounded-lg bg-[var(--secondary,#232836)] text-[var(--foreground,#e6e8ef)] border border-[var(--border,#2a2f3b)] hover:opacity-85">${{esc(sk.title)}} ↗</a>`);
+        }} else {{
+          links.push(`<button type="button" data-open-sidekick="${{idx}}" class="px-2.5 py-1 rounded-lg bg-[var(--secondary,#232836)] text-[var(--foreground,#e6e8ef)] border border-[var(--border,#2a2f3b)] hover:opacity-85 cursor-pointer">${{esc(sk.title)}}</button>`);
+        }}
+      }});
       if (c.calendarUrl) {{
         links.push(`<a href="${{esc(c.calendarUrl)}}" target="_blank" rel="noopener" class="px-2.5 py-1 rounded-lg bg-[var(--secondary,#232836)] text-[var(--foreground,#e6e8ef)] border border-[var(--border,#2a2f3b)] hover:opacity-85">Calendar ↗</a>`);
       }}
@@ -389,6 +506,7 @@ def render_html(campaigns_data: list[dict[str, Any]], use_antigravity_tailwind: 
         {{ id: "log", label: `Quest Log (${{c.logs.length}})` }},
         {{ id: "comic", label: `Comic Strip (${{c.comics.length}})` }},
         {{ id: "map", label: `Maps (${{c.maps.length}})` }},
+        {{ id: "sidekicks", label: `NPC Sidekicks (${{sidekicks.length}})` }},
       ];
       document.getElementById("sectionTabs").innerHTML = sections.map(s => {{
         const active = s.id === activeSection;
@@ -409,6 +527,8 @@ def render_html(campaigns_data: list[dict[str, Any]], use_antigravity_tailwind: 
         main.innerHTML = renderMediaGrid(c.comics, "Comic Strip", "No comic strips published for this campaign yet.");
       }} else if (activeSection === "map") {{
         main.innerHTML = renderMediaGrid(c.maps, "Player Map", "No player maps published for this campaign yet.");
+      }} else if (activeSection === "sidekicks") {{
+        main.innerHTML = renderSidekicks(c);
       }}
     }}
 
@@ -417,68 +537,127 @@ def render_html(campaigns_data: list[dict[str, Any]], use_antigravity_tailwind: 
       const latestLog = c.logs[0];
       const latestComic = c.comics[0];
       const latestMap = c.maps[0];
+      const sidekicks = c.sidekicks || [];
+
+      const sidekickStrip = sidekicks.length ? `
+        <section class="bg-[var(--card,#171a22)] border border-[var(--border,#2a2f3b)] rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground,#9ca3af)] mr-1">NPC Sidekicks</span>
+            ${{sidekicks.map((sk, idx) => sk.url
+              ? `<a href="${{esc(sk.url)}}" target="_blank" rel="noopener" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--secondary,#232836)] text-[var(--link,#60a5fa)] border border-[var(--border,#2a2f3b)] hover:opacity-85">${{esc(sk.title)}} ↗</a>`
+              : `<button type="button" data-open-sidekick="${{idx}}" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--secondary,#232836)] text-[var(--link,#60a5fa)] border border-[var(--border,#2a2f3b)] hover:opacity-85 cursor-pointer">${{esc(sk.title)}} →</button>`
+            ).join("")}}
+          </div>
+          <button type="button" data-sec="sidekicks" class="text-xs text-[var(--link,#60a5fa)] hover:underline cursor-pointer shrink-0">View all sidekicks →</button>
+        </section>
+      ` : "";
 
       return `
-        <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <!-- Latest Summary Card -->
-          <section class="bg-[var(--card,#171a22)] border border-[var(--border,#2a2f3b)] rounded-xl p-4 space-y-3 flex flex-col">
-            <div class="flex items-center justify-between gap-2">
-              <span class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground,#9ca3af)]">Latest Summary</span>
-              <button type="button" data-sec="summary" class="text-xs text-[var(--link,#60a5fa)] hover:underline cursor-pointer">Read full summary →</button>
-            </div>
-            ${{latestSum ? `
-              <h2 class="text-base font-semibold">${{esc(latestSum.title)}}</h2>
-              <div class="prose-body text-xs text-[var(--muted-foreground,#9ca3af)] max-h-56 overflow-hidden relative">
-                ${{latestSum.html}}
-                <div class="absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-[var(--card,#171a22)] to-transparent pointer-events-none"></div>
+        <div class="space-y-4">
+          ${{sidekickStrip}}
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <!-- Latest Summary Card -->
+            <section class="bg-[var(--card,#171a22)] border border-[var(--border,#2a2f3b)] rounded-xl p-4 space-y-3 flex flex-col">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground,#9ca3af)]">Latest Summary</span>
+                <button type="button" data-sec="summary" class="text-xs text-[var(--link,#60a5fa)] hover:underline cursor-pointer">Read full summary →</button>
               </div>
-            ` : `<p class="text-xs text-[var(--muted-foreground,#9ca3af)]">No summaries yet.</p>`}}
-          </section>
+              ${{latestSum ? `
+                <h2 class="text-base font-semibold">${{esc(latestSum.title)}}</h2>
+                <div class="prose-body text-xs text-[var(--muted-foreground,#9ca3af)] max-h-56 overflow-hidden relative">
+                  ${{latestSum.html}}
+                  <div class="absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-[var(--card,#171a22)] to-transparent pointer-events-none"></div>
+                </div>
+              ` : `<p class="text-xs text-[var(--muted-foreground,#9ca3af)]">No summaries yet.</p>`}}
+            </section>
 
-          <!-- Latest In-Character Log Card -->
-          <section class="bg-[var(--card,#171a22)] border border-[var(--border,#2a2f3b)] rounded-xl p-4 space-y-3 flex flex-col">
-            <div class="flex items-center justify-between gap-2">
-              <span class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground,#9ca3af)]">Latest Player Log</span>
-              <button type="button" data-sec="log" class="text-xs text-[var(--link,#60a5fa)] hover:underline cursor-pointer">Read full log →</button>
-            </div>
-            ${{latestLog ? `
-              <h2 class="text-base font-semibold">${{esc(latestLog.label)}}</h2>
-              <div class="prose-body text-xs text-[var(--muted-foreground,#9ca3af)] max-h-56 overflow-hidden relative">
-                ${{latestLog.html}}
-                <div class="absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-[var(--card,#171a22)] to-transparent pointer-events-none"></div>
+            <!-- Latest In-Character Log Card -->
+            <section class="bg-[var(--card,#171a22)] border border-[var(--border,#2a2f3b)] rounded-xl p-4 space-y-3 flex flex-col">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground,#9ca3af)]">Latest Player Log</span>
+                <button type="button" data-sec="log" class="text-xs text-[var(--link,#60a5fa)] hover:underline cursor-pointer">Read full log →</button>
               </div>
-            ` : `<p class="text-xs text-[var(--muted-foreground,#9ca3af)]">No player logs yet.</p>`}}
-          </section>
+              ${{latestLog ? `
+                <h2 class="text-base font-semibold">${{esc(latestLog.label)}}</h2>
+                <div class="prose-body text-xs text-[var(--muted-foreground,#9ca3af)] max-h-56 overflow-hidden relative">
+                  ${{latestLog.html}}
+                  <div class="absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-[var(--card,#171a22)] to-transparent pointer-events-none"></div>
+                </div>
+              ` : `<p class="text-xs text-[var(--muted-foreground,#9ca3af)]">No player logs yet.</p>`}}
+            </section>
 
-          <!-- Latest Comic Strip Card -->
-          <section class="bg-[var(--card,#171a22)] border border-[var(--border,#2a2f3b)] rounded-xl p-4 space-y-3">
-            <div class="flex items-center justify-between gap-2">
-              <span class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground,#9ca3af)]">Latest Comic Strip</span>
-              ${{c.comics.length ? `<button type="button" data-sec="comic" class="text-xs text-[var(--link,#60a5fa)] hover:underline cursor-pointer">All comics (${{c.comics.length}}) →</button>` : ""}}
-            </div>
-            ${{latestComic ? `
-              <figure class="space-y-2">
-                <img src="${{esc(latestComic.src)}}" alt="${{esc(latestComic.label)}}" data-lb-src="${{esc(latestComic.src)}}" data-lb-cap="${{esc(latestComic.label)}}"
-                  class="lb-trigger w-full max-h-72 object-cover rounded-lg border border-[var(--border,#2a2f3b)] cursor-zoom-in" />
-                <figcaption class="text-xs text-[var(--muted-foreground,#9ca3af)]">${{esc(latestComic.label)}} (click to zoom)</figcaption>
-              </figure>
-            ` : `<p class="text-xs text-[var(--muted-foreground,#9ca3af)] py-6 text-center">No comic strip for this campaign yet.</p>`}}
-          </section>
+            <!-- Latest Comic Strip Card -->
+            <section class="bg-[var(--card,#171a22)] border border-[var(--border,#2a2f3b)] rounded-xl p-4 space-y-3">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground,#9ca3af)]">Latest Comic Strip</span>
+                ${{c.comics.length ? `<button type="button" data-sec="comic" class="text-xs text-[var(--link,#60a5fa)] hover:underline cursor-pointer">All comics (${{c.comics.length}}) →</button>` : ""}}
+              </div>
+              ${{latestComic ? `
+                <figure class="space-y-2">
+                  <img src="${{esc(latestComic.src)}}" alt="${{esc(latestComic.label)}}" data-lb-src="${{esc(latestComic.src)}}" data-lb-cap="${{esc(latestComic.label)}}"
+                    class="lb-trigger w-full max-h-72 object-cover rounded-lg border border-[var(--border,#2a2f3b)] cursor-zoom-in" />
+                  <figcaption class="text-xs text-[var(--muted-foreground,#9ca3af)]">${{esc(latestComic.label)}} (click to zoom)</figcaption>
+                </figure>
+              ` : `<p class="text-xs text-[var(--muted-foreground,#9ca3af)] py-6 text-center">No comic strip for this campaign yet.</p>`}}
+            </section>
 
-          <!-- Latest Player Map Card -->
-          <section class="bg-[var(--card,#171a22)] border border-[var(--border,#2a2f3b)] rounded-xl p-4 space-y-3">
-            <div class="flex items-center justify-between gap-2">
-              <span class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground,#9ca3af)]">Latest Player Map</span>
-              ${{c.maps.length ? `<button type="button" data-sec="map" class="text-xs text-[var(--link,#60a5fa)] hover:underline cursor-pointer">All maps (${{c.maps.length}}) →</button>` : ""}}
-            </div>
-            ${{latestMap ? `
-              <figure class="space-y-2">
-                <img src="${{esc(latestMap.src)}}" alt="${{esc(latestMap.label)}}" data-lb-src="${{esc(latestMap.src)}}" data-lb-cap="${{esc(latestMap.label)}}"
-                  class="lb-trigger w-full max-h-72 object-cover rounded-lg border border-[var(--border,#2a2f3b)] cursor-zoom-in" />
-                <figcaption class="text-xs text-[var(--muted-foreground,#9ca3af)]">${{esc(latestMap.label)}} (click to zoom)</figcaption>
-              </figure>
-            ` : `<p class="text-xs text-[var(--muted-foreground,#9ca3af)] py-6 text-center">No player map for this campaign yet.</p>`}}
-          </section>
+            <!-- Latest Player Map Card -->
+            <section class="bg-[var(--card,#171a22)] border border-[var(--border,#2a2f3b)] rounded-xl p-4 space-y-3">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground,#9ca3af)]">Latest Player Map</span>
+                ${{c.maps.length ? `<button type="button" data-sec="map" class="text-xs text-[var(--link,#60a5fa)] hover:underline cursor-pointer">All maps (${{c.maps.length}}) →</button>` : ""}}
+              </div>
+              ${{latestMap ? `
+                <figure class="space-y-2">
+                  <img src="${{esc(latestMap.src)}}" alt="${{esc(latestMap.label)}}" data-lb-src="${{esc(latestMap.src)}}" data-lb-cap="${{esc(latestMap.label)}}"
+                    class="lb-trigger w-full max-h-72 object-cover rounded-lg border border-[var(--border,#2a2f3b)] cursor-zoom-in" />
+                  <figcaption class="text-xs text-[var(--muted-foreground,#9ca3af)]">${{esc(latestMap.label)}} (click to zoom)</figcaption>
+                </figure>
+              ` : `<p class="text-xs text-[var(--muted-foreground,#9ca3af)] py-6 text-center">No player map for this campaign yet.</p>`}}
+            </section>
+          </div>
+        </div>
+      `;
+    }}
+
+    function renderSidekicks(c) {{
+      const sidekicks = c.sidekicks || [];
+      if (!sidekicks.length) {{
+        return `<div class="bg-[var(--card,#171a22)] border border-[var(--border,#2a2f3b)] rounded-xl p-8 text-center text-xs text-[var(--muted-foreground,#9ca3af)]">No NPC sidekick sheets published for this campaign yet.</div>`;
+      }}
+      const cur = sidekicks[selectedSidekickIdx] || sidekicks[0];
+      const pills = sidekicks.map((sk, i) => {{
+        const active = i === selectedSidekickIdx;
+        const cls = active
+          ? "px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--primary,#6366f1)] text-[var(--primary-foreground,#ffffff)] cursor-pointer"
+          : "px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--background,#0f1117)] text-[var(--muted-foreground,#9ca3af)] border border-[var(--border,#2a2f3b)] hover:text-[var(--foreground,#e6e8ef)] cursor-pointer";
+        return `<button type="button" class="${{cls}}" data-sidekick="${{i}}">${{esc(sk.title)}}</button>`;
+      }}).join("");
+
+      const openLink = cur.url
+        ? `<a href="${{esc(cur.url)}}" target="_blank" rel="noopener" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--secondary,#232836)] text-[var(--link,#60a5fa)] border border-[var(--border,#2a2f3b)] hover:opacity-85">Open Standalone Sheet ↗</a>`
+        : "";
+
+      let body = "";
+      if (cur.kind === "html") {{
+        if (cur.url) {{
+          body = `<iframe src="${{esc(cur.url)}}" title="${{esc(cur.title)}}" class="w-full h-[75vh] rounded-lg border border-[var(--border,#2a2f3b)] bg-white"></iframe>`;
+        }} else if (cur.srcdoc) {{
+          body = `<iframe srcdoc="${{esc(cur.srcdoc)}}" title="${{esc(cur.title)}}" class="w-full h-[75vh] rounded-lg border border-[var(--border,#2a2f3b)] bg-white"></iframe>`;
+        }}
+      }} else if (cur.kind === "markdown") {{
+        body = `<div class="prose-body text-sm">${{cur.html}}</div>`;
+      }} else {{
+        body = `<p class="text-xs text-[var(--muted-foreground,#9ca3af)]">External sidekick link: <a href="${{esc(cur.url)}}" target="_blank" rel="noopener" class="text-[var(--link,#60a5fa)] underline">${{esc(cur.url)}}</a></p>`;
+      }}
+
+      return `
+        <div class="bg-[var(--card,#171a22)] border border-[var(--border,#2a2f3b)] rounded-xl p-4 sm:p-6 space-y-4">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[var(--card-border,#2a2f3b)]">
+            <div class="flex flex-wrap items-center gap-2">${{pills}}</div>
+            ${{openLink}}
+          </div>
+          ${{body}}
         </div>
       `;
     }}
@@ -543,12 +722,26 @@ def render_html(campaigns_data: list[dict[str, Any]], use_antigravity_tailwind: 
         activeCampIdx = Number(campBtn.dataset.camp);
         selectedSummaryIdx = 0;
         selectedLogIdx = 0;
+        selectedSidekickIdx = 0;
         render();
         return;
       }}
       const secBtn = e.target.closest("[data-sec]");
       if (secBtn) {{
         activeSection = secBtn.dataset.sec;
+        render();
+        return;
+      }}
+      const skBtn = e.target.closest("[data-sidekick]");
+      if (skBtn) {{
+        selectedSidekickIdx = Number(skBtn.dataset.sidekick);
+        render();
+        return;
+      }}
+      const openSk = e.target.closest("[data-open-sidekick]");
+      if (openSk) {{
+        selectedSidekickIdx = Number(openSk.dataset.openSidekick);
+        activeSection = "sidekicks";
         render();
         return;
       }}
