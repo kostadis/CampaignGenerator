@@ -51,6 +51,7 @@ _BLANK = {"", "—", "-"}
 
 
 _SHA64_RE = re.compile(r"^[0-9a-f]{64}$")
+_CHUNK_RANGE_RE = re.compile(r"^(\d+)-(\d+)$")
 _UNCHANGED_SCOPE = "unchanged_through_added_sources"
 _ADDED_MENTION_REASON = "checked notes name this NPC in the added chapters"
 
@@ -220,6 +221,30 @@ def _touched_chapters(
 def _touched(name: str, after: int, until: int, results: Sequence[notes.CheckedChunk], forms: dict[str, str]) -> bool:
     """Any checked note citing new chapters that names this NPC, including prose mentions."""
     return bool(_touched_chapters(name, after, until, results, forms))
+
+
+def _covers_prior_window(
+    since: int,
+    previous_since: int,
+    results: Sequence[notes.CheckedChunk],
+    chapter_sources: dict[int, tuple[str, str]] | None,
+) -> bool:
+    """True iff ``results`` non-vacuously covers every summary chapter in ``[since, previous_since)``."""
+    if previous_since <= since:
+        return False
+    covered: set[int] = set()
+    for chunk in results:
+        m = _CHUNK_RANGE_RE.fullmatch(chunk.chunk.strip())
+        if m is None:
+            continue
+        lo, hi = int(m[1]), int(m[2])
+        if lo <= hi:
+            covered.update(range(lo, hi + 1))
+    if chapter_sources is not None:
+        expected = {ch for ch in chapter_sources if since <= ch < previous_since}
+        return bool(expected) and expected <= covered
+    expected = set(range(since, previous_since))
+    return bool(expected) and expected <= covered
 
 
 def _load_npc_attestations(
@@ -441,33 +466,51 @@ def _scan_published_dossiers(
             why = f"failed verification (published with verify: {v.verify}; published for {v.range}, build {rng})"
         elif v.range != rng:
             why = f"published for {v.range}, not {rng}"
-            if previous_since == since and previous_until < until and results is not None:
-                touched = _touched_chapters(v.name, previous_until, until, results, forms)
-                if not touched:
-                    why = None
-                else:
-                    chk = _check_attestation_coverage(
-                        Path(campaign),
-                        v,
-                        body_sha,
-                        header_sha,
-                        touched,
-                        forms,
-                        chapter_sources=chapter_sources,
-                        publish_log=publish_log,
-                        reader=reader,
-                        attestation_paths=attestation_paths,
-                    )
-                    if chk.status == "covered":
-                        why = None
-                        attestations_by_key[key] = chk.attestation_ids
+            if previous_since >= since and previous_until <= until and results is not None:
+                prior_ok = True
+                if previous_since > since:
+                    if (
+                        not _covers_prior_window(since, previous_since, results, chapter_sources)
+                        or any(0 <= ch < previous_since for _, ch, _ in notes.cites(v.source))
+                    ):
+                        prior_ok = False
                     else:
-                        why += _format_attestation_refusal(chk)
-                        logged = publish_log.get(v.slug) if reader is None else None
-                        logged_sha = logged.get("published_sha256") if isinstance(logged, dict) else None
-                        log_ok = not (isinstance(logged_sha, str) and logged_sha and logged_sha != body_sha)
-                        if body_sha and header_sha and body_sha == header_sha and log_ok:
-                            refused_shas[key] = body_sha
+                        prior_touched = _touched_chapters(v.name, since - 1, previous_since - 1, results, forms)
+                        if prior_touched:
+                            chs = ", ".join(f"ch {c:03d}" for c in sorted(prior_touched))
+                            why += f"; checked notes name this NPC in earlier chapters ({chs})"
+                            prior_ok = False
+                if prior_ok:
+                    touched = (
+                        _touched_chapters(v.name, previous_until, until, results, forms)
+                        if previous_until < until
+                        else set()
+                    )
+                    if not touched:
+                        why = None
+                    else:
+                        chk = _check_attestation_coverage(
+                            Path(campaign),
+                            v,
+                            body_sha,
+                            header_sha,
+                            touched,
+                            forms,
+                            chapter_sources=chapter_sources,
+                            publish_log=publish_log,
+                            reader=reader,
+                            attestation_paths=attestation_paths,
+                        )
+                        if chk.status == "covered":
+                            why = None
+                            attestations_by_key[key] = chk.attestation_ids
+                        else:
+                            why += _format_attestation_refusal(chk)
+                            logged = publish_log.get(v.slug) if reader is None else None
+                            logged_sha = logged.get("published_sha256") if isinstance(logged, dict) else None
+                            log_ok = not (isinstance(logged_sha, str) and logged_sha and logged_sha != body_sha)
+                            if body_sha and header_sha and body_sha == header_sha and log_ok:
+                                refused_shas[key] = body_sha
         if why:
             unusable[key] = why
         else:
@@ -486,8 +529,11 @@ def published_dossiers(
 
     Same-range publications pass as before. An earlier end with the same start is safe when
     checked notes were supplied and every added chapter naming this NPC is either untouched or
-    covered by valid unchanged attestation(s). Different starts stay refused: their evidence
-    coverage differs. Future end chapters always refuse.
+    covered by valid unchanged attestation(s). A later start (such as a delta-debut NPC published
+    for ``ch019-019`` during a ``ch001-019`` build) is safe only when checked notes cover the
+    prior window ``[since, previous_since)``, no prior-window note names the NPC, the dossier
+    cites no chapter before ``previous_since``, and any trailing chapters pass the same
+    untouched-or-attested check. Earlier starts and future end chapters always refuse.
     """
     usable, unusable, _, _ = _scan_published_dossiers(
         campaign, rng, results=results, forms=forms, paths=paths, reader=reader,

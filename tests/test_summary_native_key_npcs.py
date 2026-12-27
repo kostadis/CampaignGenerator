@@ -559,3 +559,64 @@ class TestAttestedCarryoverCli:
         rc, _, err = cs.run_cli(synth_args(extracted))
         assert rc == 2 and not fm.prose_calls
         assert "unchanged attestation is stale (added chapter summary changed: ch 005)" in err
+
+    def test_world_state_and_planning_accept_delta_debut_dossier_under_remote_latch(self, tmp_path, monkeypatch):
+        import shutil
+
+        root = tmp_path / "camp-debut"
+        shutil.copytree(cs.STATE_FIXTURE, root)
+        reg = root / "docs" / "entity_registry.yaml"
+        reg.write_text(reg.read_text(encoding="utf-8") + "  - name: Mormesk\n    type: npc\n", encoding="utf-8")
+        ch5 = root / "docs" / "summaries" / "005-the-aftermath.md"
+        ch5.write_text(
+            ch5.read_text(encoding="utf-8")
+            + "\n## NPCs\n\n### Mormesk\n\nA wraith who bargains at the gate.\n",
+            encoding="utf-8",
+        )
+        rc, out, err = cs.run_cli(["build", *cs.common(root)])
+        assert rc == 0, f"{out}\n{err}"
+
+        canned = dict(cs.CANNED)
+        canned[5] = canned[5] + (
+            '- [NPC] **Mormesk** — A wraith who bargains at the gate. [ch 005 / npcs]\n'
+            '  @support {"assertion":"Mormesk is a wraith who bargains at the gate.","chapter":5,'
+            '"target":"npcs","excerpt":"A wraith who bargains at the gate."}\n'
+        )
+        monkeypatch.setattr(cs, "CANNED", canned)
+        fm = cs.fake_models(monkeypatch)
+        rc, out, err = cs.run_cli(cs.extract_args(root))
+        assert rc == 0, f"{out}\n{err}"
+        fm.extract_calls.clear()
+
+        self._publish_real(
+            root, "kalan", "Kalan",
+            "A drow who holds the gate. [ch 004 / entry]", "Holds the gate. [ch 004 / 004.01]",
+            rng=RNG,
+        )
+        self._publish_real(
+            root, "sarith-kzekarit", "Sarith Kzekarit",
+            "A guard. [ch 002 / entry]", "Died at the stair. [ch 004 / 004.01]",
+            rng=RNG,
+        )
+        # Mormesk debuted in ch 5 via delta publication -> range: ch005-005
+        self._publish_real(
+            root, "mormesk", "Mormesk",
+            "A wraith who bargains at the gate. [ch 005 / entry]", "Bargains at the gate. [ch 005 / entry]",
+            rng="ch005-005",
+        )
+        (root / "config" / "summary-native-publication.json").write_text(
+            json.dumps({"mode": "remote", "remote": "origin"}) + "\n", encoding="utf-8",
+        )
+
+        rc, out, err = cs.run_cli(synth_args(root))
+        assert rc == 0, f"{out}\n{err}"
+        ws_sec = key_section(root)
+        assert "→ docs/npcs/mormesk.md" in ws_sec
+        assert schema.KEY_NPC_FALLBACK_MARK not in ws_sec
+        ws_report = (cs.range_dir(root) / schema.STATE_DIR / "drafts" / "key_npcs_report.md").read_text(encoding="utf-8")
+        assert "- Mormesk: carried over from ch005-005\n" in ws_report
+
+        rc, out, err = cs.run_cli(["synth", "planning", *cs.common(root)])
+        assert rc == 0, f"{out}\n{err}"
+        pl_report = (cs.range_dir(root) / schema.STATE_DIR / "drafts" / "planning_npcs_report.md").read_text(encoding="utf-8")
+        assert "- Mormesk: carried over from ch005-005\n" in pl_report

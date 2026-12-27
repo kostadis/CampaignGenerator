@@ -472,3 +472,226 @@ class TestUs3CarryoverReportProvenance:
         pl_report = key_npcs.planning_report_md(pplan, passembled, 50, 40, 100)
         assert "- Ront: carried over from ch002-079\n" in pl_report
         assert "- Davra Jassur: carried over from ch002-079 (unchanged attestation: att-davra-1, att-davra-2)\n" in pl_report
+
+
+# ── Delta-debut (later-start) dossier carryover ─────────────────────────────
+
+
+class TestDeltaDebutLaterStartCarryover:
+    @staticmethod
+    def _chunk(lo: int, hi: int, text: str, subject: str | None = None) -> notes.CheckedChunk:
+        return notes.CheckedChunk(
+            f"{lo:03d}-{hi:03d}",
+            [notes.Note("world", text, lo, f"{lo:03d}-{hi:03d}", subject=subject)],
+        )
+
+    @staticmethod
+    def _sources(chapters: list[int]) -> dict[int, tuple[str, str]]:
+        return {ch: (f"docs/summaries/{ch:03d}-chapter.md", _sha(f"ch{ch}")) for ch in chapters}
+
+    def _forms(self) -> dict[str, str]:
+        forms, _, _ = state_sections.build_identity([("Mormesk the Wraith", ["Mormesk"])], [])
+        return forms
+
+    def _plan_mormesk(
+        self, root: Path, results, *, rng: str = "ch001-019", chapter_sources=None, last_chapter: int = 19,
+    ):
+        return key_npcs.plan_key_npcs(
+            [(_corpus_dossier("Mormesk the Wraith", last_chapter), "recent")],
+            root,
+            npc_root=root / schema.DEFAULT_NPC_ROOT,
+            rng=rng,
+            results=results,
+            forms=self._forms(),
+            chapter_sources=chapter_sources,
+        )
+
+    def test_delta_debut_dossier_accepted_for_full_range_when_prior_chapters_covered_and_untouched(self, tmp_path):
+        _write_published(
+            tmp_path,
+            "mormesk-the-wraith",
+            "Mormesk the Wraith",
+            rng="ch019-019",
+            identity="A wraith claiming Wave Echo Cave. [ch 019 / 019.04]",
+            state="Remains in the mine under a truce. [ch 019 / entry; ch 019 / 019.06]",
+        )
+        results = [
+            self._chunk(1, 10, "- The party travels to Phandalin. [ch 001 / 001.01]"),
+            self._chunk(11, 18, "- The party clears Cragmaw Castle. [ch 015 / 015.01]"),
+            self._chunk(19, 19, "- [NPC] **Mormesk the Wraith** — Bargains with the party. [ch 019 / 019.04]", "Mormesk the Wraith"),
+        ]
+        plan = self._plan_mormesk(tmp_path, results, rng="ch001-019", chapter_sources=self._sources(list(range(1, 20))))
+        assert plan[0].view is not None
+        assert plan[0].missing is None
+        assert plan[0].carried_from == "ch019-019"
+        assert plan[0].carried_attestations == ()
+
+    def test_delta_debut_dossier_with_chapter_numbering_gap_in_prior_window_passes(self, tmp_path):
+        _write_published(
+            tmp_path,
+            "mormesk-the-wraith",
+            "Mormesk the Wraith",
+            rng="ch005-005",
+            identity="A wraith. [ch 005 / 005.01]",
+            state="Remains in the mine. [ch 005 / 005.01]",
+        )
+        # Campaign has chapters 1, 2, 4, 5 (no ch 3).
+        results = [
+            self._chunk(1, 2, "- Early travel. [ch 001 / 001.01]"),
+            self._chunk(4, 4, "- Dungeon approach. [ch 004 / 004.01]"),
+            self._chunk(5, 5, "- Mormesk appears. [ch 005 / 005.01]", "Mormesk the Wraith"),
+        ]
+        plan = self._plan_mormesk(
+            tmp_path, results, rng="ch001-005", chapter_sources=self._sources([1, 2, 4, 5]), last_chapter=5,
+        )
+        assert plan[0].view is not None
+        assert plan[0].carried_from == "ch005-005"
+
+    def test_delta_debut_dossier_carries_forward_through_untouched_and_attested_later_chapters(self, tmp_path):
+        _, body_sha = _write_published(
+            tmp_path,
+            "mormesk-the-wraith",
+            "Mormesk the Wraith",
+            rng="ch019-019",
+            identity="A wraith. [ch 019 / 019.04]",
+            state="Remains in the mine. [ch 019 / 019.06]",
+        )
+        sources = self._sources(list(range(1, 21)))
+
+        # Untouched in ch 20 -> carries over cleanly
+        untouched_results = [
+            self._chunk(1, 18, "- Earlier adventures. [ch 001 / 001.01]"),
+            self._chunk(19, 19, "- Mormesk makes a truce. [ch 019 / 019.06]", "Mormesk the Wraith"),
+            self._chunk(20, 20, "- The party fights the Spider. [ch 020 / 020.01]"),
+        ]
+        plan = self._plan_mormesk(tmp_path, untouched_results, rng="ch001-020", chapter_sources=sources)
+        assert plan[0].view is not None
+        assert plan[0].carried_from == "ch019-019"
+        assert plan[0].carried_attestations == ()
+
+        # Mentioned in ch 20 without attestation -> refuses with attest guidance
+        mentioned_results = [
+            self._chunk(1, 18, "- Earlier adventures. [ch 001 / 001.01]"),
+            self._chunk(19, 19, "- Mormesk makes a truce. [ch 019 / 019.06]", "Mormesk the Wraith"),
+            self._chunk(20, 20, "- The party recalls Mormesk's warning. [ch 020 / 020.01]"),
+        ]
+        plan = self._plan_mormesk(tmp_path, mentioned_results, rng="ch001-020", chapter_sources=sources)
+        assert plan[0].view is None
+        assert "(no covering unchanged attestation)" in (plan[0].missing or "")
+        assert plan[0].published_sha == body_sha
+
+        # Valid unchanged attestation for ch 20 -> carries over with attestation ID
+        _write_attestation(
+            tmp_path,
+            "att-mormesk-ch20",
+            slug="mormesk-the-wraith",
+            subject="Mormesk the Wraith",
+            publication_sha256=body_sha,
+            added_sources=[{"path": "docs/summaries/020-chapter.md", "sha256": sources[20][1]}],
+            horizon=19,
+        )
+        plan = self._plan_mormesk(tmp_path, mentioned_results, rng="ch001-020", chapter_sources=sources)
+        assert plan[0].view is not None
+        assert plan[0].carried_from == "ch019-019"
+        assert plan[0].carried_attestations == ("att-mormesk-ch20",)
+
+    def test_later_start_dossier_refused_when_prior_chapter_mentions_npc_even_with_trailing_attestation(self, tmp_path):
+        _, body_sha = _write_published(
+            tmp_path,
+            "mormesk-the-wraith",
+            "Mormesk the Wraith",
+            rng="ch005-007",
+            identity="A wraith. [ch 005 / 005.01]",
+            state="Active in the mine. [ch 007 / 007.01]",
+        )
+        sources = self._sources(list(range(2, 9)))
+        _write_attestation(
+            tmp_path,
+            "att-mormesk-ch08",
+            slug="mormesk-the-wraith",
+            subject="Mormesk the Wraith",
+            publication_sha256=body_sha,
+            added_sources=[{"path": "docs/summaries/008-chapter.md", "sha256": sources[8][1]}],
+            horizon=7,
+        )
+        results = [
+            self._chunk(2, 4, "- A miner whispers about Mormesk in the dark. [ch 003 / 003.02]"),
+            self._chunk(5, 7, "- Mormesk bargains with the party. [ch 005 / 005.01]"),
+            self._chunk(8, 8, "- Mormesk mentioned again. [ch 008 / 008.01]"),
+        ]
+        plan = self._plan_mormesk(tmp_path, results, rng="ch002-008", chapter_sources=sources, last_chapter=8)
+        assert plan[0].view is None
+        assert "published for ch005-007, not ch002-008" in (plan[0].missing or "")
+        assert "ch 003" in (plan[0].missing or "")
+
+    def test_later_start_dossier_fails_closed_when_prior_chapters_missing_from_results_or_sources(self, tmp_path):
+        _write_published(
+            tmp_path,
+            "mormesk-the-wraith",
+            "Mormesk the Wraith",
+            rng="ch019-019",
+            identity="A wraith. [ch 019 / 019.04]",
+            state="Remains in the mine. [ch 019 / 019.06]",
+        )
+        full_sources = self._sources(list(range(1, 20)))
+
+        # Missing ch 1..9 from results -> refused
+        partial_results = [
+            self._chunk(10, 18, "- Later travel. [ch 010 / 010.01]"),
+            self._chunk(19, 19, "- Mormesk appears. [ch 019 / 019.04]"),
+        ]
+        plan = self._plan_mormesk(tmp_path, partial_results, rng="ch001-019", chapter_sources=full_sources)
+        assert plan[0].view is None
+        assert plan[0].missing == "published for ch019-019, not ch001-019"
+
+        # Sparse chapter_sources omitting prior chapters -> refused
+        full_results = [
+            self._chunk(1, 18, "- Early travel. [ch 001 / 001.01]"),
+            self._chunk(19, 19, "- Mormesk appears. [ch 019 / 019.04]"),
+        ]
+        plan = self._plan_mormesk(tmp_path, full_results, rng="ch001-019", chapter_sources=self._sources([19]))
+        assert plan[0].view is None
+        assert plan[0].missing == "published for ch019-019, not ch001-019"
+
+        # chapter_sources=None with partial results -> refused; with full 1..18 results -> accepted
+        plan = self._plan_mormesk(tmp_path, partial_results, rng="ch001-019", chapter_sources=None)
+        assert plan[0].view is None
+        plan = self._plan_mormesk(tmp_path, full_results, rng="ch001-019", chapter_sources=None)
+        assert plan[0].view is not None
+        assert plan[0].carried_from == "ch019-019"
+
+    def test_earlier_start_and_inconsistent_pre_range_citation_refused(self, tmp_path):
+        # Subcase A: earlier start (ch001-019 for ch005-019 build) -> refused
+        sub_a = tmp_path / "earlier-start"
+        _write_published(
+            sub_a,
+            "mormesk-the-wraith",
+            "Mormesk the Wraith",
+            rng="ch001-019",
+            identity="A wraith. [ch 005 / 005.01]",
+            state="Remains in the mine. [ch 019 / 019.06]",
+        )
+        results_a = [self._chunk(5, 19, "- Mormesk appears. [ch 019 / 019.04]")]
+        plan_a = self._plan_mormesk(sub_a, results_a, rng="ch005-019", chapter_sources=self._sources(list(range(5, 20))))
+        assert plan_a[0].view is None
+        assert plan_a[0].missing == "published for ch001-019, not ch005-019"
+
+        # Subcase B: dossier claims ch005-005 but cites [ch 002 / npcs] -> refused
+        sub_b = tmp_path / "inconsistent-cite"
+        _write_published(
+            sub_b,
+            "mormesk-the-wraith",
+            "Mormesk the Wraith",
+            rng="ch005-005",
+            identity="A wraith first seen early. [ch 002 / npcs]",
+            state="Remains in the mine. [ch 005 / 005.01]",
+        )
+        results_b = [
+            self._chunk(1, 4, "- Unrelated travel. [ch 001 / 001.01]"),
+            self._chunk(5, 5, "- Mormesk appears. [ch 005 / 005.01]"),
+        ]
+        plan_b = self._plan_mormesk(
+            sub_b, results_b, rng="ch001-005", chapter_sources=self._sources([1, 2, 3, 4, 5]), last_chapter=5,
+        )
+        assert plan_b[0].view is None
+        assert plan_b[0].missing == "published for ch005-005, not ch001-005"
