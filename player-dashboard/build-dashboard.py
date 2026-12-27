@@ -266,15 +266,19 @@ def collect_campaign(
             "filename": mf.name,
         })
 
-    # 5. Player Calendar HTML (copy into dist/ if building static site)
+    # 5. Player Calendar HTML (copy into dist/ for static site, or inline srcdoc for preview)
     cal_html = handouts_dir / "player_calendar.html"
     cal_url = ""
-    if cal_html.exists() and out_dir is not None and not inline_images:
-        rel_cal = f"assets/{slug}/player_calendar.html"
-        dest_cal = out_dir / rel_cal
-        dest_cal.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(cal_html, dest_cal)
-        cal_url = rel_cal
+    cal_srcdoc = ""
+    if cal_html.exists():
+        if out_dir is not None and not inline_images:
+            rel_cal = f"assets/{slug}/player_calendar.html"
+            dest_cal = out_dir / rel_cal
+            dest_cal.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(cal_html, dest_cal)
+            cal_url = rel_cal
+        else:
+            cal_srcdoc = cal_html.read_text(encoding="utf-8", errors="replace")
 
     # 6. NPC Sidekicks & Companion Sheets (HTML sheets + player-safe Markdown handouts + external links)
     sidekicks: list[dict[str, Any]] = []
@@ -481,6 +485,7 @@ def collect_campaign(
         "kanka": meta.get("kanka", ""),
         "worldanvil": meta.get("worldanvil", ""),
         "calendarUrl": cal_url,
+        "calendarSrcdoc": cal_srcdoc,
         "totalChapters": len(sum_files),
         "summaries": summaries,
         "logs": logs,
@@ -625,6 +630,7 @@ def render_html(campaigns_data: list[dict[str, Any]], use_antigravity_tailwind: 
 
       // Section tabs
       const tr = c.treasure || {{ hasData: false, entries: [] }};
+      const hasCal = Boolean(c.calendarUrl || c.calendarSrcdoc);
       const sections = [
         {{ id: "overview", label: "Weekly Overview" }},
         {{ id: "summary", label: `Summary (${{c.summaries.length}})` }},
@@ -633,6 +639,7 @@ def render_html(campaigns_data: list[dict[str, Any]], use_antigravity_tailwind: 
         {{ id: "map", label: `Maps (${{c.maps.length}})` }},
         {{ id: "sidekicks", label: `NPC Sidekicks (${{sidekicks.length}})` }},
         {{ id: "treasure", label: tr.hasData ? `Treasure (${{tr.totalGp ? tr.totalGp.toLocaleString() + " gp" : tr.entries.length}})` : "Treasure" }},
+        ...(hasCal ? [{{ id: "calendar", label: "Calendar" }}] : []),
       ];
       document.getElementById("sectionTabs").innerHTML = sections.map(s => {{
         const active = s.id === activeSection;
@@ -657,7 +664,30 @@ def render_html(campaigns_data: list[dict[str, Any]], use_antigravity_tailwind: 
         main.innerHTML = renderSidekicks(c);
       }} else if (activeSection === "treasure") {{
         main.innerHTML = renderTreasure(c);
+      }} else if (activeSection === "calendar") {{
+        main.innerHTML = renderCalendar(c);
       }}
+    }}
+
+    function renderCalendar(c) {{
+      if (!c.calendarUrl && !c.calendarSrcdoc) {{
+        return `<div class="bg-[var(--card,#171a22)] border border-[var(--border,#2a2f3b)] rounded-xl p-8 text-center text-xs text-[var(--muted-foreground,#9ca3af)]">No calendar published for this campaign yet.</div>`;
+      }}
+      const openLink = c.calendarUrl
+        ? `<a href="${{esc(c.calendarUrl)}}" target="_blank" rel="noopener" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--secondary,#232836)] text-[var(--link,#60a5fa)] border border-[var(--border,#2a2f3b)] hover:opacity-85">Open Fullscreen ↗</a>`
+        : "";
+      const frame = c.calendarUrl
+        ? `<iframe src="${{esc(c.calendarUrl)}}" title="${{esc(c.title)}} Calendar" class="w-full h-[78vh] rounded-lg border border-[var(--border,#2a2f3b)] bg-[#0f1117]"></iframe>`
+        : `<iframe srcdoc="${{esc(c.calendarSrcdoc)}}" title="${{esc(c.title)}} Calendar" class="w-full h-[78vh] rounded-lg border border-[var(--border,#2a2f3b)] bg-[#0f1117]"></iframe>`;
+      return `
+        <div class="bg-[var(--card,#171a22)] border border-[var(--border,#2a2f3b)] rounded-xl p-4 sm:p-5 space-y-3">
+          <div class="flex items-center justify-between gap-2 pb-2 border-b border-[var(--card-border,#2a2f3b)]">
+            <h2 class="text-sm font-semibold">${{esc(c.title)}} — Campaign Calendar</h2>
+            ${{openLink}}
+          </div>
+          ${{frame}}
+        </div>
+      `;
     }}
 
     function fmtGp(val) {{
