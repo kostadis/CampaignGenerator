@@ -35,18 +35,20 @@ import shutil
 from typing import Any
 
 import markdown
+import yaml
 from PIL import Image
 
 DEFAULT_CAMPAIGNS_REPO = pathlib.Path("/home/antigravity/kostadis/campaigns")
 DEFAULT_PUBLIC_REPO = pathlib.Path("/home/antigravity/campaigns-public")
 
-CAMPAIGN_META: dict[str, dict[str, str]] = {
+CAMPAIGN_META: dict[str, dict[str, Any]] = {
     "toee": {
         "title": "Temple of Elemental Evil",
         "subtitle": "Hommlet, Nulb, and the Elemental Temples (579 CY)",
         "accent": "#c96a42",
         "kanka": "https://app.kanka.io/w/443487",
         "worldanvil": "",
+        "exclude_maps": ["falrinths_sanctum_player"],
     },
     "Phandalin": {
         "title": "Phandalin",
@@ -203,17 +205,40 @@ def collect_campaign(
             "filename": cf.name,
         })
 
-    # 4. Player-safe Maps ONLY (never *_gm.*)
+    # 4. Player-safe Maps ONLY (never *_gm.*, respects exclude_maps & optional notes/handouts/dashboard.yaml)
+    excluded_maps: set[str] = {str(x).lower() for x in meta.get("exclude_maps", [])}
+    included_maps: set[str] | None = None
+    dash_cfg_path = handouts_dir / "dashboard.yaml"
+    if dash_cfg_path.exists():
+        try:
+            cfg = yaml.safe_load(dash_cfg_path.read_text(encoding="utf-8", errors="replace")) or {}
+            if isinstance(cfg, dict):
+                excluded_maps.update(str(x).lower() for x in cfg.get("exclude_maps", []) or [])
+                if "include_maps" in cfg and cfg["include_maps"] is not None:
+                    included_maps = {str(x).lower() for x in cfg["include_maps"]}
+        except Exception:
+            pass
+
+    def _map_allowed(p: pathlib.Path) -> bool:
+        stem = p.stem.lower()
+        name = p.name.lower()
+        if stem in excluded_maps or name in excluded_maps:
+            return False
+        if included_maps is not None and stem not in included_maps and name not in included_maps:
+            return False
+        return True
+
     map_candidates: list[pathlib.Path] = []
     loc_dir = cd / "notes" / "location_maps"
     if loc_dir.exists():
         for p in sorted(loc_dir.glob("*player*.png")):
             if "gm" in p.stem.lower() or "preview" in p.stem.lower():
                 continue
-            map_candidates.append(p)
+            if _map_allowed(p):
+                map_candidates.append(p)
     if handouts_dir.exists():
         for p in sorted(handouts_dir.glob("*map*.png")):
-            if "gm" not in p.stem.lower():
+            if "gm" not in p.stem.lower() and _map_allowed(p):
                 map_candidates.append(p)
     map_candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
     maps = []
