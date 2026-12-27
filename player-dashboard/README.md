@@ -22,15 +22,19 @@ For each campaign (`toee`, `Phandalin`, `out-of-the-abyss`, `obelisk`, `Hillsfar
   --out ./dist
 ```
 
-### 2. Deploy to HostGator via SFTP
+### 2. Deploy to HostGator via FTPS (default, port 21) or SFTP (port 2222)
 ```bash
-export HOSTGATOR_HOST="yourdomain.com"          # or HostGator server hostname/IP
-export HOSTGATOR_USER="your_cpanel_user"
-export HOSTGATOR_PASSWORD="your_sftp_password"  # or set HOSTGATOR_KEY_PATH
-export HOSTGATOR_REMOTE_DIR="/home/your_cpanel_user/public_html/players"
-export HOSTGATOR_PORT="2222"                    # default for HostGator shared hosting
+export HOSTGATOR_HOST="adventures.kostadis.com"
+export HOSTGATOR_USER="your_ftp_user"
+export HOSTGATOR_PASSWORD="your_ftp_password"
 
+# Optional: preview what will upload first
+./player-dashboard/deploy-hostgator.py --dist ./dist --dry-run
+
+# Upload over FTPS (default, port 21, remote dir "/")
 ./player-dashboard/deploy-hostgator.py --dist ./dist
-```
 
-Use `--dry-run` on `deploy-hostgator.py` to preview the file list before uploading.
+# Or upload over SFTP (main cPanel SSH account, port 2222)
+# HOSTGATOR_PROTOCOL=sftp HOSTGATOR_REMOTE_DIR="/home/user/public_html/players" \
+#   ./player-dashboard/deploy-hostgator.py --dist ./dist
+```
