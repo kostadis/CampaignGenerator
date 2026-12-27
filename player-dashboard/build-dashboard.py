@@ -77,6 +77,13 @@ CAMPAIGN_META: dict[str, dict[str, Any]] = {
         "accent": "#c79038",
         "kanka": "https://app.kanka.io/w/443499",
         "worldanvil": "",
+        "exclude_maps": [
+            "bloody-coliseum-gate_player",
+            "lake-of-blood-shore_player",
+            "north-gate-rear-lines_player",
+            "shattered-tower_player",
+            "underdoor_player",
+        ],
     },
 }
 
