@@ -110,16 +110,36 @@ def extract_title(path: pathlib.Path, text: str) -> str:
     return path.stem.replace("-", " ").replace("_", " ").title()
 
 
-def log_sort_key(path: pathlib.Path) -> tuple[int, int, str]:
-    """Sort player logs chronologically by YYYYMMDD date or chNNN number in filename."""
+def build_chapter_dates(campaign_dir: pathlib.Path) -> dict[int, int]:
+    """Map chapter number -> YYYYMMDD from <campaign>/summaries/YYYY-MM-DD-chapter[-_]NNN*."""
+    dates: dict[int, int] = {}
+    sdir = campaign_dir / "summaries"
+    if not sdir.exists():
+        return dates
+    for p in sdir.iterdir():
+        if not p.is_dir():
+            continue
+        m = re.match(r"^(20\d{2})-(\d{2})-(\d{2})[-_]chapter[-_]0*(\d+)", p.name, flags=re.IGNORECASE)
+        if m:
+            ymd = int(f"{m.group(1)}{m.group(2)}{m.group(3)}")
+            ch = int(m.group(4))
+            dates[ch] = max(dates.get(ch, 0), ymd)
+    return dates
+
+
+def log_sort_key(path: pathlib.Path, chapter_dates: dict[int, int] | None = None) -> tuple[int, int, str]:
+    """Sort player logs chronologically by YYYYMMDD date (or chapter summary date for chNNN files)."""
     name = path.name.lower()
     dm = re.search(r"(20\d{6})", name)
     if dm:
         return (2, int(dm.group(1)), name)
     cm = re.search(r"ch0*(\d+)", name)
     if cm:
-        return (3, int(cm.group(1)), name)
-    return (1, int(path.stat().st_mtime), name)
+        ch = int(cm.group(1))
+        if chapter_dates and ch in chapter_dates:
+            return (2, chapter_dates[ch], name)
+        return (1, ch, name)
+    return (0, int(path.stat().st_mtime), name)
 
 
 def pretty_log_label(path: pathlib.Path) -> str:
@@ -181,7 +201,8 @@ def collect_campaign(
             if "critique" in lname or "draft" in lname or "gm-notes" in lname or "_gm" in lname or "-gm." in lname:
                 continue
             log_files.append(f)
-    log_files.sort(key=log_sort_key, reverse=True)
+    chapter_dates = build_chapter_dates(cd)
+    log_files.sort(key=lambda p: log_sort_key(p, chapter_dates), reverse=True)
     logs = []
     for f in log_files[:max_logs]:
         raw = f.read_text(encoding="utf-8", errors="replace")
