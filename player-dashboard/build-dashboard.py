@@ -69,14 +69,14 @@ CAMPAIGN_META: dict[str, dict[str, Any]] = {
         "subtitle": "Phandalin & the Shattered Obelisk",
         "accent": "#4ca6b8",
         "kanka": "",
-        "worldanvil": "",
+        "worldanvil": "https://www.worldanvil.com/w/obelisk-kostadis",
     },
     "Hillsfar": {
         "title": "Hillsfar",
         "subtitle": "The Moonsea & the Red Plumes (1494 DR)",
         "accent": "#c79038",
         "kanka": "https://app.kanka.io/w/443499",
-        "worldanvil": "",
+        "worldanvil": "https://www.worldanvil.com/w/hillsfar-kostadis",
         "exclude_maps": [
             "bloody-coliseum-gate_player",
             "lake-of-blood-shore_player",
