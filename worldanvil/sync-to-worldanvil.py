@@ -99,6 +99,16 @@ TIMELINE_DEFS = {
         "center_year": 598,
         "description": "Day-by-day chronicle of the party's 28 days in Barovia under the shadow of Castle Ravenloft (anchored 598 CY).",
     },
+    "hillsfar": {
+        "title": "Chronicle of Hillsfar",
+        "center_year": 1494,
+        "description": "Harptos timeline of the Hillsfar campaign across the Moonsea, Cormanthor, and the Underdark (1494 DR).",
+    },
+    "obelisk": {
+        "title": "Chronicle of Phandalin & the Shattered Obelisk",
+        "center_year": 1491,
+        "description": "Harptos timeline of the Obelisk campaign across Phandalin and the Sword Coast North.",
+    },
 }
 
 CAMPAIGN_TIMELINE = {
@@ -106,8 +116,8 @@ CAMPAIGN_TIMELINE = {
     "stormgiants": "main",
     "out-of-the-abyss": "main",
     "Phandalin": "main",
-    "Hillsfar": "main",
-    "obelisk": "main",
+    "Hillsfar": "hillsfar",
+    "obelisk": "obelisk",
     "original-group-toee": "greyhawk",
     "toee": "greyhawk",
     "drow-empire": "greyhawk",
@@ -893,7 +903,7 @@ def main() -> None:
                     continue
                 merged_npcs.setdefault(merge_key, []).append((cslug, meta, body))
 
-        # Index locally staged public portraits (e.g. campaigns-public/portraits/<slug>.jpg)
+        # Index locally staged public portraits (shared portraits/ + per-campaign portraits/<slug>/)
         public_portraits: dict[str, str] = {}
         portrait_base = args.portrait_base_url.rstrip("/")
         portraits_dir = args.public_repo / "portraits"
@@ -901,6 +911,14 @@ def main() -> None:
             for pf in sorted(portraits_dir.iterdir()):
                 if pf.is_file() and pf.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp"):
                     public_portraits[pf.stem.lower().replace("_", "-")] = f"{portrait_base}/{pf.name}"
+            for cslug in camp_slugs:
+                for sub_name in (cslug, cslug.lower()):
+                    sub_dir = portraits_dir / sub_name
+                    if sub_dir.is_dir():
+                        for pf in sorted(sub_dir.iterdir()):
+                            if pf.is_file() and pf.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp"):
+                                public_portraits[pf.stem.lower().replace("_", "-")] = f"{portrait_base}/{sub_name}/{pf.name}"
+                        break
 
         # Build (campaign_slug, chapter_num) -> chapter article record for @[...](report:UUID) mentions
         chapter_by_num: dict[tuple[str, int], dict[str, Any]] = {}
