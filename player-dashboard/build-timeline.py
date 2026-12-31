@@ -43,11 +43,10 @@ REALMS: list[dict[str, Any]] = [
     {
         "id": "oerth",
         "title": "Oerth — Greyhawk (CY)",
-        "subtitle": "Greyhawk Common Year chronology across 576–598 CY",
+        "subtitle": "Interconnected Greyhawk chronology across Original ToEE, Drow Empire, and Curse of Strahd (576–598 CY)",
         "cal_kind": "greyhawk",
         "campaigns": [
             {"slug": "original-group-toee", "title": "Original ToEE", "color": "#7ea04d"},
-            {"slug": "toee", "title": "Temple of Elemental Evil", "color": "#c96a42"},
             {"slug": "drow-empire", "title": "Drow Empire", "color": "#9b6bc7"},
             {"slug": "curse-of-strahd", "title": "Curse of Strahd", "color": "#c4455e"},
         ],
@@ -59,6 +58,15 @@ REALMS: list[dict[str, Any]] = [
         "cal_kind": "barovia",
         "campaigns": [
             {"slug": "curse-of-strahd", "title": "Curse of Strahd", "color": "#c4455e"},
+        ],
+    },
+    {
+        "id": "toee",
+        "title": "Temple of Elemental Evil (Standalone)",
+        "subtitle": "Independent Hommlet, Nulb, and Elemental Temple campaign chronology (579 CY)",
+        "cal_kind": "greyhawk",
+        "campaigns": [
+            {"slug": "toee", "title": "Temple of Elemental Evil", "color": "#c96a42"},
         ],
     },
     {
