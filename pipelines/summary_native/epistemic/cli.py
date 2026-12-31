@@ -1,0 +1,237 @@
+"""CLI subparser registration and handlers for `summary_native epistemic`."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import sys
+from typing import Any
+
+from campaignlib.config import ConfigLocationError, campaign_root_for_config, find_default_config
+from pipelines.summary_native.epistemic.errors import (
+    EPISTEMIC_CONFIG_ERROR,
+    EPISTEMIC_OK,
+    EPISTEMIC_VIOLATION,
+    EXIT_OK,
+    EXIT_USAGE,
+    EpistemicError,
+)
+from pipelines.summary_native.epistemic.service import (
+    approve_chapter,
+    check_epistemic_ledger,
+    init_epistemic_ledger,
+    sync_epistemic_vocab,
+)
+
+
+def _add_scope_args(parser: Any) -> None:
+    parser.add_argument("--campaign-dir", default=None, metavar="DIR", help="explicit campaign root directory")
+    parser.add_argument(
+        "--config",
+        default=None,
+        metavar="PATH",
+        help="path to config/config.yaml (auto-detected from working directory when omitted)",
+    )
+    parser.add_argument("--json", action="store_true", help="emit stable JSON envelope on stdout")
+
+
+def add_parser(subparsers: Any) -> None:
+    """Register `epistemic` (`init`, `approve`, `check`) under `summary_native`."""
+    epistemic = subparsers.add_parser(
+        "epistemic",
+        help="advisory closed-schema epistemic continuity ledger (Lean 4 verified)",
+    )
+    commands = epistemic.add_subparsers(dest="epistemic_command", required=True)
+
+    init_cmd = commands.add_parser(
+        "init",
+        help="initialize closed epistemic vocabulary, baseline Lean 4 proofs, and integrity locks",
+    )
+    init_cmd.add_argument(
+        "--sync",
+        action="store_true",
+        help="refresh closed vocabulary from entity_registry.yaml + secrets.yaml while re-verifying locked chapters",
+    )
+    _add_scope_args(init_cmd)
+
+    approve_cmd = commands.add_parser(
+        "approve",
+        help="validate a chapter epistemic event record against locked history and pin its SHA-256 lock",
+    )
+    approve_cmd.add_argument(
+        "--chapter",
+        type=int,
+        required=True,
+        metavar="N",
+        help="positive chapter number to validate and lock",
+    )
+    approve_cmd.add_argument(
+        "--file",
+        default=None,
+        metavar="PATH",
+        help="optional path to candidate chapter JSON (normalized into docs/epistemic/chapters/chNNN.json)",
+    )
+    _add_scope_args(approve_cmd)
+
+    check_cmd = commands.add_parser(
+        "check",
+        help="verify all SHA-256 integrity locks and re-verify Lean 4 proofs across all approved chapters",
+    )
+    _add_scope_args(check_cmd)
+
+
+def _validate_explicit_config(config_arg: str) -> Path:
+    cfg_candidate = Path(config_arg).expanduser()
+    if cfg_candidate.is_symlink():
+        raise EpistemicError(
+            EPISTEMIC_CONFIG_ERROR,
+            f"Symlink refused for --config: {config_arg}",
+            exit_code=EXIT_USAGE,
+            details={"config": str(config_arg)},
+        )
+    resolved_cfg = cfg_candidate.resolve()
+    if not resolved_cfg.is_file():
+        raise EpistemicError(
+            EPISTEMIC_CONFIG_ERROR,
+            f"Config file does not exist: {config_arg}",
+            exit_code=EXIT_USAGE,
+            details={"config": str(config_arg)},
+        )
+    return resolved_cfg
+
+
+def resolve_campaign_dir(args: Any) -> Path:
+    """Resolve `<campaign-dir>` from `--campaign-dir` and/or `--config` (`find_default_config()`)."""
+    campaign_arg = getattr(args, "campaign_dir", None)
+    config_arg = getattr(args, "config", None)
+    if campaign_arg:
+        raw_campaign = Path(campaign_arg).expanduser()
+        if raw_campaign.is_symlink():
+            raise EpistemicError(
+                EPISTEMIC_CONFIG_ERROR,
+                f"Symlink refused for --campaign-dir: {campaign_arg}",
+                exit_code=EXIT_USAGE,
+                details={"campaign_dir": str(campaign_arg)},
+            )
+        campaign_dir = raw_campaign.resolve()
+        if not campaign_dir.is_dir():
+            raise EpistemicError(
+                EPISTEMIC_CONFIG_ERROR,
+                f"Campaign directory does not exist: {campaign_dir}",
+                exit_code=EXIT_USAGE,
+                details={"campaign_dir": str(campaign_dir)},
+            )
+        if config_arg:
+            resolved_cfg = _validate_explicit_config(config_arg)
+            try:
+                config_root = campaign_root_for_config(resolved_cfg)
+            except ConfigLocationError as exc:
+                raise EpistemicError(EPISTEMIC_CONFIG_ERROR, str(exc), exit_code=EXIT_USAGE) from exc
+            if config_root.resolve() != campaign_dir:
+                raise EpistemicError(
+                    EPISTEMIC_CONFIG_ERROR,
+                    "--config and --campaign-dir name different campaigns",
+                    exit_code=EXIT_USAGE,
+                    details={"campaign_dir": str(campaign_dir), "config_root": str(config_root)},
+                )
+        return campaign_dir
+
+    try:
+        resolved_cfg = (
+            _validate_explicit_config(config_arg)
+            if config_arg
+            else Path(find_default_config()).resolve()
+        )
+        return campaign_root_for_config(resolved_cfg)
+    except ConfigLocationError as exc:
+        raise EpistemicError(EPISTEMIC_CONFIG_ERROR, str(exc), exit_code=EXIT_USAGE) from exc
+
+
+def _emit(
+    args: Any,
+    *,
+    ok: bool,
+    code: str,
+    message: str,
+    exit_code: int,
+    data: dict[str, Any] | None = None,
+) -> int:
+    payload_data = dict(data) if data else ({} if ok else {"refused": message})
+    if getattr(args, "json", False):
+        envelope = {
+            "ok": ok,
+            "code": code,
+            "message": message,
+            "data": payload_data,
+        }
+        print(json.dumps(envelope, sort_keys=True))
+    elif ok:
+        print(message)
+    else:
+        print(f"Error [{code}]: {message}", file=sys.stderr)
+        if code == EPISTEMIC_VIOLATION and isinstance(data, dict):
+            for item in data.get("violations", ()):
+                if isinstance(item, dict) and item.get("message"):
+                    print(f"  - {item['message']}", file=sys.stderr)
+    return exit_code
+
+
+def run(args: Any) -> int:
+    """Dispatch `summary_native epistemic <subcommand>`."""
+    try:
+        campaign_dir = resolve_campaign_dir(args)
+        subcmd = getattr(args, "epistemic_command", None)
+        if subcmd == "init":
+            if getattr(args, "sync", False):
+                result = sync_epistemic_vocab(campaign_dir)
+                msg = (
+                    f"Synced epistemic vocabulary at {campaign_dir} "
+                    f"({result['actors_count']} actors, {result['factions_count']} factions, "
+                    f"{result['secrets_count']} secrets; {len(result['approved_chapters'])} approved chapter(s) re-verified)."
+                )
+            else:
+                result = init_epistemic_ledger(campaign_dir)
+                msg = (
+                    f"Initialized epistemic ledger at {campaign_dir} "
+                    f"({result['actors_count']} actors, {result['factions_count']} factions, "
+                    f"{result['secrets_count']} secrets; {len(result['locked_files'])} files locked)."
+                )
+            return _emit(args, ok=True, code=EPISTEMIC_OK, message=msg, exit_code=EXIT_OK, data=result)
+
+        if subcmd == "approve":
+            result = approve_chapter(
+                campaign_dir,
+                args.chapter,
+                file_path=getattr(args, "file", None),
+            )
+            msg = (
+                f"Approved and locked chapter {result['chapter']} "
+                f"({result['events_count']} event(s); approved chapters: {result['approved_chapters']})."
+            )
+            return _emit(args, ok=True, code=EPISTEMIC_OK, message=msg, exit_code=EXIT_OK, data=result)
+
+        if subcmd == "check":
+            result = check_epistemic_ledger(campaign_dir)
+            msg = (
+                f"Epistemic ledger verified ({result['actors_count']} actors, "
+                f"{result['factions_count']} factions, {result['secrets_count']} secrets, "
+                f"{result['approved_chapters_count']} approved chapter(s), "
+                f"{result['verified_events_count']} event(s), "
+                f"{result['locked_files_count']} locked files intact)."
+            )
+            return _emit(args, ok=True, code=EPISTEMIC_OK, message=msg, exit_code=EXIT_OK, data=result)
+
+        raise EpistemicError(
+            EPISTEMIC_CONFIG_ERROR,
+            f"Unsupported epistemic command: {subcmd!r}",
+            exit_code=EXIT_USAGE,
+        )
+    except EpistemicError as exc:
+        return _emit(
+            args,
+            ok=False,
+            code=exc.code,
+            message=exc.message,
+            exit_code=exc.exit_code,
+            data=exc.details,
+        )
