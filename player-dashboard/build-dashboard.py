@@ -629,6 +629,7 @@ def render_html(campaigns_data: list[dict[str, Any]], use_antigravity_tailwind: 
           links.push(`<button type="button" data-open-sidekick="${{idx}}" class="px-2.5 py-1 rounded-lg bg-[var(--secondary,#232836)] text-[var(--foreground,#e6e8ef)] border border-[var(--border,#2a2f3b)] hover:opacity-85 cursor-pointer">${{esc(sk.title)}}</button>`);
         }}
       }});
+      links.push(`<a href="timeline.html" class="px-2.5 py-1 rounded-lg bg-[var(--primary,#6366f1)] text-white font-semibold hover:opacity-90">Chronicle Timeline</a>`);
       if (c.calendarUrl) {{
         links.push(`<a href="${{esc(c.calendarUrl)}}" target="_blank" rel="noopener" class="px-2.5 py-1 rounded-lg bg-[var(--secondary,#232836)] text-[var(--foreground,#e6e8ef)] border border-[var(--border,#2a2f3b)] hover:opacity-85">Calendar ↗</a>`);
       }}
@@ -1089,6 +1090,16 @@ def main() -> None:
         html_out = render_html(data, use_antigravity_tailwind=False)
         (args.out / "index.html").write_text(html_out, encoding="utf-8")
         print(f"Built static HostGator site -> {args.out / 'index.html'}")
+        # Also build the interactive cross-campaign Chronicle Timeline
+        import importlib.util
+        tl_script = pathlib.Path(__file__).resolve().parent / "build-timeline.py"
+        if tl_script.exists():
+            spec = importlib.util.spec_from_file_location("build_timeline", tl_script)
+            if spec and spec.loader:
+                tl_mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(tl_mod)
+                tl_out = tl_mod.build_timeline_page(args.campaigns_repo, args.out / "timeline.html")
+                print(f"Built interactive Chronicle Timeline -> {tl_out}")
 
 
 if __name__ == "__main__":
