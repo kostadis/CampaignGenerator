@@ -136,18 +136,28 @@ EPISTEMIC_DETERMINISTIC_MODULES = (
     "vocab.py",
     "transpile.py",
     "service.py",
-    "cli.py",
 )
+EPISTEMIC_CLI_ALLOWED_API_IMPORTS = frozenset({
+    "add_backend_args",
+    "resolve_cli_agy_effort",
+    "resolve_cli_claude_effort",
+    "resolve_cli_claude_thinking",
+    "resolve_cli_model",
+    "resolve_cli_reasoning",
+})
 
 
 def test_epistemic_kernel_modules_make_no_model_call():
-    """Epistemic kernel, transpiler, and lock modules stay forever model-free (spec 073).
+    """Epistemic kernel, transpiler, and lock modules stay forever model-free (specs 073 & 074).
 
-    Note: Slice 2 (#826) will introduce a separate `extract.py` extractor module;
-    the deterministic kernel/lock modules listed in EPISTEMIC_DETERMINISTIC_MODULES
-    must never import or invoke LLM backends.
+    `extract.py` is the single model-invocation seam (`client_from_args` + `call_api` / `run_single_batch`),
+    and `cli.py` imports parser/model-intent helpers (`add_backend_args`, `resolve_cli_model`) without
+    constructing a client or calling an LLM API directly.
     """
     ep_dir = PKG / "epistemic"
+    actual_files = {p.name for p in ep_dir.glob("*.py")}
+    assert actual_files == {*EPISTEMIC_DETERMINISTIC_MODULES, "cli.py", "extract.py"}
+
     paths = [ep_dir / name for name in EPISTEMIC_DETERMINISTIC_MODULES]
     assert all(path.is_file() for path in paths)
     for path in paths:
@@ -168,3 +178,47 @@ def test_epistemic_kernel_modules_make_no_model_call():
                 func = node.func
                 called = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else ""
                 assert called not in FORBIDDEN_CALLS, f"{path} calls {called}"
+
+    # `cli.py` registers backend flags and resolves CLI model intent, but makes zero client/model calls.
+    cli_path = ep_dir / "cli.py"
+    cli_tree = ast.parse(cli_path.read_text(encoding="utf-8"), filename=str(cli_path))
+    for node in ast.walk(cli_tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                assert not any(alias.name == f or alias.name.startswith(f + ".") for f in FORBIDDEN_MODULES), (
+                    f"{cli_path} imports {alias.name}"
+                )
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            if mod.startswith("campaignlib.api"):
+                imported = {alias.name for alias in node.names}
+                assert imported <= EPISTEMIC_CLI_ALLOWED_API_IMPORTS, (
+                    f"{cli_path} imports disallowed symbols from {mod}: {sorted(imported - EPISTEMIC_CLI_ALLOWED_API_IMPORTS)}"
+                )
+            else:
+                assert not any(mod == f or mod.startswith(f + ".") for f in FORBIDDEN_MODULES), (
+                    f"{cli_path} imports {mod}"
+                )
+        elif isinstance(node, ast.Call):
+            func = node.func
+            called = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else ""
+            assert called not in FORBIDDEN_CALLS, f"{cli_path} calls {called}"
+
+    # `extract.py` routes exclusively through `campaignlib` (`client_from_args`), never SDKs or `make_client`.
+    extract_path = ep_dir / "extract.py"
+    extract_tree = ast.parse(extract_path.read_text(encoding="utf-8"), filename=str(extract_path))
+    for node in ast.walk(extract_tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                assert not alias.name.startswith(("anthropic", "openai", "pipelines.ensemble")), (
+                    f"{extract_path} imports {alias.name} directly"
+                )
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            assert not mod.startswith(("anthropic", "openai", "pipelines.ensemble")), (
+                f"{extract_path} imports from {mod} directly"
+            )
+        elif isinstance(node, ast.Call):
+            func = node.func
+            called = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else ""
+            assert called != "make_client", f"{extract_path} calls make_client directly"

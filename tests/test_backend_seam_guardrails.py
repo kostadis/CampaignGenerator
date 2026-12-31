@@ -113,9 +113,11 @@ EXPECTED_REGISTRAR_FILES = frozenset(
         "pipelines/grounding/grounding_sections.py",
         "pipelines/grounding/thread_registry.py",
         "pipelines/summary_native/cli.py",
-        # `summary_native delta` is a subcommand parser of summary_native (dispatched from
-        # summary_native/cli.py); it registers --backend/--model through add_backend_args.
+        # `summary_native delta` and `summary_native epistemic` are subcommand parsers of
+        # summary_native (dispatched from summary_native/cli.py); they register --backend/--model
+        # through add_backend_args.
         "pipelines/summary_native/delta/cli.py",
+        "pipelines/summary_native/epistemic/cli.py",
         # `npc_agent` (prototype) registers its model flags in agent.py via add_backend_args; its cli.py
         # parser calls add_model_args, so agent.py is the discovered registrar and `npc_agent` a command.
         "pipelines/npc_agent/agent.py",
@@ -316,6 +318,7 @@ _CANDIDATE_IDS = [str(p.relative_to(REPO_ROOT)) for p in _CANDIDATE_FILES]
 # Parser files that belong to another command: a subcommand whose argv the parent CLI hands over whole.
 _SUBCOMMAND_PARSERS: dict[str, str] = {
     "pipelines/summary_native/delta/cli.py": "summary_native",
+    "pipelines/summary_native/epistemic/cli.py": "summary_native",
     "pipelines/npc_agent/agent.py": "npc_agent",
 }
 
@@ -348,7 +351,7 @@ def test_production_backend_surface_inventory_is_exact():
     """
     registrars, hand_written = discover_backend_surfaces()
 
-    assert len(registrars) == 31, sorted(registrars)
+    assert len(registrars) == 32, sorted(registrars)
     assert registrars == EXPECTED_REGISTRAR_FILES
     assert len(hand_written) == 4, sorted(hand_written)
     assert hand_written == EXPECTED_HAND_WRITTEN_FILES

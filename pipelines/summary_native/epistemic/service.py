@@ -31,6 +31,7 @@ from pipelines.summary_native.epistemic.lean_assets import (
     render_history_lean,
 )
 from pipelines.summary_native.epistemic.lean_runner import (
+    eval_pre_chapter_state,
     eval_violations,
     resolve_lake_binary,
     run_lake_build,
@@ -47,7 +48,13 @@ from pipelines.summary_native.epistemic.locks import (
     verify_locks,
     write_locks,
 )
-from pipelines.summary_native.epistemic.models import ChapterRecord, LockManifest, VocabManifest
+from pipelines.summary_native.epistemic.models import (
+    ChapterRecord,
+    LockManifest,
+    PreChapterState,
+    ViolationReport,
+    VocabManifest,
+)
 from pipelines.summary_native.epistemic.transpile import (
     render_chapter_lean,
     validate_chapter_record,
@@ -331,7 +338,7 @@ def _diagnose_history_violations(
     lean_dir: Path,
     chapters: list[int],
     vocab: VocabManifest,
-) -> list:
+) -> list[ViolationReport]:
     if not chapters:
         return []
     chapter_targets = [f"Epistemic.Chapters.Ch{ch:03d}" for ch in chapters]
@@ -339,6 +346,83 @@ def _diagnose_history_violations(
     imports = ["Epistemic.Rules", *chapter_targets]
     events_expr = " ++ ".join(f"Epistemic.ch{ch:03d}Events" for ch in chapters)
     return eval_violations(lean_dir, imports=imports, events_expr=events_expr, vocab=vocab)
+
+
+def get_pre_chapter_state(
+    campaign_dir: Path,
+    chapter: int,
+    *,
+    lock_manifest: LockManifest | None = None,
+    vocab: VocabManifest | None = None,
+) -> PreChapterState:
+    """Evaluate verified pre-chapter epistemic state over locked chapters `< chapter`."""
+    root = Path(campaign_dir).expanduser().resolve()
+    if isinstance(chapter, bool) or not isinstance(chapter, int) or chapter < 1:
+        raise EpistemicError(
+            EPISTEMIC_SCHEMA_INVALID,
+            f"--chapter must be a positive integer (got {chapter!r})",
+            exit_code=EXIT_USAGE,
+            details={"chapter": chapter},
+        )
+    resolved_locks = verify_locks(root) if lock_manifest is None else lock_manifest
+    resolved_vocab = verify_ledger_projections(root, resolved_locks)[0] if vocab is None else vocab
+    prior_chapters = [ch for ch in sorted(resolved_locks.approved_chapters) if ch < chapter]
+    lean_dir = safe_campaign_path(root, "docs/epistemic/lean", allow_missing=False)
+    return eval_pre_chapter_state(lean_dir, prior_chapters=prior_chapters, vocab=resolved_vocab)
+
+
+def evaluate_unlocked_candidate(
+    campaign_dir: Path,
+    record: ChapterRecord,
+    *,
+    lock_manifest: LockManifest | None = None,
+    vocab: VocabManifest | None = None,
+) -> list[ViolationReport]:
+    """Evaluate non-short-circuiting violations across `sorted(approved_chapters ∪ {record.chapter})` with zero writes to `lean/`."""
+    root = Path(campaign_dir).expanduser().resolve()
+    resolved_locks = verify_locks(root) if lock_manifest is None else lock_manifest
+    resolved_vocab = verify_ledger_projections(root, resolved_locks)[0] if vocab is None else vocab
+
+    if record.chapter in resolved_locks.approved_chapters:
+        raise EpistemicError(
+            EPISTEMIC_CHAPTER_ALREADY_LOCKED,
+            f"Chapter {record.chapter} is already approved and locked in {LOCKS_REL_PATH}.",
+            exit_code=EXIT_USAGE,
+            details={"chapter": record.chapter, "approved_chapters": list(resolved_locks.approved_chapters)},
+        )
+
+    ch_lean_rel = chapter_lean_rel_path(record.chapter)
+    ch_lean_path = safe_campaign_path(root, ch_lean_rel, allow_missing=True)
+    if ch_lean_path.exists() or ch_lean_path.is_symlink():
+        raise EpistemicError(
+            EPISTEMIC_LOCK_TAMPERED,
+            f"Unexpected unlocked Lean module present under Lean package directory: {ch_lean_rel}",
+            exit_code=EXIT_VIOLATION,
+            details={"unlocked_files": [ch_lean_rel]},
+        )
+
+    lean_dir = safe_campaign_path(root, "docs/epistemic/lean", allow_missing=False)
+    locked_chapters = sorted(resolved_locks.approved_chapters)
+    locked_targets = [f"Epistemic.Chapters.Ch{ch:03d}" for ch in locked_chapters]
+    run_lake_build(lean_dir, ["Epistemic.Rules", *locked_targets])
+
+    rendered_candidate = render_chapter_lean(record, resolved_vocab)
+    candidate_inline_lean = "\n".join(
+        line
+        for line in rendered_candidate.split("\n")
+        if not line.lstrip().startswith("import ")
+    ).strip()
+
+    candidate_chapters = sorted({*locked_chapters, record.chapter})
+    imports = ["Epistemic.Schema", "Epistemic.Rules", *locked_targets]
+    events_expr = " ++ ".join(f"Epistemic.ch{ch:03d}Events" for ch in candidate_chapters)
+    return eval_violations(
+        lean_dir,
+        imports=imports,
+        events_expr=events_expr,
+        extra_lean_code=candidate_inline_lean,
+        vocab=resolved_vocab,
+    )
 
 
 def approve_chapter(

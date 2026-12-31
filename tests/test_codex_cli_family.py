@@ -65,13 +65,13 @@ def _has_omission_default(node: ast.Call) -> bool:
 def test_direct_inventory_contains_28_model_bearing_commands():
     """The four dispatchers are excluded from the direct set.
 
-    Counted in commands: 29 registrar files (delta is a subcommand parser of summary_native) are 28 commands."""
-    assert len(REGISTRARS) == 29
-    assert _command_count(REGISTRARS) == 28
+    Counted in commands: registrar files include subcommand parsers (`delta` and `epistemic` under `summary_native`)."""
+    assert len(REGISTRARS) == 32
+    assert _command_count(REGISTRARS) == 30
     assert len(HAND_WRITTEN) == 4
     assert len(DISPATCHERS) == 4
-    assert len(DIRECT_COMMANDS) == 29
-    assert _command_count(frozenset(DIRECT_COMMANDS)) == 28
+    assert len(DIRECT_COMMANDS) == 32
+    assert _command_count(frozenset(DIRECT_COMMANDS)) == 30
 
 
 @pytest.mark.parametrize("relative_path", DIRECT_COMMANDS)
