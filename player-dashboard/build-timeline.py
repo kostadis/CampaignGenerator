@@ -29,62 +29,41 @@ DEFAULT_CAMPAIGNS_REPO = pathlib.Path("/home/antigravity/kostadis/campaigns")
 
 REALMS: list[dict[str, Any]] = [
     {
-        "id": "faerun",
-        "title": "Faerûn — Interconnected Realms (DR)",
-        "subtitle": "Shared Sword Coast chronology across Tyranny of Dragons, Storm Giants, Out of the Abyss, and Phandalin (1489–1495 DR)",
-        "cal_kind": "harptos",
+        "id": "interconnected",
+        "title": "Interconnected Realms (Oerth → Barovia → Faerûn)",
+        "subtitle": "Unified chronology across Oerth (576–596 CY), Barovia (598 CY), and Faerûn (1489–1495 DR)",
         "campaigns": [
-            {"slug": "todq", "title": "Tyranny of Dragons", "color": "#d9534f"},
-            {"slug": "stormgiants", "title": "Storm Giants", "color": "#38a3d1"},
-            {"slug": "out-of-the-abyss", "title": "Out of the Abyss", "color": "#7b8ce6"},
-            {"slug": "Phandalin", "title": "Phandalin", "color": "#3ca374"},
-        ],
-    },
-    {
-        "id": "oerth",
-        "title": "Oerth — Greyhawk (CY)",
-        "subtitle": "Interconnected Greyhawk chronology across Original ToEE, Drow Empire, and Curse of Strahd (576–598 CY)",
-        "cal_kind": "greyhawk",
-        "campaigns": [
-            {"slug": "original-group-toee", "title": "Original ToEE", "color": "#7ea04d"},
-            {"slug": "drow-empire", "title": "Drow Empire", "color": "#9b6bc7"},
-            {"slug": "curse-of-strahd", "title": "Curse of Strahd", "color": "#c4455e"},
-        ],
-    },
-    {
-        "id": "barovia",
-        "title": "Barovia (Day-by-Day)",
-        "subtitle": "28 days under the shadow of Castle Ravenloft (anchored 598 CY)",
-        "cal_kind": "barovia",
-        "campaigns": [
-            {"slug": "curse-of-strahd", "title": "Curse of Strahd", "color": "#c4455e"},
+            {"slug": "original-group-toee", "title": "Original ToEE", "color": "#7ea04d", "cal_kind": "greyhawk"},
+            {"slug": "drow-empire", "title": "Drow Empire", "color": "#9b6bc7", "cal_kind": "greyhawk"},
+            {"slug": "curse-of-strahd", "title": "Curse of Strahd", "color": "#c4455e", "cal_kind": "barovia"},
+            {"slug": "todq", "title": "Tyranny of Dragons", "color": "#d9534f", "cal_kind": "harptos"},
+            {"slug": "stormgiants", "title": "Storm Giants", "color": "#38a3d1", "cal_kind": "harptos"},
+            {"slug": "out-of-the-abyss", "title": "Out of the Abyss", "color": "#7b8ce6", "cal_kind": "harptos"},
+            {"slug": "Phandalin", "title": "Phandalin", "color": "#3ca374", "cal_kind": "harptos"},
         ],
     },
     {
         "id": "toee",
         "title": "Temple of Elemental Evil (Standalone)",
         "subtitle": "Independent Hommlet, Nulb, and Elemental Temple campaign chronology (579 CY)",
-        "cal_kind": "greyhawk",
         "campaigns": [
-            {"slug": "toee", "title": "Temple of Elemental Evil", "color": "#c96a42"},
+            {"slug": "toee", "title": "Temple of Elemental Evil", "color": "#c96a42", "cal_kind": "greyhawk"},
         ],
     },
     {
         "id": "hillsfar",
         "title": "Hillsfar (Standalone)",
         "subtitle": "Independent Moonsea & Underdark campaign chronology (1494 DR)",
-        "cal_kind": "harptos",
         "campaigns": [
-            {"slug": "Hillsfar", "title": "Hillsfar", "color": "#d99b38"},
+            {"slug": "Hillsfar", "title": "Hillsfar", "color": "#d99b38", "cal_kind": "harptos"},
         ],
     },
     {
         "id": "obelisk",
         "title": "Obelisk (Standalone)",
         "subtitle": "Independent Phandalin & the Shattered Obelisk campaign chronology (1491 DR)",
-        "cal_kind": "harptos",
         "campaigns": [
-            {"slug": "obelisk", "title": "Obelisk", "color": "#4ca6b8"},
+            {"slug": "obelisk", "title": "Obelisk", "color": "#4ca6b8", "cal_kind": "harptos"},
         ],
     },
 ]
@@ -135,14 +114,14 @@ def collect_realm_events(campaigns_repo: pathlib.Path) -> dict[str, Any]:
 
     for realm in REALMS:
         rid = realm["id"]
-        cal_kind = realm.get("cal_kind", "harptos")
-        month_names = HARPTOS_MONTH_NAMES if cal_kind == "harptos" else GREYHAWK_MONTH_NAMES
-        era_suffix = " DR" if cal_kind == "harptos" else (" CY" if cal_kind == "greyhawk" else "")
-
         events: list[dict[str, Any]] = []
         for camp in realm["campaigns"]:
             cslug = camp["slug"]
             ctitle = camp["title"]
+            cal_kind = camp.get("cal_kind", "harptos")
+            month_names = HARPTOS_MONTH_NAMES if cal_kind == "harptos" else GREYHAWK_MONTH_NAMES
+            era_suffix = " DR" if cal_kind == "harptos" else (" CY" if cal_kind == "greyhawk" else "")
+
             cal_file = wa.find_calendar_file(campaigns_repo, cslug)
             if not cal_file:
                 continue
@@ -174,8 +153,8 @@ def collect_realm_events(campaigns_repo: pathlib.Path) -> dict[str, Any]:
                 year_int = int(ev["year"])
                 month_int = int(ev["month"])
                 day_int = int(ev["day"])
-                if rid == "barovia":
-                    year_label = "Barovia (598 CY)"
+                if cal_kind == "barovia":
+                    year_label = "598 CY — Barovia"
                     month_label = f"Week {((day_int - 1) // 7) + 1}"
                 else:
                     year_label = f"{year_int}{era_suffix}"
