@@ -136,6 +136,7 @@ EPISTEMIC_DETERMINISTIC_MODULES = (
     "vocab.py",
     "transpile.py",
     "service.py",
+    "query.py",
 )
 EPISTEMIC_CLI_ALLOWED_API_IMPORTS = frozenset({
     "add_backend_args",

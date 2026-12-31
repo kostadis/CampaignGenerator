@@ -19,6 +19,7 @@ from pipelines.summary_native.epistemic.errors import (
     EPISTEMIC_SUMMARY_NOT_FOUND,
     EPISTEMIC_SYMLINK_FORBIDDEN,
     EPISTEMIC_TOOLCHAIN_MISSING,
+    EPISTEMIC_UNAPPROVED_CHAPTERS,
     EPISTEMIC_VIOLATION,
     EPISTEMIC_VOCAB_COLLISION,
     EPISTEMIC_VOCAB_UNKNOWN,
@@ -34,16 +35,25 @@ from pipelines.summary_native.epistemic.extract import (
 )
 from pipelines.summary_native.epistemic.models import (
     ChapterRecord,
+    ClassifiedDeception,
     DeceptionSnapshot,
     EpistemicEvent,
+    EvaluatedLedgerState,
     ExtractRunResult,
+    FactionSecretRollup,
+    KnowEntry,
     LockManifest,
     PreChapterState,
     ProposedSecret,
+    QueryResult,
     SecretSpec,
     ViolationReport,
     VocabEntry,
     VocabManifest,
+)
+from pipelines.summary_native.epistemic.query import (
+    load_evaluated_ledger_state,
+    query_epistemic_ledger,
 )
 from pipelines.summary_native.epistemic.service import (
     approve_chapter,
@@ -56,6 +66,7 @@ from pipelines.summary_native.epistemic.service import (
 
 __all__ = [
     "ChapterRecord",
+    "ClassifiedDeception",
     "DeceptionSnapshot",
     "EPISTEMIC_ALREADY_INITIALIZED",
     "EPISTEMIC_CANDIDATE_EXISTS",
@@ -73,6 +84,7 @@ __all__ = [
     "EPISTEMIC_SUMMARY_NOT_FOUND",
     "EPISTEMIC_SYMLINK_FORBIDDEN",
     "EPISTEMIC_TOOLCHAIN_MISSING",
+    "EPISTEMIC_UNAPPROVED_CHAPTERS",
     "EPISTEMIC_VIOLATION",
     "EPISTEMIC_VOCAB_COLLISION",
     "EPISTEMIC_VOCAB_UNKNOWN",
@@ -82,10 +94,14 @@ __all__ = [
     "EXIT_VIOLATION",
     "EpistemicError",
     "EpistemicEvent",
+    "EvaluatedLedgerState",
     "ExtractRunResult",
+    "FactionSecretRollup",
+    "KnowEntry",
     "LockManifest",
     "PreChapterState",
     "ProposedSecret",
+    "QueryResult",
     "SecretSpec",
     "ViolationReport",
     "VocabEntry",
@@ -97,5 +113,7 @@ __all__ = [
     "format_review_sheet",
     "get_pre_chapter_state",
     "init_epistemic_ledger",
+    "load_evaluated_ledger_state",
+    "query_epistemic_ledger",
     "sync_epistemic_vocab",
 ]

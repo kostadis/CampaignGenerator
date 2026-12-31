@@ -29,6 +29,10 @@ from pipelines.summary_native.epistemic.extract import (
     DEFAULT_EXTRACT_MAX_TOKENS,
     extract_chapter_epistemic,
 )
+from pipelines.summary_native.epistemic.query import (
+    query_epistemic_ledger,
+    validate_query_mode_selection,
+)
 from pipelines.summary_native.epistemic.service import (
     approve_chapter,
     check_epistemic_ledger,
@@ -49,7 +53,7 @@ def _add_scope_args(parser: Any) -> None:
 
 
 def add_parser(subparsers: Any) -> None:
-    """Register `epistemic` (`init`, `extract`, `approve`, `check`) under `summary_native`."""
+    """Register `epistemic` (`init`, `extract`, `approve`, `check`, `query`) under `summary_native`."""
     epistemic = subparsers.add_parser(
         "epistemic",
         help="advisory closed-schema epistemic continuity ledger (Lean 4 verified)",
@@ -140,6 +144,40 @@ def add_parser(subparsers: Any) -> None:
         help="verify all SHA-256 integrity locks and re-verify Lean 4 proofs across all approved chapters",
     )
     _add_scope_args(check_cmd)
+
+    query_cmd = commands.add_parser(
+        "query",
+        help="run verified 'Who Knows What?' and faction-asymmetry session-prep queries",
+    )
+    query_cmd.add_argument(
+        "--secret",
+        default=None,
+        metavar="SECRET_ID",
+        help="query knowers, active/superseded deceptions, and faction breakdown for SECRET_ID",
+    )
+    query_cmd.add_argument(
+        "--actor",
+        default=None,
+        metavar="NAME",
+        help="query known secrets, active/superseded false beliefs, and unknown secrets for actor NAME or alias",
+    )
+    query_cmd.add_argument(
+        "--faction",
+        default=None,
+        metavar="NAME",
+        help="query member roster, internal faction asymmetries, and uniform/unknown secrets for faction NAME",
+    )
+    query_cmd.add_argument(
+        "--matrix",
+        action="store_true",
+        help="render compact Markdown Secret x Faction and Secret x Knowers/Deceptions prep tables",
+    )
+    query_cmd.add_argument(
+        "--allow-unapproved",
+        action="store_true",
+        help="evaluate all on-disk chapters in a read-only ephemeral preview (stamped verified: false)",
+    )
+    _add_scope_args(query_cmd)
 
 
 def _validate_explicit_config(config_arg: str) -> Path:
@@ -241,8 +279,15 @@ def _emit(
 def run(args: Any) -> int:
     """Dispatch `summary_native epistemic <subcommand>`."""
     try:
-        campaign_dir = resolve_campaign_dir(args)
         subcmd = getattr(args, "epistemic_command", None)
+        if subcmd == "query":
+            validate_query_mode_selection(
+                secret=getattr(args, "secret", None),
+                actor=getattr(args, "actor", None),
+                faction=getattr(args, "faction", None),
+                matrix=bool(getattr(args, "matrix", False)),
+            )
+        campaign_dir = resolve_campaign_dir(args)
         if subcmd == "init":
             if getattr(args, "sync", False):
                 result = sync_epistemic_vocab(campaign_dir)
@@ -350,6 +395,31 @@ def run(args: Any) -> int:
                 f"{result['locked_files_count']} locked files intact)."
             )
             return _emit(args, ok=True, code=EPISTEMIC_OK, message=msg, exit_code=EXIT_OK, data=result)
+
+        if subcmd == "query":
+            qres = query_epistemic_ledger(
+                campaign_dir,
+                secret=getattr(args, "secret", None),
+                actor=getattr(args, "actor", None),
+                faction=getattr(args, "faction", None),
+                matrix=bool(getattr(args, "matrix", False)),
+                allow_unapproved=bool(getattr(args, "allow_unapproved", False)),
+            )
+            rendered = str(qres.payload.get("rendered", ""))
+            if getattr(args, "json", False):
+                target_note = f" {qres.target!r}" if qres.target is not None else ""
+                status_note = "verified" if qres.verified else "unapproved preview"
+                msg = f"Queried epistemic ledger ({qres.mode}{target_note}; {status_note})."
+                return _emit(
+                    args,
+                    ok=True,
+                    code=EPISTEMIC_OK,
+                    message=msg,
+                    exit_code=EXIT_OK,
+                    data=qres.to_dict(),
+                )
+            print(rendered)
+            return EXIT_OK
 
         raise EpistemicError(
             EPISTEMIC_CONFIG_ERROR,

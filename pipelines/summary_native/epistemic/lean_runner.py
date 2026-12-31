@@ -18,16 +18,26 @@ from pipelines.summary_native.epistemic.errors import (
     EXIT_VIOLATION,
     EpistemicError,
 )
+from pipelines.summary_native.epistemic.lean_assets import (
+    LAKEFILE_TOML,
+    LEAN_TOOLCHAIN,
+    RULES_LEAN,
+)
 from pipelines.summary_native.epistemic.models import (
+    ChapterRecord,
     DeceptionSnapshot,
+    KnowEntry,
     PreChapterState,
     ViolationReport,
     VocabManifest,
 )
+from pipelines.summary_native.epistemic.transpile import render_chapter_lean
+from pipelines.summary_native.epistemic.vocab import render_schema_lean
 
 LAKE_ENV_VAR = "EPISTEMIC_LAKE_BIN"
 VIOLATIONS_SENTINEL = "EPISTEMIC_VIOLATIONS_JSON:"
 STATE_SENTINEL = "EPISTEMIC_STATE_JSON:"
+SNAPSHOT_SENTINEL = "EPISTEMIC_SNAPSHOT_JSON:"
 _FORBIDDEN_LEAN_TOKEN_RE = re.compile(
     r"\b(?:sorry|admit|axiom|unsafe|implemented_by|extern)\b"
 )
@@ -672,3 +682,243 @@ def eval_pre_chapter_state(
             for sec_id, items in provenance_by_secret.items()
         },
     )
+
+
+def _parse_know_entries(
+    raw_knows: list[object],
+    *,
+    dead_set: set[str],
+    vocab: VocabManifest,
+) -> tuple[KnowEntry, ...]:
+    initial_entries: list[KnowEntry] = []
+    chapter_entries: list[KnowEntry] = []
+    for rec in raw_knows:
+        if not isinstance(rec, dict):
+            continue
+        actor_name = vocab.actor_by_ctor(str(rec.get("actor", "")))
+        secret_id = vocab.secret_by_ctor(str(rec.get("secret", "")))
+        chapter = int(rec.get("chapter", 0))
+        scene = str(rec.get("scene", ""))
+        via_raw = rec.get("via")
+        via_dict = via_raw if isinstance(via_raw, dict) else {}
+        via_kind = str(via_dict.get("kind", "initial"))
+        via_actor: str | None = None
+        if via_kind == "revealedBy" and via_dict.get("speaker") is not None:
+            via_actor = vocab.actor_by_ctor(str(via_dict["speaker"]))
+        elif via_kind == "speakWithDead" and via_dict.get("corpse") is not None:
+            via_actor = vocab.actor_by_ctor(str(via_dict["corpse"]))
+        entry = KnowEntry(
+            actor=actor_name,
+            secret=secret_id,
+            chapter=chapter,
+            scene=scene,
+            via_kind=via_kind,
+            via_actor=via_actor,
+            actor_dead=(actor_name in dead_set),
+        )
+        if via_kind == "initial" and not chapter_entries:
+            initial_entries.append(entry)
+        else:
+            chapter_entries.append(entry)
+    # `initialState.knowsList` preserves `initialKnowers` forward while `step` prepends new
+    # `KnowRecord`s; `stateToJson` reverses `knowsList` so chapter acquisitions are chronological
+    # and reversing the leading `initial` slice restores `secrets.yaml` authoring order.
+    return (*reversed(initial_entries), *chapter_entries)
+
+
+def eval_epistemic_snapshot(
+    lean_dir: Path,
+    *,
+    chapters: Sequence[int] = (),
+    vocab: VocabManifest,
+    timeout: float = 60.0,
+    build: bool = True,
+) -> tuple[
+    tuple[str, ...],
+    tuple[KnowEntry, ...],
+    tuple[DeceptionSnapshot, ...],
+    tuple[ViolationReport, ...],
+]:
+    """Evaluate `collectViolations initialState` over `chapters` via Lean `#eval` without mutating `lean_dir`."""
+    lake_bin = resolve_lake_binary()
+    ordered_chapters = tuple(sorted(set(int(ch) for ch in chapters)))
+    imports = ["Epistemic.Rules", *(f"Epistemic.Chapters.Ch{ch:03d}" for ch in ordered_chapters)]
+    if build:
+        run_lake_build(lean_dir, imports, timeout=timeout)
+    else:
+        verify_no_sorrys(lean_dir)
+
+    events_expr = (
+        " ++ ".join(f"Epistemic.ch{ch:03d}Events" for ch in ordered_chapters)
+        if ordered_chapters
+        else "[]"
+    )
+    import_block = "\n".join(f"import {mod}" for mod in dict.fromkeys(imports))
+    eval_script = (
+        f"{import_block}\n"
+        f"{_SAFE_LEAN_JSON_HELPERS}\n"
+        "set_option maxRecDepth 50000\n"
+        "#eval\n"
+        f"  let res := Epistemic.collectViolations Epistemic.initialState ({events_expr})\n"
+        f'  IO.println ("{SNAPSHOT_SENTINEL}" ++ "{{\\"violations\\":" '
+        '++ EpistemicEvalJson.safeViolationsToJson res.1 ++ ",\\"state\\":" '
+        '++ EpistemicEvalJson.stateToJson res.2 ++ "}")\n'
+    )
+
+    with tempfile.TemporaryDirectory(prefix="epistemic_query_") as tmp_dir:
+        eval_file = Path(tmp_dir) / "EvalSnapshot.lean"
+        try:
+            eval_file.write_text(eval_script, encoding="utf-8")
+            try:
+                proc = subprocess.run(
+                    [str(lake_bin), "env", "lean", str(eval_file)],
+                    cwd=lean_dir,
+                    env=_lake_env(lake_bin),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=timeout,
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise EpistemicError(
+                    EPISTEMIC_KERNEL_FAILED,
+                    f"Lean epistemic snapshot evaluation timed out after {timeout:.1f}s",
+                    exit_code=EXIT_VIOLATION,
+                    details={"timeout_seconds": timeout},
+                ) from exc
+        finally:
+            eval_file.unlink(missing_ok=True)
+
+    if proc.returncode != 0:
+        raise EpistemicError(
+            EPISTEMIC_KERNEL_FAILED,
+            f"Lean epistemic snapshot evaluation failed:\n{(proc.stdout + proc.stderr).strip()}",
+            exit_code=EXIT_VIOLATION,
+            details={"returncode": proc.returncode, "stdout": proc.stdout, "stderr": proc.stderr},
+        )
+
+    sentinel_lines = [
+        line[len(SNAPSHOT_SENTINEL):].strip()
+        for line in _split_lf_lines(proc.stdout)
+        if line.startswith(SNAPSHOT_SENTINEL)
+    ]
+    if len(sentinel_lines) != 1:
+        raise EpistemicError(
+            EPISTEMIC_KERNEL_FAILED,
+            f"Expected sentinel-prefixed snapshot payload from Lean, got: {(proc.stdout + proc.stderr)!r}",
+            exit_code=EXIT_VIOLATION,
+            details={"stdout": proc.stdout, "stderr": proc.stderr},
+        )
+
+    raw_json = sentinel_lines[0]
+    try:
+        parsed = json.loads(raw_json)
+    except ValueError as exc:
+        raise EpistemicError(
+            EPISTEMIC_KERNEL_FAILED,
+            f"Could not parse Lean epistemic snapshot output: {raw_json!r}",
+            exit_code=EXIT_VIOLATION,
+            details={"stdout": proc.stdout},
+        ) from exc
+    if not isinstance(parsed, dict):
+        raise EpistemicError(
+            EPISTEMIC_KERNEL_FAILED,
+            f"Expected JSON object for epistemic snapshot from Lean, got {type(parsed).__name__}",
+            exit_code=EXIT_VIOLATION,
+        )
+
+    raw_violations = parsed.get("violations")
+    state_obj = parsed.get("state")
+    if not isinstance(raw_violations, list) or not isinstance(state_obj, dict):
+        raise EpistemicError(
+            EPISTEMIC_KERNEL_FAILED,
+            "Malformed epistemic snapshot envelope returned by Lean",
+            exit_code=EXIT_VIOLATION,
+            details={"payload": parsed},
+        )
+
+    raw_dead = state_obj.get("dead_actors")
+    raw_knows = state_obj.get("knows")
+    raw_deceptions = state_obj.get("deceptions")
+    if not isinstance(raw_dead, list) or not isinstance(raw_knows, list) or not isinstance(raw_deceptions, list):
+        raise EpistemicError(
+            EPISTEMIC_KERNEL_FAILED,
+            "Malformed epistemic state payload returned by Lean",
+            exit_code=EXIT_VIOLATION,
+            details={"payload": parsed},
+        )
+
+    dead_set = {vocab.actor_by_ctor(str(a)) for a in raw_dead}
+    dead_actors = tuple(sorted(dead_set))
+    know_entries = _parse_know_entries(raw_knows, dead_set=dead_set, vocab=vocab)
+    deceptions = tuple(
+        DeceptionSnapshot(
+            listener=vocab.actor_by_ctor(str(item.get("listener", ""))),
+            secret=vocab.secret_by_ctor(str(item.get("secret", ""))),
+            speaker=vocab.actor_by_ctor(str(item.get("speaker", ""))),
+            chapter=int(item.get("chapter", 0)),
+            scene=str(item.get("scene", "")),
+            claim=str(item.get("claim", "")),
+        )
+        for item in raw_deceptions
+        if isinstance(item, dict)
+    )
+    violations = tuple(
+        _format_violation(item, vocab)
+        for item in raw_violations
+        if isinstance(item, dict)
+    )
+    return dead_actors, know_entries, deceptions, violations
+
+
+def eval_ephemeral_preview_snapshot(
+    *,
+    vocab: VocabManifest,
+    chapter_records: Sequence[ChapterRecord],
+    timeout: float = 60.0,
+) -> tuple[
+    tuple[str, ...],
+    tuple[KnowEntry, ...],
+    tuple[DeceptionSnapshot, ...],
+    tuple[ViolationReport, ...],
+]:
+    """Evaluate `collectViolations initialState` in an ephemeral temporary Lean package (zero workspace writes)."""
+    resolve_lake_binary()
+    by_chapter: dict[int, ChapterRecord] = {}
+    for rec in chapter_records:
+        by_chapter[int(rec.chapter)] = rec
+    ordered_records = [by_chapter[ch] for ch in sorted(by_chapter)]
+
+    with tempfile.TemporaryDirectory(prefix="epistemic_query_preview_") as tmp_dir:
+        pkg_dir = Path(tmp_dir) / "lean"
+        ep_mod_dir = pkg_dir / "Epistemic"
+        ch_mod_dir = ep_mod_dir / "Chapters"
+        ch_mod_dir.mkdir(parents=True, exist_ok=True)
+
+        (pkg_dir / "lean-toolchain").write_text(LEAN_TOOLCHAIN, encoding="utf-8")
+        (pkg_dir / "lakefile.toml").write_text(LAKEFILE_TOML, encoding="utf-8")
+        (ep_mod_dir / "Schema.lean").write_text(render_schema_lean(vocab), encoding="utf-8")
+        (ep_mod_dir / "Rules.lean").write_text(RULES_LEAN, encoding="utf-8")
+
+        for rec in ordered_records:
+            rendered_ch = render_chapter_lean(rec, vocab)
+            cleaned_ch = strip_lean_comments_and_strings(
+                rendered_ch,
+                source_label=f"Ch{rec.chapter:03d}.lean",
+            )
+            forbidden = sorted(set(_FORBIDDEN_LEAN_TOKEN_RE.findall(cleaned_ch)))
+            if forbidden:
+                raise EpistemicError(
+                    EPISTEMIC_KERNEL_FAILED,
+                    f"Candidate chapter {rec.chapter} Lean block contains forbidden token(s): {'/'.join(forbidden)}",
+                    exit_code=EXIT_VIOLATION,
+                    details={"chapter": rec.chapter, "forbidden_tokens": forbidden},
+                )
+            (ch_mod_dir / f"Ch{rec.chapter:03d}.lean").write_text(rendered_ch, encoding="utf-8")
+
+        return eval_epistemic_snapshot(
+            pkg_dir,
+            chapters=[rec.chapter for rec in ordered_records],
+            vocab=vocab,
+            timeout=timeout,
+        )

@@ -411,3 +411,154 @@ class ExtractRunResult:
             "violations": [v.to_dict() for v in self.violations],
             "dropped_tracked_secret_ids": list(self.dropped_tracked_secret_ids),
         }
+
+
+@dataclass(frozen=True)
+class KnowEntry:
+    """Structured provenance for one `(actor, secret)` knowledge record evaluated by Lean 4."""
+
+    actor: str
+    secret: str
+    chapter: int
+    scene: str
+    via_kind: str
+    via_actor: str | None = None
+    actor_dead: bool = False
+
+    def format_provenance(self) -> str:
+        if self.via_kind == "initial":
+            return "initial"
+        if self.via_kind == "direct":
+            return f"ch{self.chapter:03d} {self.scene}, direct discovery"
+        if self.via_kind == "revealedBy":
+            return f"ch{self.chapter:03d} {self.scene}, revealed by {self.via_actor}"
+        if self.via_kind == "speakWithDead":
+            return f"ch{self.chapter:03d} {self.scene}, speakWithDead on {self.via_actor}"
+        return f"ch{self.chapter:03d} {self.scene}"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "actor": self.actor,
+            "actor_dead": self.actor_dead,
+            "secret": self.secret,
+            "chapter": self.chapter,
+            "scene": self.scene,
+            "via_kind": self.via_kind,
+            "via_actor": self.via_actor,
+            "provenance": self.format_provenance(),
+        }
+
+
+@dataclass(frozen=True)
+class ClassifiedDeception:
+    """One recorded cover-story lie classified as `active` or `superseded`."""
+
+    listener: str
+    listener_dead: bool
+    secret: str
+    speaker: str
+    chapter: int
+    scene: str
+    claim: str
+    status: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "listener": self.listener,
+            "listener_dead": self.listener_dead,
+            "secret": self.secret,
+            "speaker": self.speaker,
+            "chapter": self.chapter,
+            "scene": self.scene,
+            "claim": self.claim,
+            "status": self.status,
+        }
+
+
+@dataclass(frozen=True)
+class EvaluatedLedgerState:
+    """Complete deterministic Lean 4 evaluation output used across all query modes."""
+
+    verified: bool
+    allow_unapproved: bool
+    approved_chapters: tuple[int, ...] = ()
+    evaluated_chapters: tuple[int, ...] = ()
+    unapproved_chapters: tuple[int, ...] = ()
+    drift_warnings: tuple[str, ...] = ()
+    violations: tuple[ViolationReport, ...] = ()
+    dead_actors: tuple[str, ...] = ()
+    knows: tuple[KnowEntry, ...] = ()
+    deceptions: tuple[ClassifiedDeception, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "verified": self.verified,
+            "allow_unapproved": self.allow_unapproved,
+            "approved_chapters": list(self.approved_chapters),
+            "evaluated_chapters": list(self.evaluated_chapters),
+            "unapproved_chapters": list(self.unapproved_chapters),
+            "drift_warnings": list(self.drift_warnings),
+            "violations": [v.to_dict() for v in self.violations],
+            "dead_actors": list(self.dead_actors),
+            "knows": [k.to_dict() for k in self.knows],
+            "deceptions": [d.to_dict() for d in self.deceptions],
+        }
+
+
+@dataclass(frozen=True)
+class FactionSecretRollup:
+    """Aggregates one faction's epistemic position on one tracked secret."""
+
+    faction: str
+    secret: str
+    total_members: int
+    knowers: tuple[KnowEntry, ...] = ()
+    actively_deceived: tuple[ClassifiedDeception, ...] = ()
+    superseded_deceived: tuple[ClassifiedDeception, ...] = ()
+    unaware_members: tuple[str, ...] = ()
+    asymmetric: bool = False
+    cell_status: str = "none"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "faction": self.faction,
+            "secret": self.secret,
+            "total_members": self.total_members,
+            "knowers_count": len(self.knowers),
+            "knowers": [k.to_dict() for k in self.knowers],
+            "actively_deceived": [d.to_dict() for d in self.actively_deceived],
+            "superseded_deceived": [d.to_dict() for d in self.superseded_deceived],
+            "unaware_members": list(self.unaware_members),
+            "asymmetric": self.asymmetric,
+            "cell_status": self.cell_status,
+        }
+
+
+@dataclass(frozen=True)
+class QueryResult:
+    """Top-level return envelope from `query_epistemic_ledger(...)`."""
+
+    mode: str
+    target: str | None
+    verified: bool
+    allow_unapproved: bool
+    approved_chapters: tuple[int, ...] = ()
+    evaluated_chapters: tuple[int, ...] = ()
+    unapproved_chapters: tuple[int, ...] = ()
+    drift_warnings: tuple[str, ...] = ()
+    violations: tuple[ViolationReport, ...] = ()
+    payload: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "mode": self.mode,
+            "target": self.target,
+            "verified": self.verified,
+            "allow_unapproved": self.allow_unapproved,
+            "approved_chapters": list(self.approved_chapters),
+            "evaluated_chapters": list(self.evaluated_chapters),
+            "unapproved_chapters": list(self.unapproved_chapters),
+            "drift_warnings": list(self.drift_warnings),
+            "violations": [v.to_dict() for v in self.violations],
+            **self.payload,
+        }
