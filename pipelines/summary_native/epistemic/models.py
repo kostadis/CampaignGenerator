@@ -247,3 +247,167 @@ class ViolationReport:
             if value is not None:
                 out[attr] = value
         return out
+
+
+@dataclass(frozen=True)
+class ProposedSecret:
+    """Advisory, unratified secret suggestion stored inside `chNNN.json` (`proposed_secrets`)."""
+
+    suggested_id: str
+    summary: str
+    scene: str
+    allow_direct_discovery: bool
+    initial_knowers: tuple[str, ...] = ()
+    rationale: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "suggested_id": self.suggested_id,
+            "summary": self.summary,
+            "scene": self.scene,
+            "allow_direct_discovery": self.allow_direct_discovery,
+            "initial_knowers": list(self.initial_knowers),
+        }
+        if self.rationale is not None:
+            out["rationale"] = self.rationale
+        return out
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> ProposedSecret:
+        raw_rationale = data.get("rationale")
+        return cls(
+            suggested_id=str(data["suggested_id"]),
+            summary=str(data["summary"]),
+            scene=str(data["scene"]),
+            allow_direct_discovery=bool(data["allow_direct_discovery"]),
+            initial_knowers=tuple(str(x) for x in data.get("initial_knowers", ())),
+            rationale=str(raw_rationale) if raw_rationale is not None else None,
+        )
+
+
+@dataclass(frozen=True)
+class DeceptionSnapshot:
+    """One recorded deception entering Chapter `N` from locked history `< N`."""
+
+    listener: str
+    secret: str
+    speaker: str
+    chapter: int
+    scene: str
+    claim: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "listener": self.listener,
+            "secret": self.secret,
+            "speaker": self.speaker,
+            "chapter": self.chapter,
+            "scene": self.scene,
+            "claim": self.claim,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> DeceptionSnapshot:
+        return cls(
+            listener=str(data["listener"]),
+            secret=str(data["secret"]),
+            speaker=str(data["speaker"]),
+            chapter=int(data["chapter"]),
+            scene=str(data["scene"]),
+            claim=str(data["claim"]),
+        )
+
+
+@dataclass(frozen=True)
+class PreChapterState:
+    """Lean-evaluated epistemic state snapshot over locked chapters `< N`."""
+
+    through_chapter: int = 0
+    approved_prior_chapters: tuple[int, ...] = ()
+    dead_actors: tuple[str, ...] = ()
+    secret_knowers: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    deceptions: tuple[DeceptionSnapshot, ...] = ()
+    know_provenance: dict[str, tuple[str, ...]] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "through_chapter": self.through_chapter,
+            "approved_prior_chapters": list(self.approved_prior_chapters),
+            "dead_actors": list(self.dead_actors),
+            "secret_knowers": {
+                secret_id: list(actors)
+                for secret_id, actors in self.secret_knowers.items()
+            },
+            "deceptions": [item.to_dict() for item in self.deceptions],
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> PreChapterState:
+        raw_sk = data.get("secret_knowers") or {}
+        raw_kp = data.get("know_provenance") or {}
+        return cls(
+            through_chapter=int(data.get("through_chapter", 0)),
+            approved_prior_chapters=tuple(int(ch) for ch in data.get("approved_prior_chapters", ())),
+            dead_actors=tuple(str(a) for a in data.get("dead_actors", ())),
+            secret_knowers={
+                str(sec): tuple(str(a) for a in actors)
+                for sec, actors in raw_sk.items()
+            },
+            deceptions=tuple(DeceptionSnapshot.from_dict(item) for item in data.get("deceptions", ())),
+            know_provenance={
+                str(sec): tuple(str(p) for p in items)
+                for sec, items in raw_kp.items()
+            },
+        )
+
+
+@dataclass(frozen=True)
+class ExtractRunResult:
+    """Structured result of `summary_native epistemic extract --chapter N`."""
+
+    run_id: str
+    chapter: int
+    summary_path: str
+    summary_sha256: str
+    backend: str
+    model: str | None
+    dump_only: bool
+    status: str
+    run_dir: str
+    chapter_json: str | None = None
+    checked_chapters: tuple[int, ...] = ()
+    pre_chapter_state: PreChapterState = field(default_factory=PreChapterState)
+    events: tuple[EpistemicEvent, ...] = ()
+    proposed_secrets: tuple[ProposedSecret, ...] = ()
+    violations: tuple[ViolationReport, ...] = ()
+    dropped_tracked_secret_ids: tuple[str, ...] = ()
+    version: int = 1
+
+    def to_run_record_dict(self) -> dict[str, Any]:
+        return {
+            "version": self.version,
+            "run_id": self.run_id,
+            "chapter": self.chapter,
+            "summary_path": self.summary_path,
+            "summary_sha256": self.summary_sha256,
+            "backend": self.backend,
+            "model": self.model,
+            "dump_only": self.dump_only,
+            "status": self.status,
+            "events_count": len(self.events),
+            "violations_count": len(self.violations),
+            "proposed_secrets_count": len(self.proposed_secrets),
+        }
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            **self.to_run_record_dict(),
+            "run_dir": self.run_dir,
+            "chapter_json": self.chapter_json,
+            "checked_chapters": list(self.checked_chapters),
+            "pre_chapter_state": self.pre_chapter_state.to_dict(),
+            "events": [ev.to_dict() for ev in self.events],
+            "proposed_secrets": [ps.to_dict() for ps in self.proposed_secrets],
+            "violations": [v.to_dict() for v in self.violations],
+            "dropped_tracked_secret_ids": list(self.dropped_tracked_secret_ids),
+        }

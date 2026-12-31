@@ -383,11 +383,12 @@ subcommands; exactly one calls a model.
 Operator's manual: [`docs/cli/npc_dossiers_howto.md`](../cli/npc_dossiers_howto.md); layout migration:
 [`docs/cli/npc_dossiers_migration.md`](../cli/npc_dossiers_migration.md).
 
-### Epistemic continuity ledger (summary-native, spec 073)
+### Epistemic continuity ledger (summary-native, specs 073 and 074)
 
-[`pipelines/summary_native/epistemic/`](../../pipelines/summary_native/epistemic/cli.py) (`cg summary_native epistemic {init,approve,check}`) provides an advisory, CLI-only, model-free "Who Knows What?" continuity ledger isolated under `docs/epistemic/` (zero coupling to `promotion/`, `review/`, or `delta/`):
+[`pipelines/summary_native/epistemic/`](../../pipelines/summary_native/epistemic/cli.py) (`cg summary_native epistemic {init,extract,approve,check}`) provides an advisory, CLI-only "Who Knows What?" continuity ledger isolated under `docs/epistemic/` (zero coupling to `promotion/`, `review/`, or `delta/`):
 
 - **`init` / `init --sync`:** Deterministically builds the closed `Actor` and `Faction` vocabularies from `docs/entity_registry.yaml`, `config/party.yaml`, and `config/planning.yaml` plus curated plot secrets from `docs/epistemic/secrets.yaml` into `docs/epistemic/vocab.json` and `docs/epistemic/lean/Epistemic/Schema.lean`, compiles five universally quantified Lean 4 safety theorems (`Metatheory.lean`, zero `sorry`s) over the flat-state kernel (`Rules.lean`), and records SHA-256 digests in `docs/epistemic/locks.json`.
+- **`extract --chapter N`:** Evaluates the verified pre-chapter epistemic state over locked chapters `< N` via Lean `#eval`, calls the unified `campaignlib.api.client` model seam (`extract.py`; deterministic kernel/lock modules stay model-free) against the reviewed chapter summary (`docs/summaries/NNN-*.md`, or `--dump-only` offline), writes an unlocked candidate `docs/epistemic/chapters/chNNN.json` plus diagnostic prompts/responses under `docs/epistemic/runs/<run_id>/`, evaluates non-short-circuiting Lean 4 `collectViolations` without dirtying `docs/epistemic/lean/`, and prints a compact GM review sheet (including advisory `proposed_secrets`) ahead of `approve`.
 - **`approve --chapter N`:** Validates structured chapter candidate events (`docs/epistemic/chapters/chNNN.json`: `discovered`, `revealed`, `deceived`, `speakWithDead`, `died`) against the closed vocabulary, transpiles to `ChNNN.lean`, reports non-short-circuiting scene diagnostics via `collectViolations`, proves `history_consistent` via `lake build`, and atomically locks the approved chapter.
 - **`check`:** Verifies every SHA-256 entry in `docs/epistemic/locks.json` before re-running `lake build` across all approved chapters.
 
