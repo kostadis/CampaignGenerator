@@ -124,3 +124,47 @@ def test_review_package_makes_no_model_call():
                 func = node.func
                 called = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else ""
                 assert called not in FORBIDDEN_CALLS, f"{path} calls {called}"
+
+
+EPISTEMIC_DETERMINISTIC_MODULES = (
+    "__init__.py",
+    "errors.py",
+    "models.py",
+    "lean_assets.py",
+    "locks.py",
+    "lean_runner.py",
+    "vocab.py",
+    "transpile.py",
+    "service.py",
+    "cli.py",
+)
+
+
+def test_epistemic_kernel_modules_make_no_model_call():
+    """Epistemic kernel, transpiler, and lock modules stay forever model-free (spec 073).
+
+    Note: Slice 2 (#826) will introduce a separate `extract.py` extractor module;
+    the deterministic kernel/lock modules listed in EPISTEMIC_DETERMINISTIC_MODULES
+    must never import or invoke LLM backends.
+    """
+    ep_dir = PKG / "epistemic"
+    paths = [ep_dir / name for name in EPISTEMIC_DETERMINISTIC_MODULES]
+    assert all(path.is_file() for path in paths)
+    for path in paths:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            mods = []
+            if isinstance(node, ast.Import):
+                mods = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                mods = [node.module or ""]
+                if node.module == "campaignlib":
+                    mods += [f"campaignlib.{alias.name}" for alias in node.names]
+            for module in mods:
+                assert not any(module == f or module.startswith(f + ".") for f in FORBIDDEN_MODULES), (
+                    f"{path} imports {module}"
+                )
+            if isinstance(node, ast.Call):
+                func = node.func
+                called = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else ""
+                assert called not in FORBIDDEN_CALLS, f"{path} calls {called}"

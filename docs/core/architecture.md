@@ -383,6 +383,14 @@ subcommands; exactly one calls a model.
 Operator's manual: [`docs/cli/npc_dossiers_howto.md`](../cli/npc_dossiers_howto.md); layout migration:
 [`docs/cli/npc_dossiers_migration.md`](../cli/npc_dossiers_migration.md).
 
+### Epistemic continuity ledger (summary-native, spec 073)
+
+[`pipelines/summary_native/epistemic/`](../../pipelines/summary_native/epistemic/cli.py) (`cg summary_native epistemic {init,approve,check}`) provides an advisory, CLI-only, model-free "Who Knows What?" continuity ledger isolated under `docs/epistemic/` (zero coupling to `promotion/`, `review/`, or `delta/`):
+
+- **`init` / `init --sync`:** Deterministically builds the closed `Actor` and `Faction` vocabularies from `docs/entity_registry.yaml`, `config/party.yaml`, and `config/planning.yaml` plus curated plot secrets from `docs/epistemic/secrets.yaml` into `docs/epistemic/vocab.json` and `docs/epistemic/lean/Epistemic/Schema.lean`, compiles five universally quantified Lean 4 safety theorems (`Metatheory.lean`, zero `sorry`s) over the flat-state kernel (`Rules.lean`), and records SHA-256 digests in `docs/epistemic/locks.json`.
+- **`approve --chapter N`:** Validates structured chapter candidate events (`docs/epistemic/chapters/chNNN.json`: `discovered`, `revealed`, `deceived`, `speakWithDead`, `died`) against the closed vocabulary, transpiles to `ChNNN.lean`, reports non-short-circuiting scene diagnostics via `collectViolations`, proves `history_consistent` via `lake build`, and atomically locks the approved chapter.
+- **`check`:** Verifies every SHA-256 entry in `docs/epistemic/locks.json` before re-running `lake build` across all approved chapters.
+
 ### RLM / retrieval
 
 | Script | Role |
@@ -433,6 +441,7 @@ The campaign workspace is the database. All long-lived state is markdown and str
     mechanics.md                  ← (manual)                   → optional grounding
     dossier_proposal.md           ← dossier_proposer           → render pipelines (human-approved)
     summary_native/               ← summary_native corpus & state drafts (never live docs directly)
+    epistemic/                    ← summary_native epistemic (secrets.yaml, vocab.json, chapters/chNNN.json, lean/, locks.json)
     npcs/                         # published dossiers + three subdirectories (spec 032)
       <slug>.md                   ← summary_native npc-publish (the only writer) → gm-assistant skills
       authored/                   ← GM only: <slug>.authored.yaml (manual, secrets) + hand-built dossiers

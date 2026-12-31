@@ -330,6 +330,8 @@ def build_parser() -> argparse.ArgumentParser:
     add_correction_parser(sub)
     from pipelines.summary_native.delta.cli import add_delta_parser
     add_delta_parser(sub)
+    from pipelines.summary_native.epistemic.cli import add_parser as add_epistemic_parser
+    add_epistemic_parser(sub)
     return parser
 
 
@@ -390,6 +392,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "delta":
         from pipelines.summary_native.delta.cli import run as run_delta
         return run_delta(args)
+    if args.command == "epistemic":
+        from pipelines.summary_native.epistemic.cli import run as run_epistemic
+        return run_epistemic(args)
     if args.command == "synth" and synth.retired_flag_refusal(args):
         return _err(synth.retired_flag_refusal(args))  # before any config or corpus read: the flag is gone, whatever else is wrong
     if args.command == "synth" and args.track_file and args.doc != "campaign_state":
