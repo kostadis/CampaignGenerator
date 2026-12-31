@@ -608,11 +608,12 @@ def collect_characters(
         extra_camps.sort(key=lambda c: camp_order.index(c) if c in camp_order else 999)
         for camp in extra_camps:
             scan_campaign(camp, only_if_present=True, apply_filters=False)
-        for rec in unified.values():
-            if len(rec["campaigns"]) > 1:
-                rec["campaigns"].sort(
-                    key=lambda c: camp_order.index(c["campaign"]) if c["campaign"] in camp_order else 999
-                )
+
+    for rec in unified.values():
+        if len(rec["campaigns"]) > 1:
+            rec["campaigns"].sort(
+                key=lambda c: camp_order.index(c["campaign"]) if c["campaign"] in camp_order else 999
+            )
 
     return unified
 

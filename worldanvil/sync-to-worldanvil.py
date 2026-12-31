@@ -133,10 +133,10 @@ CAMPAIGN_POSITIONS = {
     "toee": 15,
     "drow-empire": 20,
     "curse-of-strahd": 30,
-    "Hillsfar": 35,
     "todq": 40,
     "stormgiants": 50,
     "out-of-the-abyss": 60,
+    "Hillsfar": 65,
     "Phandalin": 70,
     "obelisk": 80,
 }
@@ -953,6 +953,7 @@ def main() -> None:
         merge_targets = set(merge_into.values())
         print(f"\n=== Syncing {len(merged_npcs)} NPCs ===")
         for slug, entries in sorted(merged_npcs.items()):
+            entries = sorted(entries, key=lambda e: CAMPAIGN_POSITIONS.get(e[0], 999))
             existing_title = state["articles"].get(f"npc:{slug}", {}).get("title") if slug in merge_targets else None
             display_name = name_overrides.get(slug) or existing_title or entries[0][1].get("subject") or slug.replace("-", " ").title()
             tags_list = []
@@ -984,6 +985,8 @@ def main() -> None:
                     sections.append(bb)
 
             full_bb = "\n\n[hr]\n\n".join(sections)
+            if len(entries) > 1:
+                full_bb = f"[articletoc]\n\n{full_bb}"
             norm_slug = slug.lower().replace("_", "-")
             portrait_id = img_by_slug.get(norm_slug)
             extra: dict[str, Any] = {}
